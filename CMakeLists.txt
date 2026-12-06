@@ -1,0 +1,21 @@
+cmake_minimum_required(VERSION 3.24)
+project(mathurgy LANGUAGES CXX)
+
+add_library(mathurgy-core STATIC src/core/binary.cpp)
+target_include_directories(mathurgy-core PUBLIC include)
+target_compile_features(mathurgy-core PUBLIC cxx_std_23)
+set_target_properties(mathurgy-core PROPERTIES CXX_EXTENSIONS OFF)
+
+add_library(mathurgy-aie INTERFACE)
+target_include_directories(mathurgy-aie INTERFACE include)
+target_compile_features(mathurgy-aie INTERFACE cxx_std_23)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(mathurgy-numerical-tests tests/numerical.cpp)
+    target_link_libraries(mathurgy-numerical-tests PRIVATE mathurgy-core mathurgy-aie)
+    if(MSVC)
+        target_compile_options(mathurgy-numerical-tests PRIVATE /fp:strict)
+    endif()
+    add_test(NAME numerical COMMAND mathurgy-numerical-tests)
+endif()
