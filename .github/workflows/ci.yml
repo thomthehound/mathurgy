@@ -21,6 +21,8 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Qualify
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Qualify residue arithmetic
+        run: python tests/qualify_residue.py
 
   linux:
     runs-on: ubuntu-24.04
@@ -38,3 +40,5 @@ jobs:
         run: cmake --build build --parallel
       - name: Qualify
         run: ctest --test-dir build --output-on-failure
+      - name: Qualify residue arithmetic
+        run: python3 tests/qualify_residue.py

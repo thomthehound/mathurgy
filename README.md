@@ -11,7 +11,7 @@ Mathurgy separates numerical semantics from execution representations for scient
 - Reference addition, subtraction, multiplication, fused multiply-add and interformat conversion with round-to-nearest-even, gradual underflow, signed zeros, infinities, canonical quiet NaNs and per-operation exception flags.
 - AIE architecture capability selection for block-floating-point execution.
 
-The reference implementation runs on the host. Device execution and compiler lowering are not implemented.
+The reference implementation runs on the host. The host reference and device kernels are qualified separately. General numerical compiler lowering is not implemented.
 
 ## Build and qualify
 
@@ -32,3 +32,13 @@ ctest --test-dir build --output-on-failure
 ```
 
 Continuous integration qualifies the numerical core on Windows and Linux.
+
+## Physical AIE qualification
+
+With a working AIE compiler and NPU runtime in the active Python environment:
+
+```sh
+python backends/aie/qualify.py --iterations 20
+```
+
+The experiment streams balanced INT8 residue channels through native matrix MACs, verifies every INT32 output against independent integer products, and reconstructs exact signed 64-bit operand matrix products on the host. It selects the native matrix geometry at kernel compilation for AIE2 and AIE2P. Output includes warm dispatch and readback timing; reconstruction and initial compilation are excluded from that measurement. Physical qualification requires an attached device.
