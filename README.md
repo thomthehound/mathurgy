@@ -42,3 +42,7 @@ python backends/aie/qualify.py --iterations 20
 ```
 
 The experiment streams balanced INT8 residue channels through native matrix MACs, verifies every INT32 output against independent integer products, and reconstructs exact signed 64-bit operand matrix products on the host. It selects the native matrix geometry at kernel compilation for AIE2 and AIE2P. Output includes warm dispatch and readback timing; reconstruction and initial compilation are excluded from that measurement. Physical qualification requires an attached device.
+
+## Research and experimental instruments
+
+See [research](research/README.md) for numerical methods, literature and qualification requirements. [Experimental instruments](research/experiments/README.md) cover host CRT comparisons, platform collection, native AIE contractions, copy and widening multiplication.

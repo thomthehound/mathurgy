@@ -23,6 +23,10 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Qualify residue arithmetic
         run: python tests/qualify_residue.py
+      - name: Compare CRT algorithms
+        run: python research/experiments/crt.py --samples 256 --iterations 1
+      - name: Check experiment syntax
+        run: python -m py_compile tools/collect_platform.py backends/aie/characterize.py
 
   linux:
     runs-on: ubuntu-24.04
@@ -42,3 +46,7 @@ jobs:
         run: ctest --test-dir build --output-on-failure
       - name: Qualify residue arithmetic
         run: python3 tests/qualify_residue.py
+      - name: Compare CRT algorithms
+        run: python3 research/experiments/crt.py --samples 256 --iterations 1
+      - name: Check experiment syntax
+        run: python3 -m py_compile tools/collect_platform.py backends/aie/characterize.py
