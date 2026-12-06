@@ -90,7 +90,7 @@ with zero launch for inactive devices and zero join overhead at endpoints. D is 
 | H11 | Sharing and contention | Visibility, data traffic, simultaneous throughput and tails |
 | H12 | Representation IR and execution planning | Legal conversions and evidence-backed costs |
 
-Initial instruments cover platform inventory, single-tile byte contraction, copy, signed widening multiplication and host CRT comparison. They do not yet establish physical throughput, BFP semantics, cross-device sharing, or a production compiler architecture. Compare algorithms under identical numerical contracts and input sets. Preserve raw results, software versions and device identities locally; distinguish host arithmetic timing, device call/readback, kernel cycles and end-to-end execution. The experimental gate remains open until physical correctness and competing end-to-end costs are established.
+Initial instruments cover platform inventory, single-tile byte contraction, full-width INT16 matrix contraction, copy, signed widening multiplication and host CRT comparison. They do not yet establish physical throughput, BFP semantics, cross-device sharing, or a production compiler architecture. Compare algorithms under identical numerical contracts and input sets. Preserve raw results, software versions and device identities locally; distinguish host arithmetic timing, device call/readback, kernel cycles and end-to-end execution. The experimental gate remains open until physical correctness and competing end-to-end costs are established.
 
 ## Literature
 

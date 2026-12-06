@@ -45,4 +45,4 @@ The experiment streams balanced INT8 residue channels through native matrix MACs
 
 ## Research and experimental instruments
 
-See [research](research/README.md) for numerical methods, literature and qualification requirements. [Experimental instruments](research/experiments/README.md) cover host CRT comparisons, platform collection, native AIE contractions, copy and widening multiplication.
+See [research](research/README.md) for numerical methods, literature and qualification requirements. [Experimental instruments](research/experiments/README.md) cover host CRT comparisons, platform collection, native AIE contractions, full-width INT16 matrix accumulation, copy and widening multiplication. Run the evidence collector with `python tools/qualify_hardware.py --target both` from the configured hardware environment.

@@ -111,15 +111,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--blocks",nargs="+",type=int,default=[1,16,64,256])
     parser.add_argument("--iterations",type=int,default=20)
+    parser.add_argument("--output",type=Path)
     parser.add_argument("--mode",choices=["copy","mul16","both"],default="both")
     args = parser.parse_args()
     if args.iterations < 1 or any(b < 1 for b in args.blocks):
         parser.error("blocks and iterations must be positive")
     modes = ["copy","mul16"] if args.mode == "both" else [args.mode]
-    print(json.dumps({"device":str(iron.get_current_device()),
+    rendered = json.dumps({"device":str(iron.get_current_device()),
                       "host":platform.platform(),"numpy":np.__version__,
                       "results":[measure(b,args.iterations,m)
-                                 for b in args.blocks for m in modes]},indent=2))
+                                 for b in args.blocks for m in modes]},indent=2)
+    if args.output:
+        args.output.write_text(rendered+"\n",encoding="utf-8")
+    print(rendered)
 
 
 if __name__ == "__main__":

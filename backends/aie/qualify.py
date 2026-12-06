@@ -58,8 +58,8 @@ def pack(a, b):
                            b.reshape(K//8,8,N).ravel())).astype(np.int8)
 
 
-def fixtures():
-    rng = np.random.default_rng(42)
+def fixtures(seed):
+    rng = np.random.default_rng(seed)
     a = rng.integers(-128,128,(M,K),dtype=np.int8)
     b = rng.integers(-128,128,(K,N),dtype=np.int8)
     a[0,:] = -128
@@ -100,36 +100,54 @@ def verify(output, raw, exact):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--iterations",type=int,default=20)
+    parser.add_argument("--output",type=Path)
     args = parser.parse_args()
     if args.iterations <= 0:
         parser.error("iterations must be positive")
-    packed, raw, exact = fixtures()
-    src = iron.tensor(packed,dtype=np.int8,device="npu")
+    cases = [fixtures(seed) for seed in (42,43)]
+    if np.array_equal(cases[0][1],cases[1][1]):
+        raise AssertionError("identical reference outputs")
+    sources = [iron.tensor(p,dtype=np.int8,device="npu") for p,_,_ in cases]
     dst = iron.zeros(BATCH*OUTPUT,dtype=np.int32,device="npu")
-    start = perf_counter()
-    contractions(src,dst)
-    verify(dst.numpy(),raw,exact)
-    first = perf_counter()-start
     timings = []
-    for _ in range(args.iterations):
+    checks = []
+    for i in range(args.iterations+2):
+        index = i%2
         start = perf_counter()
-        contractions(src,dst)
+        contractions(sources[index],dst)
         output = dst.numpy()
-        timings.append(perf_counter()-start)
-        verify(output,raw,exact)
+        elapsed = perf_counter()-start
+        start = perf_counter()
+        verify(output,cases[index][1],cases[index][2])
+        check = perf_counter()-start
+        if i == 0:
+            first = elapsed
+            first_check = check
+        elif i >= 2:
+            timings.append(elapsed)
+            checks.append(check)
     elapsed = median(timings)
-    print(json.dumps({
+    report = {
         "device": str(iron.get_current_device()),
         "matrix_shape": [M,K,N],
         "residue_channels": len(MODULI),
+        "moduli": MODULI,
         "modulus_product_bits": Reconstruction(MODULI,BOUND).capacity.bit_length(),
-        "native_products_per_dispatch": BATCH*M*N*K,
-        "first_dispatch_and_verification_s": first,
+        "native_macs_per_dispatch": BATCH*M*N*K,
+        "logical_input_output_bytes": BATCH*(INPUT+4*OUTPUT),
+        "first_call_readback_s": first,
+        "first_verification_s": first_check,
+        "warm_dispatch_readback_s": timings,
+        "warm_host_verification_s": checks,
         "warm_dispatch_readback_median_s": elapsed,
         "native_gmac_per_s_including_dispatch_readback": BATCH*M*N*K/elapsed/1e9,
         "iterations": args.iterations,
         "qualified": True,
-    },indent=2))
+    }
+    rendered = json.dumps(report,indent=2)
+    if args.output:
+        args.output.write_text(rendered+"\n",encoding="utf-8")
+    print(rendered)
 
 
 if __name__ == "__main__":
