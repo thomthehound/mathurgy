@@ -8,10 +8,10 @@ Mathurgy separates numerical semantics from execution representations for scient
 
 - Binary16, bfloat16, binary32, binary64 and binary80 format descriptors and canonical split encodings.
 - Exact unsigned 64-bit significand multiplication using 16-bit limbs.
-- Reference multiplication with round-to-nearest-even, gradual underflow, signed zeros, infinities, canonical quiet NaNs and per-operation exception flags.
+- Reference addition, subtraction, multiplication, fused multiply-add and interformat conversion with round-to-nearest-even, gradual underflow, signed zeros, infinities, canonical quiet NaNs and per-operation exception flags.
 - AIE architecture capability selection for block-floating-point execution.
 
-The reference implementation runs on the host. Device execution, compiler lowering and additional arithmetic operations are not implemented.
+The reference implementation runs on the host. Device execution and compiler lowering are not implemented.
 
 ## Build and qualify
 
@@ -22,3 +22,13 @@ cmake -S . -B build -A x64
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
+
+On Linux x86-64:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+Continuous integration qualifies the numerical core on Windows and Linux.

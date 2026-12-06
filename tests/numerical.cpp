@@ -26,12 +26,19 @@ void native_products(format f, std::mt19937_64& rng) {
     for (int i = 0; i < 30000; ++i) {
         const auto a = static_cast<UInt>(rng());
         const auto b = static_cast<UInt>(rng());
+        const auto c = static_cast<UInt>(rng());
         const Float x = std::bit_cast<Float>(a);
         const Float y = std::bit_cast<Float>(b);
-        volatile Float ref = x*y;
-        if (std::isnan(ref)) continue;
-        const auto expected = decode(f,std::bit_cast<UInt>(static_cast<Float>(ref)));
-        require(multiply(f,decode(f,a),decode(f,b)).value == expected,"native product mismatch");
+        const Float z = std::bit_cast<Float>(c);
+        const auto check = [&](Float ref, arithmetic_result actual, const char* msg) {
+            if (!std::isnan(ref))
+                require(actual.value == decode(f,std::bit_cast<UInt>(ref)),msg);
+        };
+        const auto u = decode(f,a), v = decode(f,b), w = decode(f,c);
+        check(x*y,multiply(f,u,v),"native product mismatch");
+        check(x+y,add(f,u,v),"native sum mismatch");
+        check(x-y,subtract(f,u,v),"native difference mismatch");
+        check(std::fma(x,y,z),mathurgy::fma(f,u,v,w),"native fused product mismatch");
     }
 }
 
@@ -52,6 +59,26 @@ int main() {
             const binary minsub{false,0,1}, maxsub{false,0,h-1};
             const binary minnormal{false,1,0}, maxfinite{false,static_cast<std::uint16_t>(all-1),h-1};
             require(multiply(f,one,one).value == one,"identity");
+            require(add(f,one,one).value == two,"addition");
+            require(subtract(f,one,one).value == binary{},"cancellation");
+            require(add(f,minsub,maxsub).value == minnormal,"subnormal addition");
+            require(subtract(f,minnormal,minsub).value == maxsub,"subnormal difference");
+            require(add(f,one,minsub).value == one && add(f,one,minsub).flags.inexact,"wide alignment");
+            require(subtract(f,one,minsub).value == one && subtract(f,one,minsub).flags.inexact,"wide subtraction");
+            const auto fused = mathurgy::fma(f,maxfinite,two,binary{true,maxfinite.exponent,maxfinite.fraction});
+            require(fused.value == maxfinite && !fused.flags.overflow && !fused.flags.inexact,"fused overflow cancellation");
+            const binary above_one{false,bias,1};
+            const binary below_one{false,static_cast<std::uint16_t>(bias-1),h-1};
+            const auto residual = mathurgy::fma(f,above_one,below_one,binary{true,bias,0});
+            require(residual.value != binary{},"fused cancellation retains residual");
+            for (auto g : {format::fp16,format::bf16,format::fp32,format::fp64,format::fp80}) {
+                const auto gt = traits(g);
+                require(convert(f,g,one).value == binary{false,static_cast<std::uint16_t>(gt.bias()),0},"conversion identity");
+                if (gt.precision >= t.precision && gt.exponent_bits >= t.exponent_bits) {
+                    const auto widened = convert(f,g,minsub);
+                    require(!widened.flags.inexact && convert(g,f,widened.value).value == minsub,"exact widening");
+                }
+            }
             require(multiply(f,minsub,one).value == minsub,"subnormal identity");
             const auto tie = multiply(f,minsub,half);
             require(tie.value == binary{} && tie.flags.underflow && tie.flags.inexact,"subnormal tie");

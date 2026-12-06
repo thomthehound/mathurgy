@@ -21,3 +21,20 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Qualify
         run: ctest --test-dir build -C Release --output-on-failure
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fetch revision
+        shell: bash
+        run: |
+          git init
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.sha }}"
+          git checkout --detach FETCH_HEAD
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Qualify
+        run: ctest --test-dir build --output-on-failure

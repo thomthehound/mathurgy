@@ -39,11 +39,15 @@ struct exceptions {
     bool underflow{};
     bool inexact{};
 };
-struct product {
+struct arithmetic_result {
     binary value;
     exceptions flags;
 };
 
 // Round to nearest, ties to even; detect tininess after rounding.
-product multiply(format f, binary a, binary b);
+arithmetic_result multiply(format f, binary a, binary b);
+arithmetic_result add(format f, binary a, binary b);
+arithmetic_result subtract(format f, binary a, binary b);
+arithmetic_result fma(format f, binary a, binary b, binary c);
+arithmetic_result convert(format from, format to, binary x);
 }
