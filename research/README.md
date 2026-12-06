@@ -153,3 +153,7 @@ The bibliography includes papers inspected at varying levels of detail; a citati
 - [Roofline Analysis of Tightly-Coupled CPU-GPU Superchips](https://doi.org/10.1145/3731599.3767497)
 - [Heterogeneous task scheduling](https://doi.org/10.1002/cpe.1631)
 - [Hierarchical task scheduling](https://doi.org/10.1002/cpe.7811)
+
+## Reproducible host studies
+
+See [experiment commands](experiments/README.md) and [reference output](experiments/results/) for the complex, rounding, scientific and placement studies.

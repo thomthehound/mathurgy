@@ -1,0 +1,18 @@
+Synthetic analytical model; not hardware timings.
+
+case                              GPU only  NPU only   best ms GPU share  speedup
+compute dominated                    8.050    12.150     4.990     60.5%    1.613
+bandwidth dominated                 10.000    12.150    10.000    100.0%    1.000
+NPU representation traffic           8.050    12.150     5.126     62.2%    1.570
+background bandwidth demand          8.050    40.000     8.050    100.0%    1.000
+small dispatch dominated             0.130     0.270     0.130    100.0%    1.000
+
+Model consistency checks passed (505 split configurations).
+
+FP64 4096x4096 GEMM, 16 INT8 residue channels, K=4096:
+Original FP64 A,B and C               384 MiB;   2.517 ms one traversal at 160 GB/s
+Encoded INT8 A,B                      512 MiB;   3.355 ms one traversal at 160 GB/s
+Unreduced INT32 C channels           1024 MiB;   6.711 ms one traversal at 160 GB/s
+Reduced INT8 C channels               256 MiB;   1.678 ms one traversal at 160 GB/s
+Contraction arithmetic ceiling time at nominal 51.3 TOPS: 42.866 ms
+Traffic figures count one traversal of each object; not additive end-to-end predictions.
