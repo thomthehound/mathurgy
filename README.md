@@ -10,7 +10,7 @@ Mathurgy separates numerical semantics from execution representation and physica
 - Exact unsigned 64-bit significand multiplication using 16-bit limbs.
 - Reference addition, subtraction, multiplication, fused multiply-add and interformat conversion with round-to-nearest-even, gradual underflow, signed zeros, infinities, canonical quiet NaNs and per-operation exception flags.
 - AIE architecture capability selection for block-floating-point execution.
-- Native Direct3D 12 and Vulkan FP32 matrix-multiplication qualification instruments with a shared tiled Slang kernel and an independent host reference.
+- Native Direct3D 12 and Vulkan contraction libraries with persistent buffers, explicit staging copies, batched dispatch and a shared tiled Slang kernel.
 
 The reference implementation runs on the host. The host reference and device kernels are qualified separately. Initial FP32 contraction qualification passed on the Radeon 8060S using both GPU APIs; see [GPU qualification results](docs/gpu-qualification.md). General numerical compiler lowering is not implemented.
 
@@ -47,7 +47,7 @@ cmake --build build-gpu --config Release --parallel
 .\build-gpu\Release\mathurgy-qualify-vulkan.exe build-gpu/shaders/gemm.spv 0
 ```
 
-Select the adapter indices reported for the intended physical GPU; the indices are API-specific. Each executable checks all output elements against an independent double-precision reference with exact fixtures and bounded-error cases. These instruments qualify execution and numerical behavior, not device-resident throughput. The GPU build requires both backends; the reference-only build has no GPU SDK dependency.
+Select the adapter indices reported for the intended physical GPU; the indices are API-specific. Each executable checks all output elements against an independent double-precision reference with exact fixtures and bounded-error cases. The dependent-contraction case exercises persistent weights and intermediate device-local storage across repeated submissions; physical qualification of this path is outstanding. The instruments qualify execution and numerical behavior, not throughput. The GPU build requires both backends; the reference-only build has no GPU SDK dependency.
 
 ## Physical AIE qualification
 
