@@ -4,7 +4,7 @@ project(mathurgy-consumer LANGUAGES CXX)
 set(MATHURGY_CONSUMER_TARGET core CACHE STRING "Installed Mathurgy component to exercise")
 set(MATHURGY_TEST_ADAPTER 0 CACHE STRING "Physical GPU adapter index for qualification")
 if(NOT MATHURGY_CONSUMER_TARGET MATCHES "^(core|d3d12|vulkan)$")
-    message(FATAL_ERROR "Select core, d3d12 or vulkan")
+    message(FATAL_ERROR "Invalid MATHURGY_CONSUMER_TARGET '${MATHURGY_CONSUMER_TARGET}'; select core, d3d12 or vulkan")
 endif()
 
 find_package(mathurgy CONFIG REQUIRED COMPONENTS ${MATHURGY_CONSUMER_TARGET})

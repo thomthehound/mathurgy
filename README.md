@@ -89,7 +89,7 @@ The independent consumer fixture builds against the installation rather than the
 
 ```powershell
 cmake -S tests/consumer -B build-consumer -A x64 `
-    -DCMAKE_PREFIX_PATH="$PWD/build-install" `
+    "-DCMAKE_PREFIX_PATH=$PWD/build-install" `
     -DMATHURGY_CONSUMER_TARGET=d3d12 -DMATHURGY_TEST_ADAPTER=0
 cmake --build build-consumer --config Release --parallel
 ctest --test-dir build-consumer -C Release --output-on-failure
