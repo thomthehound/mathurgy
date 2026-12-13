@@ -6,6 +6,7 @@
 #include "checkpoint_cases.hpp"
 #include "conversion_cases.hpp"
 #include "scan_cases.hpp"
+#include "reduction_cases.hpp"
 #include "matrix_cases.hpp"
 #include "integer_matrix_cases.hpp"
 #include "packed_matrix_cases.hpp"
@@ -50,6 +51,10 @@ int main(int argc, char** argv) {
         auto scan_add = device.create_pipeline(read_shader(shaders / "scan_add_uint.spv"), {1, 1});
         auto compact = device.create_pipeline(read_shader(shaders / "compact_uint.spv"), {3, 1});
         qualify_scan(device, scan, scan_add, compact);
+        auto reduce = device.create_pipeline(read_shader(shaders / "reduce_uint.spv"), {1, 1});
+        auto segmented = device.create_pipeline(read_shader(shaders / "segmented_sum_uint.spv"), {2, 1});
+        auto histogram = device.create_pipeline(read_shader(shaders / "histogram_uint.spv"), {1, 1});
+        qualify_reduction(device, reduce, segmented, histogram, scan, scan_add);
         auto contraction = device.create_pipeline(read_shader(shaders / "gemm.spv"), {2, 1});
         auto norm = device.create_pipeline(read_shader(shaders / "layer_norm.spv"), {1, 1});
         auto affine = device.create_pipeline(read_shader(shaders / "affine_norm.spv"), {3, 1});

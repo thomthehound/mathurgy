@@ -6,6 +6,7 @@
 #include "checkpoint_cases.hpp"
 #include "conversion_cases.hpp"
 #include "scan_cases.hpp"
+#include "reduction_cases.hpp"
 
 int main(int argc, char** argv) {
     using namespace mathurgy;
@@ -32,6 +33,10 @@ int main(int argc, char** argv) {
         auto scan_add = device.create_pipeline(read_shader(shaders / "scan_add_uint.dxil"), {1, 1});
         auto compact = device.create_pipeline(read_shader(shaders / "compact_uint.dxil"), {3, 1});
         qualify_scan(device, scan, scan_add, compact);
+        auto reduce = device.create_pipeline(read_shader(shaders / "reduce_uint.dxil"), {1, 1});
+        auto segmented = device.create_pipeline(read_shader(shaders / "segmented_sum_uint.dxil"), {2, 1});
+        auto histogram = device.create_pipeline(read_shader(shaders / "histogram_uint.dxil"), {1, 1});
+        qualify_reduction(device, reduce, segmented, histogram, scan, scan_add);
         auto contraction = device.create_pipeline(read_shader(shaders / "gemm.dxil"), {2, 1});
         auto norm = device.create_pipeline(read_shader(shaders / "layer_norm.dxil"), {1, 1});
         auto affine = device.create_pipeline(read_shader(shaders / "affine_norm.dxil"), {3, 1});
