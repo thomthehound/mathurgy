@@ -2,7 +2,7 @@
 
 Numerical computing and compilation for heterogeneous architectures.
 
-Mathurgy separates numerical semantics from execution representation and physical placement for scientific computing, graphics, machine learning and numerical optimization. Direct3D 12, Vulkan, AIE2 (XDNA1), AIE2P (XDNA2) and CPU execution are first-class targets. Mathematical contracts are shared; execution strategies are native to each architecture. See [architecture](docs/architecture.md) for library boundaries and implementation milestones.
+Mathurgy separates numerical semantics from execution representation and physical placement for scientific computing, graphics, machine learning and numerical optimization. Direct3D 12, Vulkan, AIE2 (XDNA1), AIE2P (XDNA2) and CPU execution are first-class targets. Mathematical contracts are shared; execution strategies are native to each architecture. The research objective is to make numerical computations practical even on hardware without direct support for their required precision or operations, using representation transformations, mathematical reformulation and hardware-native execution. See [architecture](docs/architecture.md) for library boundaries and implementation milestones.
 
 ## Implemented
 
@@ -10,7 +10,7 @@ Mathurgy separates numerical semantics from execution representation and physica
 - Exact unsigned 64-bit significand multiplication using 16-bit limbs.
 - Reference addition, subtraction, multiplication, fused multiply-add and interformat conversion with round-to-nearest-even, gradual underflow, signed zeros, infinities, canonical quiet NaNs and per-operation exception flags.
 - AIE architecture capability selection for block-floating-point execution.
-- Native Direct3D 12 and Vulkan compute libraries with persistent buffers, explicit staging copies, pipeline-specific bindings and batched dispatch; tiled FP32 contraction, plain and affine row normalization, bias/activation, residual addition, CSR neighbor mean, masked RMS, history feature assembly, column pooling and adaptive step scaling.
+- Native Direct3D 12 and Vulkan compute libraries with persistent buffers, explicit staging copies, pipeline-specific bindings and batched dispatch; tiled FP32 contraction, plain and affine row normalization, bias/activation, residual addition, CSR neighbor mean, masked RMS, history feature assembly, column pooling, adaptive step scaling and a resident single-block graph optimizer.
 
 The reference implementation runs on the host. The host reference and device kernels are qualified separately. Initial FP32 contraction qualification passed on the Radeon 8060S using both GPU APIs; see [GPU qualification results](docs/gpu-qualification.md). General numerical compiler lowering is not implemented.
 
@@ -48,7 +48,7 @@ if ($LASTEXITCODE -ne 0) { throw "GPU build failed" }
 .\build-gpu\Release\mathurgy-qualify-vulkan.exe build-gpu/shaders 0
 ```
 
-Select the adapter indices reported for the intended physical GPU; the indices are API-specific. Each executable checks all output elements against an independent double-precision reference with exact fixtures and bounded-error cases. Dependent contractions with persistent weights passed on both physical GPU backends. Mixed-pipeline contraction and row normalization also passed on both APIs. The residual graph block, activations and optimizer-specific operators await physical qualification. The instruments qualify execution and numerical behavior, not throughput. The GPU build requires both backends; the reference-only build has no GPU SDK dependency.
+Select the adapter indices reported for the intended physical GPU; the indices are API-specific. Each executable checks all output elements against an independent double-precision reference with exact fixtures and bounded-error cases. Dependent contractions with persistent weights passed on both physical GPU backends. Mixed-pipeline contraction and row normalization also passed on both APIs. The residual graph block, activations and optimizer-specific operators also passed. Complete graph optimizer composition awaits physical qualification. The instruments qualify execution and numerical behavior, not throughput. The GPU build requires both backends; the reference-only build has no GPU SDK dependency.
 
 ## Physical AIE qualification
 

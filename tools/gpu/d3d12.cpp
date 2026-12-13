@@ -2,6 +2,7 @@
 #include "gemm_cases.hpp"
 #include "graph_cases.hpp"
 #include "optimizer_cases.hpp"
+#include "model_cases.hpp"
 
 int main(int argc, char** argv) {
     using namespace mathurgy;
@@ -31,6 +32,8 @@ int main(int argc, char** argv) {
         auto apply = device.create_pipeline(read_shader(shaders / "scale_direction.dxil"), {2, 1});
         qualify_optimizer(device, rms, rms_final, features, pool, pool_final, step, apply,
                           contraction, activation);
+        qualify_model(device, gpu::optimizer_pipelines{contraction, affine, activation, residual, mean,
+                      rms, rms_final, features, pool, pool_final, step, apply});
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

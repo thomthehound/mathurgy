@@ -1,6 +1,6 @@
 # Architecture
 
-Mathurgy is a numerical computing and compilation library for heterogeneous systems. It provides reusable numerical algorithms without imposing a universal machine model.
+Mathurgy is a numerical computing and compilation library for heterogeneous systems. It provides reusable numerical algorithms without imposing a universal machine model. Its research mission is to extend the practical computational capabilities of hardware beyond its native numerical instructions, while preserving specified accuracy and minimizing end-to-end cost.
 
 ## Contracts
 
@@ -11,6 +11,15 @@ Mathurgy is a numerical computing and compilation library for heterogeneous syst
 - Resources have explicit device ownership, lifetime and visibility. Transfers, synchronization and representation conversion are explicit operations. Unified physical memory alone does not imply coherence or cross-device interoperability.
 - Applications select the facilities they need. Computational primitives do not depend on tensor or neural-model abstractions.
 - Qualify correctness independently of performance. Report physical device, driver, compiler, precision, workload, memory traffic and timing boundaries. Software execution is not physical GPU qualification.
+
+## Research and engineering
+
+- Investigate representation transformations, residue and limb arithmetic, block-scaled formats, floating expansions, mixed-precision refinement, accurate reductions and certified elementary functions.
+- Develop new algorithms and evaluate current numerical and architectural research against explicit contracts. Native precision and instruction availability constrain implementation, not the mathematical interface.
+- Compare competing approaches with identical numerical requirements, including conversion, reconstruction, memory traffic, synchronization and compilation costs. An operation count or theoretical throughput is not evidence of a speedup.
+- Promote methods into reusable libraries when their numerical behavior and practical value are established. Maintain reference implementations and reproducible experiments independently of production kernels.
+
+The baseline GPU runtime is a vehicle for this research as well as conventional computation. The [research program](../research/README.md) defines candidate methods and experimental gates.
 
 ## Library boundaries
 
@@ -38,7 +47,7 @@ These boundaries describe responsibilities, not a requirement to create separate
 6. Add differentiation, batched graph operations and optimizer updates, including mixed precision and explicitly specified gradient transformations.
 7. Integrate AIE execution and heterogeneous placement where measured end-to-end costs justify movement and synchronization.
 
-Performance work proceeds alongside each stage. Neither GPU backend is a fallback for the other. Avoid unbounded framework construction: add a reusable facility when a concrete numerical workload requires it.
+Representation research and performance work proceed alongside each stage. Neither GPU backend is a fallback for the other. Avoid unbounded framework construction: add a reusable facility when a concrete numerical workload requires it.
 
 ## GPU qualification
 
@@ -46,7 +55,7 @@ The initial contraction uses row-major FP32 matrices A[M,K] and B[K,N], with C[M
 
 The native compute libraries expose device-owned byte buffers (nonzero sizes divisible by four), explicit staging copies, persistent pipelines, command recording and blocking submission. Each pipeline declares its read-only and writable storage binding counts; Slang shaders use contiguous read bindings, then writable bindings, then a 16-byte constant block. D3D12 maps these to root SRVs, UAVs and constants; Vulkan maps them to descriptor sets and aligned uniform storage. Writable bindings are exclusive. Resources must outlive recorded uses; Vulkan recording capacities are explicit. The API owns memory dependencies but not numerical shapes, which belong to operators.
 
-The FP32 operator set includes tiled contraction, two-pass population-variance normalization with optional learned scale and bias, column bias with identity/SiLU/erf-form GELU/tanh, bias plus residual addition and CSR neighbor mean. GELU evaluates the normal CDF using an erfc polynomial approximation rather than the tanh approximation. Activations operate on finite FP32 inputs with finite bias sums; numerical qualification covers bounded neural-network inputs and tails, not correctly rounded transcendental functions. CSR topology is validated at ingestion and immutable during execution; empty rows yield zero and repeated neighbors count with multiplicity. Entirely edgeless graphs are outside the current nonempty buffer contract. Qualification composes the operators into a residual graph block without intermediate host access. Masked RMS uses two reductions over peak-scaled squared magnitudes, excluding pinned rows and flooring the result at the smallest normal FP32 value. History features comprise nine soft-clipped channels; masked raw gradients are retained separately. Column mean uses tiled partial sums and a final reduction across tiles. The three-component scale controller produces new log scales and exponentiated scales once per graph; direction scaling is a separate device operation. Pooling includes every row, regardless of the gradient mask. The initial optimizer operators support one graph per dispatch sequence, with finite normal or zero inputs and bounded log scales; packed multi-graph execution and checkpoint loading remain outstanding.
+The FP32 operator set includes tiled contraction, two-pass population-variance normalization with optional learned scale and bias, column bias with identity/SiLU/erf-form GELU/tanh, bias plus residual addition and CSR neighbor mean. GELU evaluates the normal CDF using an erfc polynomial approximation rather than the tanh approximation. Activations operate on finite FP32 inputs with finite bias sums; numerical qualification covers bounded neural-network inputs and tails, not correctly rounded transcendental functions. CSR topology is validated at ingestion and immutable during execution; empty rows yield zero and repeated neighbors count with multiplicity. Entirely edgeless graphs are outside the current nonempty buffer contract. Qualification composes the operators into a residual graph block without intermediate host access. Masked RMS uses two reductions over peak-scaled squared magnitudes, excluding pinned rows and flooring the result at the smallest normal FP32 value. History features comprise nine soft-clipped channels; masked raw gradients are retained separately. Column mean uses tiled partial sums and a final reduction across tiles. The three-component scale controller produces new log scales and exponentiated scales once per graph; direction scaling is a separate device operation. Pooling includes every row, regardless of the gradient mask. The initial optimizer operators support one graph per dispatch sequence, with finite normal or zero inputs and bounded log scales; packed multi-graph execution and checkpoint loading remain outstanding. The resident single-block optimizer composes 29 dispatches per inference using immutable row-major parameter arrays and CSR topology, reusable scratch storage and caller-owned histories. Qualification exercises three consecutive inferences using deterministic parameters; pretrained checkpoint equivalence is a separate gate. The proposal and next log scale are outputs; the application determines accepted displacement.
 
 Remaining runtime work includes profiling, asynchronous submission, buffer views and additional binding representations; optimized matrix instructions remain separate from baseline numerical qualification.
 

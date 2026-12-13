@@ -43,6 +43,22 @@ Both native backends passed all original contraction cases, all three persistent
 
 The host numerical test and SPIR-V validation of the normalization shader also passed.
 
+## Graph and optimizer operators
+
+All prior cases, the host numerical test and SPIR-V validation passed on both native backends. The additional activation, affine normalization, CSR aggregation and optimizer cases passed.
+
+| Workload | D3D12 maximum absolute error | Vulkan maximum absolute error |
+| --- | ---: | ---: |
+| Bias + SiLU | 5.64226e-7 | 5.64226e-7 |
+| Bias + GELU | 2.10810e-7 | 2.11508e-7 |
+| Bias + tanh | 9.62349e-8 | 9.88726e-8 |
+| Affine normalization + CSR mean | 1.29562e-6 | 1.29562e-6 |
+| Expanded graph block GELU | 2.00668e-7 | 2.00668e-7 |
+| Residual graph block | 1.65341e-7 | 1.65341e-7 |
+| History features (six cases, worst) | 5.56536e-7 | 9.07705e-7 |
+
+Bias identity was exact. Masked RMS and raw gradient checks passed for all six cases, including zero gradients, all-pinned and single-free-row inputs, and magnitudes of order 1e20 and 1e-20. Column pooling, step-scale control and direction scaling passed their reference checks.
+
 ## Shader inspection
 
 Both intermediate representations specify 16-by-16 workgroups, two 256-element FP32 shared-memory tiles (2048 bytes total), two workgroup barriers per outer tile iteration, and matching 16-byte dimension layouts. DXIL expands the inner loop into 16 multiply/add pairs with fast-math flags; SPIR-V retains an inner loop with an explicit unroll hint and separate floating-point multiply and add operations.

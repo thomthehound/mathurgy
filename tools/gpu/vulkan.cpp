@@ -2,6 +2,7 @@
 #include "gemm_cases.hpp"
 #include "graph_cases.hpp"
 #include "optimizer_cases.hpp"
+#include "model_cases.hpp"
 
 int main(int argc, char** argv) {
     using namespace mathurgy;
@@ -13,7 +14,8 @@ int main(int argc, char** argv) {
         }
         if (argc != 3) throw std::invalid_argument("usage: mathurgy-qualify-vulkan <shader-directory> <adapter-index> | --list");
         const std::filesystem::path shaders(argv[1]);
-        vulkan::device device(adapter_index(argv[2]), 9, 32);
+        using model = gpu::graph_optimizer<vulkan::device, vulkan::pipeline>;
+        vulkan::device device(adapter_index(argv[2]), model::dispatch_count, model::storage_binding_count);
         auto contraction = device.create_pipeline(read_shader(shaders / "gemm.spv"), {2, 1});
         auto norm = device.create_pipeline(read_shader(shaders / "layer_norm.spv"), {1, 1});
         auto affine = device.create_pipeline(read_shader(shaders / "affine_norm.spv"), {3, 1});
@@ -31,6 +33,8 @@ int main(int argc, char** argv) {
         auto apply = device.create_pipeline(read_shader(shaders / "scale_direction.spv"), {2, 1});
         qualify_optimizer(device, rms, rms_final, features, pool, pool_final, step, apply,
                           contraction, activation);
+        qualify_model(device, gpu::optimizer_pipelines{contraction, affine, activation, residual, mean,
+                      rms, rms_final, features, pool, pool_final, step, apply});
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
