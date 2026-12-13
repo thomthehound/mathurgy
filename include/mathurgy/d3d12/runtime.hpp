@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <memory>
 #include <span>
+#include <vector>
 
 namespace mathurgy::d3d12 {
 
@@ -67,6 +68,9 @@ public:
                     gpu::buffer_usage usage = gpu::buffer_usage::storage);
     // Explicit custom L0 heap; native creation determines availability.
     buffer allocate_host_visible(std::size_t bytes, host_cache cache);
+    // Allocate nonoverlapping device storage buffers in a single native heap.
+    // Each returned buffer owns its share of the heap lifetime; no aliasing or growth.
+    std::vector<buffer> allocate_group(std::span<const std::size_t> sizes);
     pipeline create_pipeline(std::span<const char> shader, gpu::bindings layout);
     // Load a library kernel from the selected backend's shader artifact directory.
     pipeline create_pipeline(gpu::kernel id, const std::filesystem::path& shaders);

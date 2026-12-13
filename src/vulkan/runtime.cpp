@@ -8,6 +8,7 @@
 #include <vector>
 #include <mathurgy/vulkan/runtime.hpp>
 #include "../gpu/shader_file.hpp"
+#include "../gpu/heap_layout.hpp"
 #include <type_traits>
 
 namespace mathurgy::vulkan {
@@ -66,10 +67,46 @@ bool advertises_extension(VkPhysicalDevice adapter, const char* name) {
     });
 }
 
+unsigned select_memory_type(const VkPhysicalDeviceMemoryProperties& properties,
+                            uint32_t compatible_types, VkMemoryPropertyFlags flags,
+                            std::optional<unsigned> requested, VkMemoryPropertyFlags preferred = 0) {
+    const auto compatible = [&](uint32_t index) {
+        return index < properties.memoryTypeCount &&
+            (compatible_types & (1u << index)) &&
+            (properties.memoryTypes[index].propertyFlags & flags) == flags;
+    };
+    uint32_t index = requested.value_or(properties.memoryTypeCount);
+    if (!requested) {
+        for (uint32_t i = 0; i < properties.memoryTypeCount; ++i) {
+            if (!compatible(i)) continue;
+            if (index == properties.memoryTypeCount) index = i;
+            if ((properties.memoryTypes[i].propertyFlags & preferred) == preferred) {
+                index = i;
+                break;
+            }
+        }
+    }
+    if (!compatible(index))
+        throw std::runtime_error("required buffer memory unavailable: property flags " +
+            std::to_string(flags) + ", compatible memory type mask " +
+            std::to_string(compatible_types) + ", selected index " +
+            std::to_string(index));
+    return index;
+}
+
+struct memory_block {
+    VkDevice device;
+    VkDeviceMemory memory{};
+    explicit memory_block(VkDevice d) : device(d) {}
+    ~memory_block() { if (memory) vkFreeMemory(device, memory, nullptr); }
+    memory_block(const memory_block&) = delete;
+};
+
 struct allocation {
     VkDevice device;
     VkBuffer handle{};
     VkDeviceMemory memory{};
+    std::shared_ptr<memory_block> heap;
     void* mapped{};
     uint32_t memory_type{};
     explicit allocation(VkDevice dev) : device(dev) {}
@@ -80,48 +117,48 @@ struct allocation {
     }
     allocation(const allocation&) = delete;
 
-    void allocate(const VkPhysicalDeviceMemoryProperties& properties, VkDeviceSize size,
-                  VkBufferUsageFlags usage, VkMemoryPropertyFlags flags,
-                  std::optional<unsigned> requested = std::nullopt,
-                  VkMemoryPropertyFlags preferred = 0) {
+    void create(VkDeviceSize size, VkBufferUsageFlags usage) {
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         info.size = size;
         info.usage = usage;
         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         check(vkCreateBuffer(device, &info, nullptr, &handle), "vkCreateBuffer");
-        VkMemoryRequirements requirements{};
-        vkGetBufferMemoryRequirements(device, handle, &requirements);
-        const auto compatible = [&](uint32_t index) {
-            return index < properties.memoryTypeCount &&
-                (requirements.memoryTypeBits & (1u << index)) &&
-                (properties.memoryTypes[index].propertyFlags & flags) == flags;
-        };
-        uint32_t index = requested.value_or(properties.memoryTypeCount);
-        if (!requested) {
-            for (uint32_t i = 0; i < properties.memoryTypeCount; ++i) {
-                if (!compatible(i)) continue;
-                if (index == properties.memoryTypeCount) index = i;
-                if ((properties.memoryTypes[i].propertyFlags & preferred) == preferred) {
-                    index = i;
-                    break;
-                }
-            }
-        }
-        if (!compatible(index))
-            throw std::runtime_error("required buffer memory unavailable: property flags " +
-                std::to_string(flags) + ", compatible memory type mask " +
-                std::to_string(requirements.memoryTypeBits) + ", selected index " +
-                std::to_string(index));
+    }
+
+    VkMemoryRequirements requirements(VkMemoryDedicatedRequirements& dedicated) const {
+        VkBufferMemoryRequirementsInfo2 info{VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2};
+        info.buffer = handle;
+        VkMemoryRequirements2 result{VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2};
+        result.pNext = &dedicated;
+        vkGetBufferMemoryRequirements2(device, &info, &result);
+        return result.memoryRequirements;
+    }
+
+    void allocate(const VkPhysicalDeviceMemoryProperties& properties, VkDeviceSize size,
+                  VkBufferUsageFlags usage, VkMemoryPropertyFlags flags,
+                  std::optional<unsigned> requested = std::nullopt,
+                  VkMemoryPropertyFlags preferred = 0) {
+        create(size, usage);
+        VkMemoryDedicatedRequirements dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+        const auto requirements = this->requirements(dedicated);
+        const auto index = select_memory_type(properties, requirements.memoryTypeBits, flags, requested, preferred);
         memory_type = index;
         VkMemoryAllocateInfo info_memory{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         info_memory.allocationSize = requirements.size;
         info_memory.memoryTypeIndex = index;
+        VkMemoryDedicatedAllocateInfo dedicated_info{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+        if (dedicated.requiresDedicatedAllocation) {
+            dedicated_info.buffer = handle;
+            info_memory.pNext = &dedicated_info;
+        }
         check(vkAllocateMemory(device, &info_memory, nullptr, &memory), "vkAllocateMemory");
         check(vkBindBufferMemory(device, handle, memory, 0), "vkBindBufferMemory");
         if (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
             check(vkMapMemory(device, memory, 0, size, 0, &mapped), "vkMapMemory");
     }
 };
+constexpr VkBufferUsageFlags storage_usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+    VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 constexpr VkMemoryPropertyFlags staging_flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 }
@@ -518,8 +555,7 @@ buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage p
     if (purpose == gpu::buffer_usage::indirect && (kind != gpu::memory::device || bytes != sizeof(gpu::groups)))
         throw std::invalid_argument("invalid indirect argument allocation");
     auto result = std::make_unique<buffer::implementation>(impl->device, bytes, kind, purpose);
-    VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-                               VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    VkBufferUsageFlags usage = storage_usage;
     VkMemoryPropertyFlags flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     if (kind == gpu::memory::upload) {
         usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -535,6 +571,44 @@ buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage p
         VK_MEMORY_PROPERTY_HOST_CACHED_BIT : 0;
     result->storage.allocate(impl->memory_properties, bytes, usage, flags, memory_type, preferred);
     return buffer(std::move(result));
+}
+
+std::vector<buffer> device::allocate_group(std::span<const std::size_t> sizes,
+                                           std::optional<unsigned> memory_type) {
+    if (sizes.empty()) return {};
+    std::vector<buffer> result;
+    std::vector<VkDeviceSize> offsets;
+    result.reserve(sizes.size());
+    offsets.reserve(sizes.size());
+    std::uint64_t end = 0;
+    uint32_t compatible = UINT32_MAX;
+    for (const auto bytes : sizes) {
+        if (!bytes || bytes % 4) throw std::invalid_argument("invalid buffer size");
+        auto value = std::make_unique<buffer::implementation>(impl->device, bytes,
+            gpu::memory::device, gpu::buffer_usage::storage);
+        value->storage.create(bytes, storage_usage);
+        VkMemoryDedicatedRequirements dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+        const auto req = value->storage.requirements(dedicated);
+        if (dedicated.requiresDedicatedAllocation)
+            throw std::runtime_error("buffer requires a dedicated allocation");
+        compatible &= req.memoryTypeBits;
+        offsets.push_back(gpu::detail::place_resource(end, req.size, req.alignment));
+        result.push_back(buffer(std::move(value)));
+    }
+    const auto index = select_memory_type(impl->memory_properties, compatible,
+                                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, memory_type);
+    auto heap = std::make_shared<memory_block>(impl->device);
+    VkMemoryAllocateInfo info{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    info.allocationSize = end;
+    info.memoryTypeIndex = index;
+    check(vkAllocateMemory(impl->device, &info, nullptr, &heap->memory), "vkAllocateMemory group");
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        auto& storage = result[i].impl->storage;
+        storage.heap = heap;
+        storage.memory_type = index;
+        check(vkBindBufferMemory(impl->device, storage.handle, heap->memory, offsets[i]), "vkBindBufferMemory group");
+    }
+    return result;
 }
 
 pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings layout, unsigned subgroup_size) {

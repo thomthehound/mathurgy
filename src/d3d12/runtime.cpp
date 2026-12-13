@@ -13,6 +13,7 @@
 #include <utility>
 #include <mathurgy/d3d12/runtime.hpp>
 #include "../gpu/shader_file.hpp"
+#include "../gpu/heap_layout.hpp"
 #include <type_traits>
 
 using Microsoft::WRL::ComPtr;
@@ -30,6 +31,17 @@ ComPtr<IDXGIFactory4> factory() {
     return result;
 }
 
+D3D12_RESOURCE_DESC buffer_description(UINT64 bytes, D3D12_RESOURCE_FLAGS flags) {
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = bytes;
+    desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    desc.Flags = flags;
+    return desc;
+}
+
 ComPtr<ID3D12Resource> make_resource(ID3D12Device* device, UINT64 bytes, D3D12_HEAP_TYPE heap,
                              D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE,
                              D3D12_CPU_PAGE_PROPERTY cpu_page = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK) {
@@ -40,13 +52,7 @@ ComPtr<ID3D12Resource> make_resource(ID3D12Device* device, UINT64 bytes, D3D12_H
         properties.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
     }
     properties.CreationNodeMask = properties.VisibleNodeMask = 1;
-    D3D12_RESOURCE_DESC desc{};
-    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    desc.Width = bytes;
-    desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
-    desc.SampleDesc.Count = 1;
-    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    desc.Flags = flags;
+    const auto desc = buffer_description(bytes, flags);
     ComPtr<ID3D12Resource> result;
     check(device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state,
                                           nullptr, IID_PPV_ARGS(&result)), "CreateCommittedResource");
@@ -66,6 +72,7 @@ void write_resource(ID3D12Resource* resource, std::span<const std::byte> data) {
 
 struct buffer::implementation {
     ID3D12Device* owner;
+    ComPtr<ID3D12Heap> heap;
     ComPtr<ID3D12Resource> resource;
     std::size_t bytes;
     gpu::memory kind;
@@ -279,7 +286,7 @@ buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage u
         flags = D3D12_RESOURCE_FLAG_NONE;
     }
     return buffer(std::make_unique<buffer::implementation>(buffer::implementation{
-        impl->device.Get(), make_resource(impl->device.Get(), bytes, heap, state, flags), bytes, kind, usage, state}));
+        impl->device.Get(), {}, make_resource(impl->device.Get(), bytes, heap, state, flags), bytes, kind, usage, state}));
 }
 
 buffer device::allocate_host_visible(std::size_t bytes, host_cache cache) {
@@ -288,9 +295,46 @@ buffer device::allocate_host_visible(std::size_t bytes, host_cache cache) {
         D3D12_CPU_PAGE_PROPERTY_WRITE_BACK : D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE;
     constexpr auto state = D3D12_RESOURCE_STATE_COMMON;
     return buffer(std::make_unique<buffer::implementation>(buffer::implementation{
-        impl->device.Get(), make_resource(impl->device.Get(), bytes, D3D12_HEAP_TYPE_CUSTOM,
+        impl->device.Get(), {}, make_resource(impl->device.Get(), bytes, D3D12_HEAP_TYPE_CUSTOM,
             state, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, page),
         bytes, gpu::memory::host_visible, gpu::buffer_usage::storage, state}));
+}
+
+std::vector<buffer> device::allocate_group(std::span<const std::size_t> sizes) {
+    struct placement { D3D12_RESOURCE_DESC desc; UINT64 offset; };
+    std::vector<placement> placements;
+    placements.reserve(sizes.size());
+    if (sizes.empty()) return {};
+    std::uint64_t end = 0;
+    for (const auto bytes : sizes) {
+        if (!bytes || bytes % 4) throw std::invalid_argument("invalid buffer size");
+        const auto desc = buffer_description(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        const auto requirements = impl->device->GetResourceAllocationInfo(0, 1, &desc);
+        if (requirements.SizeInBytes == UINT64_MAX)
+            throw std::length_error("invalid native buffer requirements");
+        placements.push_back({desc, gpu::detail::place_resource(end, requirements.SizeInBytes,
+                                                                 requirements.Alignment)});
+    }
+    D3D12_HEAP_DESC desc{};
+    desc.SizeInBytes = end;
+    desc.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
+    desc.Properties.CreationNodeMask = desc.Properties.VisibleNodeMask = 1;
+    desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+    ComPtr<ID3D12Heap> heap;
+    check(impl->device->CreateHeap(&desc, IID_PPV_ARGS(&heap)), "CreateHeap");
+    std::vector<buffer> result;
+    result.reserve(sizes.size());
+    for (const auto& place : placements) {
+        ComPtr<ID3D12Resource> resource;
+        constexpr auto state = D3D12_RESOURCE_STATE_COMMON;
+        // Advanced placed-resource usage: disjoint ranges require no aliasing barriers.
+        check(impl->device->CreatePlacedResource(heap.Get(), place.offset, &place.desc, state,
+              nullptr, IID_PPV_ARGS(&resource)), "CreatePlacedResource");
+        result.push_back(buffer(std::make_unique<buffer::implementation>(buffer::implementation{
+            impl->device.Get(), heap, std::move(resource), static_cast<std::size_t>(place.desc.Width),
+            gpu::memory::device, gpu::buffer_usage::storage, state})));
+    }
+    return result;
 }
 
 pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings layout) {

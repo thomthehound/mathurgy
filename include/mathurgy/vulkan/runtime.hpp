@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace mathurgy::vulkan {
 
@@ -71,6 +72,10 @@ public:
     buffer allocate(std::size_t bytes, gpu::memory kind,
                     gpu::buffer_usage usage = gpu::buffer_usage::storage,
                     std::optional<unsigned> memory_type = std::nullopt);
+    // Allocate nonoverlapping device storage buffers in a single native heap.
+    // Each returned buffer owns its share of the heap lifetime; no aliasing or growth.
+    std::vector<buffer> allocate_group(std::span<const std::size_t> sizes,
+                                       std::optional<unsigned> memory_type = std::nullopt);
     pipeline create_pipeline(std::span<const char> shader, gpu::bindings layout, unsigned subgroup_size = 0);
     // Load a library kernel from the selected backend's shader artifact directory.
     pipeline create_pipeline(gpu::kernel id, const std::filesystem::path& shaders);
