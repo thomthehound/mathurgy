@@ -57,12 +57,16 @@ if(MATHURGY_GPU_QUALIFICATION)
            shader STREQUAL "gemm_three" OR shader STREQUAL "gemv_activation")
             list(APPEND shader_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/shaders/activation.slangh")
         endif()
+        set(dxil_defines ${defines})
+        if(shader STREQUAL "gemm" OR shader STREQUAL "gemm_activation" OR shader STREQUAL "gemm_residual")
+            list(APPEND dxil_defines -DMATHURGY_REGISTER_BLOCKED=1)
+        endif()
         set(dxil "${shader_dir}/${shader}.dxil")
         set(spirv "${shader_dir}/${shader}.spv")
         add_custom_command(
             OUTPUT "${dxil}" "${spirv}"
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
-            COMMAND "${SLANGC_EXECUTABLE}" "${source}" ${defines} -entry main -stage compute
+            COMMAND "${SLANGC_EXECUTABLE}" "${source}" ${dxil_defines} -entry main -stage compute
                     -target dxil -profile sm_6_6 -o "${dxil}"
             COMMAND "${SLANGC_EXECUTABLE}" "${source}" ${defines} -entry main -stage compute
                     -target spirv -profile spirv_1_5 -o "${spirv}"
@@ -70,6 +74,20 @@ if(MATHURGY_GPU_QUALIFICATION)
             VERBATIM)
         list(APPEND shader_outputs "${dxil}" "${spirv}")
     endforeach()
+    option(MATHURGY_COOPERATIVE_MATRIX_QUALIFICATION "Build Vulkan cooperative FP16 matrix experiment" OFF)
+    if(MATHURGY_COOPERATIVE_MATRIX_QUALIFICATION)
+        set(matrix_source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cooperative_fp16.slang")
+        set(matrix_spirv "${shader_dir}/cooperative_fp16.spv")
+        add_custom_command(
+            OUTPUT "${matrix_spirv}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
+            COMMAND "${SLANGC_EXECUTABLE}" "${matrix_source}" -entry main -stage compute
+                    -target spirv -profile spirv_1_6 -capability spvCooperativeMatrixKHR -capability vk_mem_model
+                    -o "${matrix_spirv}"
+            DEPENDS "${matrix_source}"
+            VERBATIM)
+        list(APPEND shader_outputs "${matrix_spirv}")
+    endif()
     add_custom_target(mathurgy-gpu-shaders DEPENDS ${shader_outputs})
     add_executable(mathurgy-qualify-d3d12 tools/gpu/d3d12.cpp)
     add_executable(mathurgy-qualify-vulkan tools/gpu/vulkan.cpp)

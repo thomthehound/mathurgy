@@ -39,12 +39,14 @@ class device {
     struct implementation;
     std::unique_ptr<implementation> impl;
 public:
-    explicit device(unsigned adapter, unsigned dispatch_capacity, unsigned storage_descriptor_capacity);
+    static constexpr unsigned gemm_tile = 16;
+    explicit device(unsigned adapter, unsigned dispatch_capacity, unsigned storage_descriptor_capacity,
+                    bool cooperative_fp16 = false);
     ~device();
     device(const device&) = delete;
     device& operator=(const device&) = delete;
     buffer allocate(std::size_t bytes, gpu::memory kind);
-    pipeline create_pipeline(std::span<const char> shader, gpu::bindings layout);
+    pipeline create_pipeline(std::span<const char> shader, gpu::bindings layout, unsigned subgroup_size = 0);
     // Timed batches measure the native queue interval; results are valid after submit.
     void begin(bool timed = false);
     double elapsed_ms() const;

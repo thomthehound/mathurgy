@@ -39,6 +39,7 @@ class device {
     struct implementation;
     std::unique_ptr<implementation> impl;
 public:
+    static constexpr unsigned gemm_tile = 32;
     explicit device(unsigned adapter);
     ~device();
     device(const device&) = delete;

@@ -40,6 +40,30 @@ struct instance {
 };
 
 
+std::vector<VkCooperativeMatrixPropertiesKHR> matrix_configurations(VkInstance api, VkPhysicalDevice adapter) {
+    const auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR>(
+        vkGetInstanceProcAddr(api, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"));
+    if (!query) throw std::runtime_error("cooperative matrix property query unavailable");
+    uint32_t count = 0;
+    check(query(adapter, &count, nullptr), "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR");
+    std::vector<VkCooperativeMatrixPropertiesKHR> result(count,
+        VkCooperativeMatrixPropertiesKHR{VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR});
+    check(query(adapter, &count, result.data()), "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR");
+    result.resize(count);
+    return result;
+}
+
+bool advertises_matrix(VkPhysicalDevice adapter) {
+    uint32_t count = 0;
+    check(vkEnumerateDeviceExtensionProperties(adapter, nullptr, &count, nullptr), "vkEnumerateDeviceExtensionProperties");
+    std::vector<VkExtensionProperties> extensions(count);
+    check(vkEnumerateDeviceExtensionProperties(adapter, nullptr, &count, extensions.data()), "vkEnumerateDeviceExtensionProperties");
+    extensions.resize(count);
+    return std::any_of(extensions.begin(), extensions.end(), [](const auto& extension) {
+        return std::strcmp(extension.extensionName, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) == 0;
+    });
+}
+
 struct allocation {
     VkDevice device;
     VkBuffer handle{};
@@ -179,6 +203,7 @@ struct device::implementation {
     unsigned capacity{}, used{}, descriptor_capacity{}, descriptors_used{};
     unsigned binding_limit{};
     bool recording = false;
+    bool cooperative_fp16 = false;
 
     ~implementation() {
         if (!device) return;
@@ -190,7 +215,8 @@ struct device::implementation {
         vkDestroyDevice(device, nullptr);
     }
 
-    void initialize(unsigned index, unsigned dispatch_capacity, unsigned storage_descriptor_capacity) {
+    void initialize(unsigned index, unsigned dispatch_capacity, unsigned storage_descriptor_capacity, bool enable_matrix) {
+        cooperative_fp16 = enable_matrix;
         if (!dispatch_capacity || !storage_descriptor_capacity)
             throw std::invalid_argument("invalid dispatch capacity");
         capacity = dispatch_capacity;
@@ -227,6 +253,57 @@ struct device::implementation {
         VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
         info.queueCreateInfoCount = 1;
         info.pQueueCreateInfos = &queue_info;
+        VkPhysicalDeviceVulkan11Features enabled11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+        VkPhysicalDeviceVulkan12Features enabled12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        VkPhysicalDeviceVulkan13Features enabled13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        VkPhysicalDeviceCooperativeMatrixFeaturesKHR enabled_matrix{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+        const char* extension = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
+        if (enable_matrix) {
+            if (!advertises_matrix(adapter)) throw std::runtime_error("KHR cooperative matrix unavailable");
+            VkPhysicalDeviceVulkan11Features available11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+            VkPhysicalDeviceVulkan12Features available12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+            VkPhysicalDeviceVulkan13Features available13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+            VkPhysicalDeviceCooperativeMatrixFeaturesKHR available_matrix{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+            VkPhysicalDeviceFeatures2 available{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            available.pNext = &available11;
+            available11.pNext = &available12;
+            available12.pNext = &available13;
+            available13.pNext = &available_matrix;
+            vkGetPhysicalDeviceFeatures2(adapter, &available);
+            VkPhysicalDeviceVulkan13Properties limits13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
+            VkPhysicalDeviceCooperativeMatrixPropertiesKHR matrix_limits{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR};
+            VkPhysicalDeviceProperties2 limits{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+            limits.pNext = &limits13;
+            limits13.pNext = &matrix_limits;
+            vkGetPhysicalDeviceProperties2(adapter, &limits);
+            if (!available11.storageBuffer16BitAccess || !available12.shaderFloat16 ||
+                !available12.vulkanMemoryModel || !available13.subgroupSizeControl ||
+                !available13.computeFullSubgroups || !available_matrix.cooperativeMatrix ||
+                !(limits13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) ||
+                !(matrix_limits.cooperativeMatrixSupportedStages & VK_SHADER_STAGE_COMPUTE_BIT) ||
+                limits13.minSubgroupSize > 32 || limits13.maxSubgroupSize < 32)
+                throw std::runtime_error("FP16 cooperative matrix execution prerequisites unavailable");
+            const auto configurations = matrix_configurations(api.handle, adapter);
+            const bool supported = std::any_of(configurations.begin(), configurations.end(), [](const auto& c) {
+                return c.MSize == 16 && c.NSize == 16 && c.KSize == 16 &&
+                    c.AType == VK_COMPONENT_TYPE_FLOAT16_KHR && c.BType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
+                    c.CType == VK_COMPONENT_TYPE_FLOAT32_KHR && c.ResultType == VK_COMPONENT_TYPE_FLOAT32_KHR &&
+                    c.scope == VK_SCOPE_SUBGROUP_KHR && !c.saturatingAccumulation;
+            });
+            if (!supported) throw std::runtime_error("required FP16/FP32 cooperative matrix configuration unavailable");
+            enabled11.storageBuffer16BitAccess = VK_TRUE;
+            enabled12.shaderFloat16 = VK_TRUE;
+            enabled12.vulkanMemoryModel = VK_TRUE;
+            enabled13.subgroupSizeControl = VK_TRUE;
+            enabled13.computeFullSubgroups = VK_TRUE;
+            enabled_matrix.cooperativeMatrix = VK_TRUE;
+            enabled11.pNext = &enabled12;
+            enabled12.pNext = &enabled13;
+            enabled13.pNext = &enabled_matrix;
+            info.pNext = &enabled11;
+            info.enabledExtensionCount = 1;
+            info.ppEnabledExtensionNames = &extension;
+        }
         check(vkCreateDevice(adapter, &info, nullptr, &device), "vkCreateDevice");
         vkGetDeviceQueue(device, family, 0, &queue);
 
@@ -296,14 +373,7 @@ void report_capabilities(unsigned index) {
               << ", size control: " << features13.subgroupSizeControl
               << ", range: " << properties13.minSubgroupSize << "-" << properties13.maxSubgroupSize << '\n';
 
-    uint32_t count{};
-    check(vkEnumerateDeviceExtensionProperties(adapter, nullptr, &count, nullptr), "vkEnumerateDeviceExtensionProperties");
-    std::vector<VkExtensionProperties> extensions(count);
-    check(vkEnumerateDeviceExtensionProperties(adapter, nullptr, &count, extensions.data()), "vkEnumerateDeviceExtensionProperties");
-    extensions.resize(count);
-    const bool advertised = std::any_of(extensions.begin(), extensions.end(), [](const auto& extension) {
-        return std::strcmp(extension.extensionName, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) == 0;
-    });
+    const bool advertised = advertises_matrix(adapter);
     std::cout << "VK_KHR_cooperative_matrix advertised: " << advertised << '\n';
     if (!advertised) return;
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR matrix_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
@@ -317,15 +387,7 @@ void report_capabilities(unsigned index) {
     std::cout << "Cooperative matrix feature: " << matrix_features.cooperativeMatrix
               << ", compute stage: " << bool(matrix_properties.cooperativeMatrixSupportedStages & VK_SHADER_STAGE_COMPUTE_BIT) << '\n';
     if (!matrix_features.cooperativeMatrix) return;
-    const auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR>(
-        vkGetInstanceProcAddr(api.handle, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"));
-    if (!query) throw std::runtime_error("cooperative matrix property query unavailable");
-    count = 0;
-    check(query(adapter, &count, nullptr), "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR");
-    std::vector<VkCooperativeMatrixPropertiesKHR> configurations(count,
-        VkCooperativeMatrixPropertiesKHR{VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR});
-    check(query(adapter, &count, configurations.data()), "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR");
-    configurations.resize(count);
+    const auto configurations = matrix_configurations(api.handle, adapter);
     const auto type = [](VkComponentTypeKHR value) -> std::string {
         switch (value) {
         case VK_COMPONENT_TYPE_FLOAT16_KHR: return "FP16";
@@ -347,9 +409,9 @@ void report_capabilities(unsigned index) {
                   << ", saturating " << c.saturatingAccumulation << '\n';
 }
 
-device::device(unsigned adapter, unsigned dispatch_capacity, unsigned storage_descriptor_capacity)
+device::device(unsigned adapter, unsigned dispatch_capacity, unsigned storage_descriptor_capacity, bool cooperative_fp16)
     : impl(std::make_unique<implementation>()) {
-    impl->initialize(adapter, dispatch_capacity, storage_descriptor_capacity);
+    impl->initialize(adapter, dispatch_capacity, storage_descriptor_capacity, cooperative_fp16);
 }
 device::~device() = default;
 
@@ -370,7 +432,9 @@ buffer device::allocate(std::size_t bytes, gpu::memory kind) {
     return buffer(std::move(result));
 }
 
-pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings layout) {
+pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings layout, unsigned subgroup_size) {
+    if (subgroup_size && (!impl->cooperative_fp16 || subgroup_size != 32))
+        throw std::invalid_argument("requested subgroup size not enabled");
     if (!layout.writes || layout.reads > impl->binding_limit ||
         layout.writes > impl->binding_limit - layout.reads)
         throw std::invalid_argument("storage binding count exceeds limit");
@@ -405,6 +469,12 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
     pipeline_info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     pipeline_info.stage.module = result->module;
     pipeline_info.stage.pName = "main";
+    VkPipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO};
+    if (subgroup_size) {
+        subgroup.requiredSubgroupSize = subgroup_size;
+        pipeline_info.stage.pNext = &subgroup;
+        pipeline_info.stage.flags = VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT;
+    }
     pipeline_info.layout = result->pipeline_layout;
     check(vkCreateComputePipelines(impl->device, VK_NULL_HANDLE, 1, &pipeline_info, nullptr, &result->state),
           "vkCreateComputePipelines");

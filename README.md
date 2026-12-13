@@ -48,9 +48,22 @@ if ($LASTEXITCODE -ne 0) { throw "GPU build failed" }
 .\build-gpu\Release\mathurgy-qualify-vulkan.exe build-gpu/shaders 0
 ```
 
-Select the adapter indices reported for the intended physical GPU; the indices are API-specific. Each executable checks all output elements against an independent double-precision reference with exact fixtures and bounded-error cases. Dependent contractions with persistent weights passed on both physical GPU backends. Mixed-pipeline contraction and row normalization also passed on both APIs. The residual graph block, activations and optimizer-specific operators also passed. Three successive complete graph optimizer inferences passed on both physical APIs using deterministic weights. Checkpoint-backed inference passed on both physical APIs with fused epilogues. Specialized three-column and single-row contractions passed physical qualification through 16385 vertices. Register-blocked dense contractions await physical qualification. Use either executable with `--capabilities <adapter-index>` to inspect native arithmetic and matrix capability exposure. Optional native timestamp profiling measures resident inference separately from host recording and completion. The GPU build requires both backends; the reference-only build has no GPU SDK dependency.
+Select the adapter indices reported for the intended physical GPU; the indices are API-specific. Each executable checks all output elements against an independent double-precision reference with exact fixtures and bounded-error cases. Dependent contractions with persistent weights passed on both physical GPU backends. Mixed-pipeline contraction and row normalization also passed on both APIs. The residual graph block, activations and optimizer-specific operators also passed. Three successive complete graph optimizer inferences passed on both physical APIs using deterministic weights. Checkpoint-backed inference passed on both physical APIs with fused epilogues. Specialized three-column and single-row contractions passed physical qualification through 16385 vertices. Both dense contraction geometries passed physical qualification; D3D12 uses register blocking and Vulkan uses the smaller tile. Use either executable with `--capabilities <adapter-index>` to inspect native arithmetic and matrix capability exposure. Optional native timestamp profiling measures resident inference separately from host recording and completion. The GPU build requires both backends; the reference-only build has no GPU SDK dependency.
 
 To qualify checkpoint-backed inference, export a CPU reference trajectory with the optional PyTorch tool. See [checkpoint qualification](docs/checkpoint-qualification.md). Native execution does not require Python.
+
+For the optional Vulkan cooperative-matrix experiment:
+
+```powershell
+cmake -S . -B build-gpu -DMATHURGY_COOPERATIVE_MATRIX_QUALIFICATION=ON
+cmake --build build-gpu --config Release --parallel
+if ($LASTEXITCODE -ne 0) { throw "GPU build failed" }
+spirv-val --target-env vulkan1.4 build-gpu/shaders/cooperative_fp16.spv
+if ($LASTEXITCODE -ne 0) { throw "SPIR-V validation failed" }
+.\build-gpu\Release\mathurgy-qualify-vulkan.exe --matrix build-gpu/shaders 0
+```
+
+This experiment requires the detected FP16/FP32 cooperative matrix configuration and explicitly enables its device features. It compares exact contractions of representable FP16 values with equivalent FP32 contractions, including resident execution timings. It excludes input conversion and upload, and does not change the optimizer precision contract. Physical execution remains to be qualified.
 
 ## Physical AIE qualification
 

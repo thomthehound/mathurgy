@@ -112,7 +112,22 @@ Specialized narrow and single-row contractions retain 20 dispatches. All four ad
 
 All raw gradients matched exactly and all log-scale comparisons passed.
 
+Register blocking (32-by-32 output tile) passed all four workload sizes with unchanged reported numerical errors.
+
+| Vertices | D3D12 GPU median (ms) | Vulkan GPU median (ms) | D3D12 host median (ms) | Vulkan host median (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 257 | 0.089 | 0.08728 | 0.17 | 0.1509 |
+| 1025 | 0.12524 | 0.15276 | 0.2069 | 0.2179 |
+| 4097 | 0.34436 | 0.4648 | 0.4291 | 0.5319 |
+| 16385 | 1.03128 | 1.56228 | 1.1732 | 1.7008 |
+
+The 32-by-32 tile improves D3D12 at larger sizes and regresses Vulkan at all tested sizes. The backend builds therefore use 32-by-32 and 16-by-16 output tiles respectively.
+
 The interval excludes input upload, output readback, pipeline creation and CPU reference evaluation. The host interval includes GPU execution and completion. These are single-graph latency measurements.
+
+## Native arithmetic capabilities
+
+The physical adapter exposes FP64, INT64, native 16-bit arithmetic and wave operations with widths 32–64 through D3D12. UMA is non-cache-coherent. The active runtime rejects the SM 6.10 query; LinAlg operation availability is not established. Vulkan exposes FP64, INT64, FP16, INT8, 16-bit storage, subgroup arithmetic, default subgroup size 64 and size control from 32 to 64. The KHR cooperative matrix feature is available for compute, with eleven subgroup configurations of shape 16-by-16-by-16: FP16 inputs with FP32 accumulation (non-saturating), FP16 accumulation (both saturation modes), and all four INT8/UINT8 signedness combinations with INT32 accumulation (both saturation modes). This is capability evidence, not execution qualification.
 
 ## Shader inspection
 

@@ -34,24 +34,26 @@ void bias_residual(Device& device, Pipeline& pipeline, std::uint32_t rows, std::
 template<class Device, class Pipeline, class Buffer>
 void gemm_activation(Device& device, Pipeline& pipeline, dimensions d, activation op,
                      Buffer& a, Buffer& b, Buffer& bias, Buffer& output) {
-    validate_gemm(d, a, b, output);
+    validate_gemm(d, Device::gemm_tile, a, b, output);
     if (op > activation::tanh || bias.size() != matrix_bytes(1, d.cols))
         throw std::invalid_argument("invalid contraction epilogue");
     Buffer* reads[]{&a, &b, &bias};
     Buffer* writes[]{&output};
-    device.dispatch(pipeline, {(d.cols + 31) / 32, (d.rows + 31) / 32}, reads, writes,
+    device.dispatch(pipeline, {(d.cols + Device::gemm_tile - 1) / Device::gemm_tile,
+                               (d.rows + Device::gemm_tile - 1) / Device::gemm_tile}, reads, writes,
                     {d.rows, d.cols, d.inner, static_cast<std::uint32_t>(op)});
 }
 
 template<class Device, class Pipeline, class Buffer>
 void gemm_residual(Device& device, Pipeline& pipeline, dimensions d, Buffer& a, Buffer& b,
                    Buffer& bias, Buffer& residual, Buffer& output) {
-    validate_gemm(d, a, b, output);
+    validate_gemm(d, Device::gemm_tile, a, b, output);
     if (bias.size() != matrix_bytes(1, d.cols) || residual.size() != output.size())
         throw std::invalid_argument("invalid contraction residual");
     Buffer* reads[]{&a, &b, &bias, &residual};
     Buffer* writes[]{&output};
-    device.dispatch(pipeline, {(d.cols + 31) / 32, (d.rows + 31) / 32}, reads, writes,
+    device.dispatch(pipeline, {(d.cols + Device::gemm_tile - 1) / Device::gemm_tile,
+                               (d.rows + Device::gemm_tile - 1) / Device::gemm_tile}, reads, writes,
                     {d.rows, d.cols, d.inner, 0});
 }
 

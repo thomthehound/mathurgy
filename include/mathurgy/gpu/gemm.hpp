@@ -9,25 +9,26 @@ struct dimensions {
 static_assert(sizeof(dimensions) == 16);
 
 // Both targets support at least 65535 groups per dispatch dimension.
-constexpr bool valid_dispatch(dimensions d) {
+constexpr bool valid_dispatch(dimensions d, unsigned tile) {
     return d.rows && d.cols && d.inner &&
-           d.rows <= 65535u * 32 && d.cols <= 65535u * 32 && d.inner <= UINT32_MAX - 15;
+           d.rows <= 65535u * tile && d.cols <= 65535u * tile && d.inner <= UINT32_MAX - 15;
 }
 
 
 template<class Buffer>
-void validate_gemm(dimensions d, const Buffer& a, const Buffer& b, const Buffer& c) {
-    if (!valid_dispatch(d) || a.size() != matrix_bytes(d.rows, d.inner) ||
+void validate_gemm(dimensions d, unsigned tile, const Buffer& a, const Buffer& b, const Buffer& c) {
+    if (!valid_dispatch(d, tile) || a.size() != matrix_bytes(d.rows, d.inner) ||
         b.size() != matrix_bytes(d.inner, d.cols) || c.size() != matrix_bytes(d.rows, d.cols))
         throw std::invalid_argument("invalid contraction dimensions");
 }
 
 template<class Device, class Pipeline, class Buffer>
 void gemm(Device& device, Pipeline& pipeline, dimensions d, Buffer& a, Buffer& b, Buffer& c) {
-    validate_gemm(d, a, b, c);
+    validate_gemm(d, Device::gemm_tile, a, b, c);
     Buffer* reads[]{&a, &b};
     Buffer* writes[]{&c};
-    device.dispatch(pipeline, {(d.cols + 31) / 32, (d.rows + 31) / 32}, reads, writes,
+    device.dispatch(pipeline, {(d.cols + Device::gemm_tile - 1) / Device::gemm_tile,
+                               (d.rows + Device::gemm_tile - 1) / Device::gemm_tile}, reads, writes,
                     {d.rows, d.cols, d.inner, 0});
 }
 }
