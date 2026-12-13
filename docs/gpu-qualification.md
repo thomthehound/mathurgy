@@ -196,7 +196,18 @@ The integer reduction and histogram qualification checks 1, 257, 4097, 65537 and
 
 The stable uint32 key/payload ordering qualification checks 1, 31, 255, 256, 257, 4097, 65537 and 1000003 elements against a host stable sort. Both algorithms are tested on small extents; radix is also tested across tile and scan hierarchy boundaries. Equal maximal keys, reversed keys, ordered duplicates and irregular full-width keys exercise stability, padding and payload association across repeated submissions. Both physical APIs passed every size and distribution.
 
-Resident sparse construction and SpMV qualification composes ordinal generation, stable row sorting, offset construction, column/value gather and multiplication in one batch. Independent host stable sorting and direct COO accumulation verify the permutation, offsets, columns, coefficients and result for 1-by-1, 17-by-33, 257-by-97 and 1025-by-513 matrices. Fixtures exercise duplicate entries, empty rows, skewed row lengths, exact dyadic products and non-dyadic FP32 products compared with a componentwise dot-product error envelope. Physical qualification is outstanding.
+Resident sparse construction and SpMV qualification composes ordinal generation, stable row sorting, offset construction, column/value gather and multiplication in one batch. Independent host stable sorting and direct COO accumulation verify the permutation, offsets, columns, coefficients and result for 1-by-1, 17-by-33, 257-by-97 and 1025-by-513 matrices. Fixtures exercise duplicate entries, empty rows, skewed row lengths, exact dyadic products and non-dyadic FP32 products compared with a componentwise dot-product error envelope. Both physical APIs passed all eight fixtures with identical reported errors.
+
+| Rows, columns, entries | Maximum bounded SpMV error |
+| --- | ---: |
+| 1, 1, 1 | 6.54996e-9 |
+| 17, 33, 255 | 1.8258e-7 |
+| 257, 97, 4097 | 8.99637e-7 |
+| 1025, 513, 65537 | 2.72096e-5 |
+
+All dyadic products and sums were exact.
+
+Segmented scan and run encoding qualification covers 1, 255, 256, 257, 65537 and 1000003 elements. Offset-defined segments include empty ranges and multi-tile ranges, with modulo-2^32 sums. Run encoding exercises one run, distinct keys and repeated nonconsecutive keys crossing tile boundaries. The run count, keys, offsets (including terminal offset) and untouched capacity tails are compared with sequential host results. Physical qualification is outstanding.
 
 ## Shader inspection
 

@@ -9,6 +9,7 @@
 #include "reduction_cases.hpp"
 #include "sort_cases.hpp"
 #include "sparse_cases.hpp"
+#include "run_cases.hpp"
 #include "matrix_cases.hpp"
 #include "integer_matrix_cases.hpp"
 #include "packed_matrix_cases.hpp"
@@ -69,6 +70,10 @@ int main(int argc, char** argv) {
         auto offsets_kernel = device.create_pipeline(read_shader(shaders / "csr_offsets.spv"), {1, 1});
         auto spmv = device.create_pipeline(read_shader(shaders / "csr_spmv.spv"), {4, 1});
         qualify_sparse(device, iota, network, rank, scan, scan_add, scatter, offsets_kernel, gather, spmv);
+        auto segmented_scan = device.create_pipeline(read_shader(shaders / "segmented_scan_uint.spv"), {2, 1});
+        auto run_heads = device.create_pipeline(read_shader(shaders / "run_heads_uint.spv"), {1, 1});
+        auto run_encode = device.create_pipeline(read_shader(shaders / "run_encode_uint.spv"), {4, 2});
+        qualify_runs(device, segmented_scan, run_heads, scan, scan_add, run_encode);
         auto contraction = device.create_pipeline(read_shader(shaders / "gemm.spv"), {2, 1});
         auto norm = device.create_pipeline(read_shader(shaders / "layer_norm.spv"), {1, 1});
         auto affine = device.create_pipeline(read_shader(shaders / "affine_norm.spv"), {3, 1});

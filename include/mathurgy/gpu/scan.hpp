@@ -61,6 +61,21 @@ public:
     }
 };
 
+// Exclusive uint32 sum within each offset-defined range. Offsets are monotone,
+// begin at zero and end at count; empty ranges require no output elements.
+// The producer owns offset validity.
+template<class Device, class Pipeline, class Buffer>
+void segmented_scan_uint(Device& device, Pipeline& pipeline, std::uint32_t count,
+                         std::uint32_t segments, Buffer& input, Buffer& offsets, Buffer& output) {
+    if (!count || count > 65535u * 256 || !segments || segments > 65535 ||
+        input.size() != std::size_t(count) * 4 || output.size() != input.size() ||
+        offsets.size() != (std::size_t(segments) + 1) * 4)
+        throw std::invalid_argument("invalid segmented scan buffers");
+    Buffer* reads[]{&input, &offsets};
+    Buffer* writes[]{&output};
+    device.dispatch(pipeline, {segments}, reads, writes, {count, 0, 0, 0});
+}
+
 // Flags must be 0 or 1. Prefixes and total are the exclusive scan of those flags.
 // Output has input capacity; elements beyond the selected count are untouched.
 template<class Device, class Pipeline, class Buffer>
