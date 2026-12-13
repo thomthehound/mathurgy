@@ -94,7 +94,7 @@ cmake --build build-consumer --config Release --parallel
 ctest --test-dir build-consumer -C Release --output-on-failure
 ```
 
-Select `vulkan` or `core` with a separate consumer build directory to exercise those components. Typed views and asynchronous submissions are subsequent integration work.
+Select `vulkan` or `core` with a separate consumer build directory to exercise those components. Contiguous typed views borrow existing allocations and expose logical subranges for GEMM, native dispatch and partial copies; asynchronous submissions and strided operators are subsequent integration work.
 
 ## Physical GPU qualification
 

@@ -8,6 +8,7 @@
 #include <vector>
 #include <mathurgy/vulkan/runtime.hpp>
 #include "../gpu/shader_file.hpp"
+#include <type_traits>
 
 namespace mathurgy::vulkan {
 namespace {
@@ -201,7 +202,7 @@ struct device::implementation {
     bool timed = false;
     std::unique_ptr<allocation> parameters;
     VkDeviceSize uniform_stride{};
-    VkDeviceSize storage_limit{};
+    VkDeviceSize storage_limit{}, storage_offset_alignment{};
     unsigned capacity{}, used{}, descriptor_capacity{}, descriptors_used{};
     unsigned binding_limit{};
     bool recording = false;
@@ -232,6 +233,7 @@ struct device::implementation {
                   << ", device " << props.deviceID << ", driver " << props.driverVersion << '\n';
         vkGetPhysicalDeviceMemoryProperties(adapter, &memory_properties);
         storage_limit = props.limits.maxStorageBufferRange;
+        storage_offset_alignment = props.limits.minStorageBufferOffsetAlignment;
         binding_limit = std::min({props.limits.maxPerStageDescriptorStorageBuffers,
                                   props.limits.maxDescriptorSetStorageBuffers,
                                   props.limits.maxPerStageResources - 1});
@@ -560,37 +562,63 @@ double device::elapsed_ms() const {
     return double(ticks) * impl->timestamp_period / 1e6;
 }
 
+std::size_t device::storage_alignment() const noexcept {
+    return static_cast<std::size_t>(std::max<VkDeviceSize>(4, impl->storage_offset_alignment));
+}
+
 void device::copy(buffer& source, buffer& destination) {
+    copy(gpu::buffer_range(source), gpu::buffer_range(destination));
+}
+
+void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> destination) {
     impl->require_recording();
-    auto& s = *source.impl;
-    auto& d = *destination.impl;
+    auto& s = *source.allocation().impl;
+    auto& d = *destination.allocation().impl;
     if (s.storage.device != impl->device || d.storage.device != s.storage.device || &s == &d ||
-        s.bytes != d.bytes || s.kind == gpu::memory::readback || d.kind == gpu::memory::upload)
+        source.size() != destination.size() || source.offset() % 4 || destination.offset() % 4 ||
+        source.size() % 4 || s.kind == gpu::memory::readback || d.kind == gpu::memory::upload)
         throw std::invalid_argument("invalid copy");
+    if (!source.size()) return;
     s.use(impl->commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     d.use(impl->commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-    const VkBufferCopy region{0, 0, s.bytes};
+    const VkBufferCopy region{source.offset(), destination.offset(), source.size()};
     vkCmdCopyBuffer(impl->commands, s.storage.handle, d.storage.handle, 1, &region);
     if (d.kind == gpu::memory::readback)
         d.use(impl->commands, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
 }
 
-void device::bind_dispatch(pipeline& kernel, std::span<buffer* const> reads,
-                           std::span<buffer* const> writes, const gpu::constants& constants) {
+template<class Binding>
+void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
+                           std::span<const Binding> writes, const gpu::constants& constants) {
     impl->require_recording();
     if (kernel.impl->owner != impl->device ||
         reads.size() != kernel.impl->layout.reads || writes.size() != kernel.impl->layout.writes)
         throw std::invalid_argument("pipeline binding mismatch");
-    const auto validate = [&](buffer* b) {
+    const auto allocation = [](const Binding& b) -> buffer* {
+        if constexpr (std::is_same_v<Binding, buffer*>) return b;
+        else return &b.allocation();
+    };
+    const auto range_offset = [](const Binding& b) -> std::size_t {
+        if constexpr (std::is_same_v<Binding, buffer*>) return 0;
+        else return b.offset();
+    };
+    const auto validate = [&](const Binding& binding) {
+        const auto* b = allocation(binding);
         if (!b || b->impl->storage.device != impl->device || b->impl->kind != gpu::memory::device)
             throw std::invalid_argument("invalid dispatch buffer");
+        if constexpr (!std::is_same_v<Binding, buffer*>) {
+            if (!binding.size() || binding.size() % 4 || binding.offset() % storage_alignment())
+                throw std::invalid_argument("invalid dispatch range");
+        }
     };
-    for (auto* b : reads) validate(b);
+    for (const auto& b : reads) validate(b);
     for (std::size_t i = 0; i < writes.size(); ++i) {
         validate(writes[i]);
-        if (std::find(reads.begin(), reads.end(), writes[i]) != reads.end() ||
-            std::find(writes.begin(), writes.begin() + i, writes[i]) != writes.begin() + i)
-            throw std::invalid_argument("aliased writable binding");
+        const auto* owner = allocation(writes[i]);
+        const auto aliases = [&](const Binding& b) { return allocation(b) == owner; };
+        if (std::any_of(reads.begin(), reads.end(), aliases) ||
+            std::any_of(writes.begin(), writes.begin() + i, aliases))
+            throw std::invalid_argument("aliased writable allocation");
     }
     const auto count = kernel.impl->layout.reads + kernel.impl->layout.writes;
     if (impl->used == impl->capacity || count > impl->descriptor_capacity - impl->descriptors_used)
@@ -606,14 +634,18 @@ void device::bind_dispatch(pipeline& kernel, std::span<buffer* const> reads,
     impl->descriptors_used += count;
     std::memcpy(static_cast<char*>(impl->parameters->mapped) + offset, constants.data(), sizeof(constants));
     unsigned slot = 0;
-    const auto bind = [&](buffer* b, VkAccessFlags access) {
-        auto& x = *b->impl;
-        if (x.bytes > impl->storage_limit) throw std::length_error("storage buffer range exceeded");
+    const auto bind = [&](const Binding& b, VkAccessFlags access) {
+        auto& x = *allocation(b)->impl;
+        const auto bytes = [&] {
+            if constexpr (std::is_same_v<Binding, buffer*>) return x.bytes;
+            else return b.size();
+        }();
+        if (bytes > impl->storage_limit) throw std::length_error("storage buffer range exceeded");
         x.use(impl->commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, access);
-        p.buffers[slot++] = {x.storage.handle, 0, x.bytes};
+        p.buffers[slot++] = {x.storage.handle, range_offset(b), bytes};
     };
-    for (auto* b : reads) bind(b, VK_ACCESS_SHADER_READ_BIT);
-    for (auto* b : writes) bind(b, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    for (const auto& b : reads) bind(b, VK_ACCESS_SHADER_READ_BIT);
+    for (const auto& b : writes) bind(b, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     p.buffers[slot] = {impl->parameters->handle, offset, sizeof(constants)};
     for (auto& write : p.writes) write.dstSet = set;
     vkUpdateDescriptorSets(impl->device, static_cast<uint32_t>(p.writes.size()), p.writes.data(), 0, nullptr);
@@ -623,6 +655,15 @@ void device::bind_dispatch(pipeline& kernel, std::span<buffer* const> reads,
 
 void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,
                       std::span<buffer* const> writes, const gpu::constants& constants) {
+    if (!groups.x || !groups.y || !groups.z || groups.x > 65535 || groups.y > 65535 || groups.z > 65535)
+        throw std::invalid_argument("invalid dispatch groups");
+    bind_dispatch(kernel, reads, writes, constants);
+    vkCmdDispatch(impl->commands, groups.x, groups.y, groups.z);
+}
+
+void device::dispatch(pipeline& kernel, gpu::groups groups,
+                      std::span<const gpu::buffer_range<buffer>> reads,
+                      std::span<const gpu::buffer_range<buffer>> writes, const gpu::constants& constants) {
     if (!groups.x || !groups.y || !groups.z || groups.x > 65535 || groups.y > 65535 || groups.z > 65535)
         throw std::invalid_argument("invalid dispatch groups");
     bind_dispatch(kernel, reads, writes, constants);

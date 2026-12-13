@@ -228,7 +228,9 @@ These are maximum absolute errors across the three poses, not normalized error o
 
 ## Library integration
 
-Both native qualification suites passed after migration to the shared kernel catalog. A separate D3D12-only build generated the 45 library shaders and linked the native static library with Vulkan, GPU qualification and host tests disabled. Installed-package consumer qualification is outstanding.
+Both native qualification suites passed after migration to the shared kernel catalog. A separate D3D12-only build generated the 45 library shaders and linked the native static library with Vulkan, GPU qualification and host tests disabled. Installed-package consumers for core, D3D12 and Vulkan passed independent build and execution.
+
+Contiguous view qualification performs partial uploads into a shared input allocation, GEMM into an offset output range, and a dependent reduction into another range of the input allocation. It checks every element of both allocations including untouched guard regions, repeats the batch, exercises an empty copy and rejects out-of-range subviews. Physical qualification is outstanding.
 
 ## Shader inspection
 

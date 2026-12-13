@@ -1,5 +1,6 @@
 #include <mathurgy/d3d12/runtime.hpp>
 #include "gemm_cases.hpp"
+#include "view_cases.hpp"
 #include "graph_cases.hpp"
 #include "optimizer_cases.hpp"
 #include "model_cases.hpp"
@@ -80,6 +81,7 @@ int main(int argc, char** argv) {
         auto residual = device.create_pipeline(gpu::kernel::bias_residual, shaders);
         auto mean = device.create_pipeline(gpu::kernel::csr_mean, shaders);
         qualify_device(device, contraction, norm);
+        qualify_views(device, contraction, fp32_reduce);
         qualify_graph(device, contraction, affine, activation, residual, mean);
         auto rms = device.create_pipeline(gpu::kernel::masked_rms, shaders);
         auto rms_final = device.create_pipeline(gpu::kernel::masked_rms_final, shaders);

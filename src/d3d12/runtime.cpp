@@ -13,6 +13,7 @@
 #include <utility>
 #include <mathurgy/d3d12/runtime.hpp>
 #include "../gpu/shader_file.hpp"
+#include <type_traits>
 
 using Microsoft::WRL::ComPtr;
 namespace mathurgy::d3d12 {
@@ -314,46 +315,72 @@ double device::elapsed_ms() const {
     return double(values[1] - values[0]) * 1000.0 / double(impl->timestamp_frequency);
 }
 
-void device::copy(buffer& source, buffer& destination) {
-    impl->require_recording();
-    auto& s = *source.impl;
-    auto& d = *destination.impl;
-    if (s.owner != impl->device.Get() || d.owner != s.owner || &s == &d ||
-        s.bytes != d.bytes || s.kind == gpu::memory::readback || d.kind == gpu::memory::upload)
-        throw std::invalid_argument("invalid copy");
-    if (s.kind == gpu::memory::device) s.transition(impl->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    if (d.kind == gpu::memory::device) d.transition(impl->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_DEST);
-    impl->commands->CopyBufferRegion(d.resource.Get(), 0, s.resource.Get(), 0, s.bytes);
+std::size_t device::storage_alignment() const noexcept {
+    return 4;
 }
 
-void device::bind_dispatch(pipeline& kernel, std::span<buffer* const> reads,
-                           std::span<buffer* const> writes, const gpu::constants& constants) {
+void device::copy(buffer& source, buffer& destination) {
+    copy(gpu::buffer_range(source), gpu::buffer_range(destination));
+}
+
+void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> destination) {
+    impl->require_recording();
+    auto& s = *source.allocation().impl;
+    auto& d = *destination.allocation().impl;
+    if (s.owner != impl->device.Get() || d.owner != s.owner || &s == &d ||
+        source.size() != destination.size() || source.offset() % 4 || destination.offset() % 4 ||
+        source.size() % 4 || s.kind == gpu::memory::readback || d.kind == gpu::memory::upload)
+        throw std::invalid_argument("invalid copy");
+    if (!source.size()) return;
+    if (s.kind == gpu::memory::device) s.transition(impl->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    if (d.kind == gpu::memory::device) d.transition(impl->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_DEST);
+    impl->commands->CopyBufferRegion(d.resource.Get(), destination.offset(), s.resource.Get(), source.offset(), source.size());
+}
+
+template<class Binding>
+void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
+                           std::span<const Binding> writes, const gpu::constants& constants) {
     impl->require_recording();
     if (kernel.impl->owner != impl->device.Get() ||
         reads.size() != kernel.impl->layout.reads || writes.size() != kernel.impl->layout.writes)
         throw std::invalid_argument("pipeline binding mismatch");
-    const auto validate = [&](buffer* b) {
+    const auto allocation = [](const Binding& b) -> buffer* {
+        if constexpr (std::is_same_v<Binding, buffer*>) return b;
+        else return &b.allocation();
+    };
+    const auto range_offset = [](const Binding& b) -> std::size_t {
+        if constexpr (std::is_same_v<Binding, buffer*>) return 0;
+        else return b.offset();
+    };
+    const auto validate = [&](const Binding& binding) {
+        const auto* b = allocation(binding);
         if (!b || b->impl->owner != impl->device.Get() || b->impl->kind != gpu::memory::device)
             throw std::invalid_argument("invalid dispatch buffer");
+        if constexpr (!std::is_same_v<Binding, buffer*>) {
+            if (!binding.size() || binding.size() % 4 || binding.offset() % storage_alignment())
+                throw std::invalid_argument("invalid dispatch range");
+        }
     };
-    for (auto* b : reads) validate(b);
+    for (const auto& b : reads) validate(b);
     for (std::size_t i = 0; i < writes.size(); ++i) {
         validate(writes[i]);
-        if (std::find(reads.begin(), reads.end(), writes[i]) != reads.end() ||
-            std::find(writes.begin(), writes.begin() + i, writes[i]) != writes.begin() + i)
-            throw std::invalid_argument("aliased writable binding");
+        const auto* owner = allocation(writes[i]);
+        const auto aliases = [&](const Binding& b) { return allocation(b) == owner; };
+        if (std::any_of(reads.begin(), reads.end(), aliases) ||
+            std::any_of(writes.begin(), writes.begin() + i, aliases))
+            throw std::invalid_argument("aliased writable allocation");
     }
     auto* cmd = impl->commands.Get();
     cmd->SetPipelineState(kernel.impl->state.Get());
     cmd->SetComputeRootSignature(kernel.impl->root.Get());
     unsigned slot = 0;
-    for (auto* b : reads) {
-        auto& x = *b->impl;
+    for (const auto& b : reads) {
+        auto& x = *allocation(b)->impl;
         x.transition(cmd, impl->fence_value + 1, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        cmd->SetComputeRootShaderResourceView(slot++, x.resource->GetGPUVirtualAddress());
+        cmd->SetComputeRootShaderResourceView(slot++, x.resource->GetGPUVirtualAddress() + range_offset(b));
     }
-    for (auto* b : writes) {
-        auto& x = *b->impl;
+    for (const auto& b : writes) {
+        auto& x = *allocation(b)->impl;
         if (x.epoch == impl->fence_value + 1 && x.state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
             D3D12_RESOURCE_BARRIER barrier{};
             barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
@@ -361,13 +388,22 @@ void device::bind_dispatch(pipeline& kernel, std::span<buffer* const> reads,
             cmd->ResourceBarrier(1, &barrier);
         }
         x.transition(cmd, impl->fence_value + 1, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        cmd->SetComputeRootUnorderedAccessView(slot++, x.resource->GetGPUVirtualAddress());
+        cmd->SetComputeRootUnorderedAccessView(slot++, x.resource->GetGPUVirtualAddress() + range_offset(b));
     }
     cmd->SetComputeRoot32BitConstants(slot, 4, constants.data(), 0);
 }
 
 void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,
                       std::span<buffer* const> writes, const gpu::constants& constants) {
+    if (!groups.x || !groups.y || !groups.z || groups.x > 65535 || groups.y > 65535 || groups.z > 65535)
+        throw std::invalid_argument("invalid dispatch groups");
+    bind_dispatch(kernel, reads, writes, constants);
+    impl->commands->Dispatch(groups.x, groups.y, groups.z);
+}
+
+void device::dispatch(pipeline& kernel, gpu::groups groups,
+                      std::span<const gpu::buffer_range<buffer>> reads,
+                      std::span<const gpu::buffer_range<buffer>> writes, const gpu::constants& constants) {
     if (!groups.x || !groups.y || !groups.z || groups.x > 65535 || groups.y > 65535 || groups.z > 65535)
         throw std::invalid_argument("invalid dispatch groups");
     bind_dispatch(kernel, reads, writes, constants);

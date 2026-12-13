@@ -1,5 +1,6 @@
 #pragma once
 #include <mathurgy/gpu/kernels.hpp>
+#include <mathurgy/gpu/view.hpp>
 #include <filesystem>
 #include <memory>
 #include <span>
@@ -40,8 +41,9 @@ public:
 class device {
     struct implementation;
     std::unique_ptr<implementation> impl;
-    void bind_dispatch(pipeline& kernel, std::span<buffer* const> reads,
-                       std::span<buffer* const> writes, const gpu::constants& constants);
+    template<class Binding>
+    void bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
+                       std::span<const Binding> writes, const gpu::constants& constants);
 public:
     static constexpr unsigned gemm_tile = gpu::specification(gpu::kernel::gemm).spirv_tile;
     explicit device(unsigned adapter, unsigned dispatch_capacity, unsigned storage_descriptor_capacity,
@@ -57,10 +59,18 @@ public:
     // Timed batches measure the native queue interval; results are valid after submit.
     void begin(bool timed = false);
     double elapsed_ms() const;
+    std::size_t storage_alignment() const noexcept;
     void copy(buffer& source, buffer& destination);
+    // Byte ranges need four-byte aligned offsets and lengths. Empty copies do no work.
+    void copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> destination);
     // Read-only buffers may repeat; writable buffers may not alias other bindings.
     void dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,
                   std::span<buffer* const> writes, const gpu::constants& constants);
+    // Range offsets satisfy storage_alignment() and the shader's element alignment.
+    // Empty ranges cannot be bound. Writable allocations remain exclusive.
+    void dispatch(pipeline& kernel, gpu::groups groups,
+                  std::span<const gpu::buffer_range<buffer>> reads,
+                  std::span<const gpu::buffer_range<buffer>> writes, const gpu::constants& constants);
     // A device-generated packet contains three uint32 group counts (zero is permitted).
     // Its producer guarantees each count is <= 65535. The packet may not alias bindings.
     void dispatch_indirect(pipeline& kernel, buffer& arguments, std::span<buffer* const> reads,
