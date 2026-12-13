@@ -1,5 +1,9 @@
 // Name, read bindings, write bindings, DXIL matrix tile, SPIR-V matrix tile, subgroup, family.
 MATHURGY_KERNEL(gemm, 2, 1, 32, 16, 0, common)
+MATHURGY_KERNEL(vector_combine_fp32, 2, 1, 0, 0, 0, common)
+MATHURGY_KERNEL(vector_update_fp32, 1, 1, 0, 0, 0, common)
+MATHURGY_KERNEL(vector_combine_resident_fp32, 4, 1, 0, 0, 0, common)
+MATHURGY_KERNEL(vector_update_resident_fp32, 3, 1, 0, 0, 0, common)
 MATHURGY_KERNEL(matrix_copy_32, 1, 1, 0, 0, 0, common)
 MATHURGY_KERNEL(matrix_transpose_32, 1, 1, 0, 0, 0, common)
 MATHURGY_KERNEL(matrix_row_sum_fp32, 1, 1, 0, 0, 0, common)

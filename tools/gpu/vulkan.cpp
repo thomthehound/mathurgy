@@ -3,6 +3,7 @@
 #include "view_cases.hpp"
 #include "layout_cases.hpp"
 #include "allocation_cases.hpp"
+#include "vector_cases.hpp"
 #include "host_visible_cases.hpp"
 #include "async_cases.hpp"
 #include "workspace_cases.hpp"
@@ -135,6 +136,11 @@ int main(int argc, char** argv) {
         auto matrix_row_sum = device.create_pipeline(gpu::kernel::matrix_row_sum_fp32, shaders);
         qualify_layouts(device, matrix_copy, matrix_transpose, matrix_row_sum);
         qualify_allocation_group(device, contraction, fp32_reduce);
+        auto combine = device.create_pipeline(gpu::kernel::vector_combine_fp32, shaders);
+        auto update = device.create_pipeline(gpu::kernel::vector_update_fp32, shaders);
+        auto resident_combine = device.create_pipeline(gpu::kernel::vector_combine_resident_fp32, shaders);
+        auto resident_update = device.create_pipeline(gpu::kernel::vector_update_resident_fp32, shaders);
+        qualify_vector(device, combine, update, resident_combine, resident_update, fp32_dot, fp32_reduce);
         qualify_graph(device, contraction, affine, activation, residual, mean);
         auto rms = device.create_pipeline(gpu::kernel::masked_rms, shaders);
         auto rms_final = device.create_pipeline(gpu::kernel::masked_rms_final, shaders);

@@ -242,7 +242,9 @@ The optional memory characterization compares explicit host placements at 1 and 
 
 Strided matrix qualification composes copy, tiled transpose and direct row sums on offset, independently pitched allocations. Exact dyadic inputs, signed zero and poison padding test 1x1, 3x19, 33x17 and 7x513 shapes, including tile tails and multi-iteration reductions. Copy and transpose compare every word bitwise; row sums and destination guard regions are checked. Empty copy records no work. Both physical APIs passed all four layouts and the preceding numerical suites.
 
-Grouped allocation qualification creates five nonoverlapping device buffers in one native allocation, moves the four used buffers out of the group, destroys the container and unused buffer, and composes GEMM and reduction across the remaining buffers. Exact output and preserved inputs are checked after submission completion. Physical qualification is outstanding.
+Grouped allocation qualification creates five nonoverlapping device buffers in one native allocation, moves the four used buffers out of the group, destroys the container and unused buffer, and composes GEMM and reduction across the remaining buffers. Exact output and preserved inputs are checked after submission completion. Both physical APIs passed the grouped allocation and preceding numerical suites.
+
+FP32 vector qualification composes immediate and device-produced coefficient linear combinations, in-place and out-of-place, over offset views in one submission. Dot and sum outputs supply the resident coefficients; intermediate and final vectors, input preservation and guard regions are verified. Sizes 1, 255, 256, 257 and 65537 exercise exact dyadic and bounded ordinary FP32 arithmetic. Empty views record no work. Physical qualification is outstanding.
 
 ## Shader inspection
 
