@@ -71,6 +71,7 @@ struct allocation {
     VkBuffer handle{};
     VkDeviceMemory memory{};
     void* mapped{};
+    uint32_t memory_type{};
     explicit allocation(VkDevice dev) : device(dev) {}
     ~allocation() {
         if (mapped) vkUnmapMemory(device, memory);
@@ -93,7 +94,10 @@ struct allocation {
                (!(requirements.memoryTypeBits & (1u << index)) ||
                 (properties.memoryTypes[index].propertyFlags & flags) != flags)) ++index;
         if (index == properties.memoryTypeCount)
-            throw std::runtime_error("required buffer memory unavailable");
+            throw std::runtime_error("required buffer memory unavailable: property flags " +
+                std::to_string(flags) + ", compatible memory type mask " +
+                std::to_string(requirements.memoryTypeBits));
+        memory_type = index;
         VkMemoryAllocateInfo info_memory{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         info_memory.allocationSize = requirements.size;
         info_memory.memoryTypeIndex = index;
@@ -178,6 +182,7 @@ void buffer::unmap_host(std::size_t, std::size_t, gpu::host_access) noexcept {
 }
 
 std::size_t buffer::size() const noexcept { return impl->bytes; }
+unsigned buffer::memory_type_index() const noexcept { return impl->storage.memory_type; }
 
 struct pipeline::implementation {
     VkDevice owner{};
@@ -399,6 +404,19 @@ void report_capabilities(unsigned index) {
               << ", size control: " << features13.subgroupSizeControl
               << ", range: " << properties13.minSubgroupSize << "-" << properties13.maxSubgroupSize << '\n';
 
+    VkPhysicalDeviceMemoryProperties memory{};
+    vkGetPhysicalDeviceMemoryProperties(adapter, &memory);
+    for (uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
+        const auto& type = memory.memoryTypes[i];
+        const auto flags = type.propertyFlags;
+        std::cout << "Memory type " << i << ", heap " << type.heapIndex
+                  << ", flags " << flags
+                  << ", device-local " << bool(flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+                  << ", host-visible " << bool(flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+                  << ", host-coherent " << bool(flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
+                  << ", host-cached " << bool(flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) << '\n';
+    }
+
     const bool bfloat16 = advertises_extension(adapter, VK_KHR_SHADER_BFLOAT16_EXTENSION_NAME);
     std::cout << "VK_KHR_shader_bfloat16 advertised: " << bfloat16 << '\n';
     if (bfloat16) {
@@ -468,7 +486,7 @@ buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage p
         usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         flags = staging_flags;
     } else if (kind == gpu::memory::host_visible) {
-        flags |= staging_flags | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+        flags = staging_flags;
     }
     if (purpose == gpu::buffer_usage::indirect) usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     result->storage.allocate(impl->memory_properties, bytes, usage, flags);

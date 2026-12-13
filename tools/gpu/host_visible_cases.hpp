@@ -18,6 +18,10 @@ void qualify_host_visible(Device& device, const std::filesystem::path& shaders) 
         auto b = device.allocate(size_b * sizeof(float), memory::host_visible);
         auto c = device.allocate((start + size_c + 1) * sizeof(float), memory::host_visible);
         auto total = device.allocate(sizeof(float), memory::host_visible);
+        if constexpr (requires { a.memory_type_index(); })
+            std::cout << "Host-visible memory types (A/B/C/total): " << a.memory_type_index()
+                      << '/' << b.memory_type_index() << '/' << c.memory_type_index()
+                      << '/' << total.memory_type_index() << '\n';
         constexpr float guard = -12345.0f;
         const auto put = [](auto& buffer, std::size_t first, std::span<const float> values) {
             auto mapped = buffer.template map<host_access::write>(first * sizeof(float), values.size_bytes());

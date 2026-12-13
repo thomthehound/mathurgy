@@ -25,6 +25,8 @@ public:
     buffer(buffer&&) noexcept;
     buffer& operator=(buffer&&) noexcept;
     std::size_t size() const noexcept;
+    // Native Vulkan memory-type index, as reported by the adapter capability query.
+    unsigned memory_type_index() const noexcept;
     // Only host_visible allocations support scoped CPU access.
     template<gpu::host_access Access>
     auto map(std::size_t offset, std::size_t bytes) {
