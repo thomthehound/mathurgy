@@ -14,15 +14,17 @@ int main(int argc, char** argv) {
             vulkan::list_adapters();
             return 0;
         }
-        if (argc == 4 && std::string_view(argv[1]) == "--matrix") {
-            qualify_cooperative_fp16(adapter_index(argv[3]), argv[2]);
+        if (argc == 4 && (std::string_view(argv[1]) == "--matrix" ||
+                          std::string_view(argv[1]) == "--matrix-bounded")) {
+            qualify_cooperative_fp16(adapter_index(argv[3]), argv[2],
+                                     std::string_view(argv[1]) == "--matrix-bounded");
             return 0;
         }
         if (argc == 3 && std::string_view(argv[1]) == "--capabilities") {
             vulkan::report_capabilities(adapter_index(argv[2]));
             return 0;
         }
-        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vulkan <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --list | --capabilities <adapter-index> | --matrix <shader-directory> <adapter-index>");
+        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vulkan <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --list | --capabilities <adapter-index> | --matrix/--matrix-bounded <shader-directory> <adapter-index>");
         const std::filesystem::path shaders(argv[1]);
         using model = gpu::graph_optimizer<vulkan::device, vulkan::pipeline>;
         vulkan::device device(adapter_index(argv[2]), model::dispatch_count, model::storage_binding_count);

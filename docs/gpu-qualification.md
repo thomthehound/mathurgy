@@ -127,11 +127,23 @@ The interval excludes input upload, output readback, pipeline creation and CPU r
 
 ## Native arithmetic capabilities
 
-The physical adapter exposes FP64, INT64, native 16-bit arithmetic and wave operations with widths 32–64 through D3D12. UMA is non-cache-coherent. The active runtime rejects the SM 6.10 query; LinAlg operation availability is not established. Vulkan exposes FP64, INT64, FP16, INT8, 16-bit storage, subgroup arithmetic, default subgroup size 64 and size control from 32 to 64. The KHR cooperative matrix feature is available for compute, with eleven subgroup configurations of shape 16-by-16-by-16: FP16 inputs with FP32 accumulation (non-saturating), FP16 accumulation (both saturation modes), and all four INT8/UINT8 signedness combinations with INT32 accumulation (both saturation modes). This is capability evidence, not execution qualification.
+The physical adapter exposes FP64, INT64, native 16-bit arithmetic and wave operations with widths 32–64 through D3D12. UMA is non-cache-coherent. The active runtime rejects the SM 6.10 query; LinAlg operation availability is not established. Vulkan exposes FP64, INT64, FP16, INT8, 16-bit storage, subgroup arithmetic, default subgroup size 64 and size control from 32 to 64. The KHR cooperative matrix feature is available for compute, with eleven subgroup configurations of shape 16-by-16-by-16: FP16 inputs with FP32 accumulation (non-saturating), FP16 accumulation (both saturation modes), and all four INT8/UINT8 signedness combinations with INT32 accumulation (both saturation modes). BF16 shader types and dot products are advertised; BF16 cooperative matrices are not. This is capability evidence, not execution qualification.
 
 ## Cooperative matrix experiment
 
-The FP16/FP32 experiment compiled and passed SPIR-V validation. On the physical adapter the scalar FP32 control passed the exact 64-by-128 by 128-by-96 contraction, but the cooperative shader did not. Arithmetic execution is not qualified. Zero, identity and tiled exact products with independent shader compilation are the diagnostic gate before any performance comparison.
+The scalar FP32 control passed all exact fixtures. Both independently compiled cooperative FP16/FP32 shaders passed zero products but failed the other exact cases, with matching reported mismatch counts and maximum absolute errors. All output values were finite.
+
+| Fixture (M, K, N) | Exact mismatches (each cooperative shader) | Maximum absolute error |
+| --- | ---: | ---: |
+| Zero (16, 16, 16) | 0/256 | 0 |
+| Left identity (16, 16, 16) | 64/256 | 1.19209e-7 |
+| Right identity (16, 16, 16) | 82/256 | 2.38419e-7 |
+| General (16, 16, 16) | 89/256 | 1.43051e-6 |
+| General (16, 32, 16) | 95/256 | 1.96695e-6 |
+| General (32, 32, 48) | 931/1536 | 1.90735e-6 |
+| General (64, 128, 96) | 1541/6144 | 5.96046e-6 |
+
+All operands and exact sums in these fixtures are representable. The advertised FP32 accumulator type does not establish internal rounding precision. Exact cooperative FP16/FP32 contraction is not qualified. A separate bounded-error experiment tests the conventional FP32 componentwise envelope gamma(2K) * sum(abs(Aik * Bkj)), where gamma(n) = n*u/(1-n*u), u = 2^-24. This is a comparison criterion, not a guaranteed error bound for cooperative matrix arithmetic. The scalar control remains exact, and exact mismatches remain visible in bounded mode. Bounded execution and timing remain unqualified.
 
 ## Shader inspection
 

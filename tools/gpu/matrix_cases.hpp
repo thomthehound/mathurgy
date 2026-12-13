@@ -3,11 +3,13 @@
 #include "gemm_cases.hpp"
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <iomanip>
 #include <limits>
 
 namespace mathurgy::qualification {
 
-inline void qualify_cooperative_fp16(unsigned adapter, const std::filesystem::path& shaders) {
+inline void qualify_cooperative_fp16(unsigned adapter, const std::filesystem::path& shaders, bool bounded) {
     using gpu::memory;
     vulkan::device device(adapter, 1, 3, true);
     auto ordinary = device.create_pipeline(read_shader(shaders / "gemm.spv"), {2, 1});
@@ -24,6 +26,8 @@ inline void qualify_cooperative_fp16(unsigned adapter, const std::filesystem::pa
     };
     enum class pattern { zero, left_identity, right_identity, general };
     bool passed = true;
+    std::cout << (bounded ? "Bounded-error matrix experiment (FP32-style componentwise bound)\n"
+                          : "Exact matrix experiment\n");
     const auto test = [&](gpu::dimensions d, pattern input, bool benchmark) {
         std::vector<float> a(d.rows * d.inner), b(d.inner * d.cols);
         std::vector<std::uint16_t> ah(a.size()), bh(b.size());
@@ -56,12 +60,24 @@ inline void qualify_cooperative_fp16(unsigned adapter, const std::filesystem::pa
                   << d.rows << 'x' << d.inner << " * " << d.inner << 'x' << d.cols << '\n';
         std::vector<float> expected(d.rows * d.cols), actual(expected.size(),
             std::numeric_limits<float>::quiet_NaN());
+        // Compare with a conventional FP32 dot-product error envelope. The matrix
+        // instruction's internal precision is implementation-dependent; this is a
+        // qualification criterion, not an error theorem for that instruction.
+        constexpr double u = std::numeric_limits<float>::epsilon() / 2.0;
+        const double ku = 2.0 * d.inner * u;
+        const double gamma = ku / (1.0 - ku);
+        std::vector<double> bounds(expected.size());
         for (unsigned r = 0; r < d.rows; ++r)
             for (unsigned c = 0; c < d.cols; ++c) {
-                double sum = 0;
-                for (unsigned k = 0; k < d.inner; ++k)
-                    sum += double(a[r * d.inner + k]) * b[k * d.cols + c];
-                expected[r * d.cols + c] = static_cast<float>(sum);
+                double sum = 0, magnitude = 0;
+                for (unsigned k = 0; k < d.inner; ++k) {
+                    const double product = double(a[r * d.inner + k]) * b[k * d.cols + c];
+                    sum += product;
+                    magnitude += std::abs(product);
+                }
+                const auto index = r * d.cols + c;
+                expected[index] = static_cast<float>(sum);
+                bounds[index] = gamma * magnitude;
             }
 
         auto ha = stage(a), hb = stage(b), hha = stage(ah), hhb = stage(bh), seed = stage(actual);
@@ -92,33 +108,44 @@ inline void qualify_cooperative_fp16(unsigned adapter, const std::filesystem::pa
             device.copy(output, readback);
             device.submit();
             readback.read(std::as_writable_bytes(std::span(actual)));
+            const bool use_bound = bounded && cooperative;
             const auto verify = [&] {
-                std::size_t mismatches = 0, nans = 0;
-                double maximum = 0;
+                std::size_t mismatches = 0, violations = 0, nonfinite = 0;
+                double maximum = 0, maximum_ratio = 0;
                 for (std::size_t j = 0; j < actual.size(); ++j) {
                     if (actual[j] == expected[j]) continue;
-                    if (mismatches < 4)
-                        std::cout << "  [" << j / d.cols << ',' << j % d.cols << "] expected "
-                                  << expected[j] << ", got " << actual[j] << '\n';
                     ++mismatches;
-                    if (std::isnan(actual[j])) ++nans;
-                    if (std::isfinite(actual[j]))
-                        maximum = std::max(maximum, std::abs(double(actual[j]) - expected[j]));
+                    const double error = std::abs(double(actual[j]) - expected[j]);
+                    const double limit = use_bound ? bounds[j] : 0;
+                    if (!std::isfinite(actual[j])) ++nonfinite;
+                    else {
+                        maximum = std::max(maximum, error);
+                        if (use_bound && bounds[j] > 0)
+                            maximum_ratio = std::max(maximum_ratio, error / bounds[j]);
+                    }
+                    if (!std::isfinite(actual[j]) || error > limit) {
+                        if (violations < 4)
+                            std::cout << "  [" << j / d.cols << ',' << j % d.cols << "] expected "
+                                      << std::hexfloat << expected[j] << ", got " << actual[j]
+                                      << std::defaultfloat << ", error " << error
+                                      << ", limit " << limit << '\n';
+                        ++violations;
+                    }
                 }
-                if (mismatches) {
-                    std::cout << label << ": FAIL, " << mismatches << '/' << actual.size()
-                              << " mismatches, " << nans << " NaNs, maximum finite error "
-                              << maximum << '\n';
-                    passed = false;
-                    return false;
+                if (violations || use_bound) {
+                    std::cout << label << ": " << (violations ? "FAIL" : "bounded pass")
+                              << ", " << mismatches << '/' << actual.size()
+                              << " exact mismatches, " << violations << " contract violations, "
+                              << nonfinite << " nonfinite, maximum finite error " << maximum;
+                    if (use_bound) std::cout << ", maximum bound fraction " << maximum_ratio;
+                    std::cout << '\n';
+                } else {
+                    std::cout << label << ": exact\n";
                 }
-                return true;
+                if (violations) passed = false;
+                return violations == 0;
             };
-            if (!verify()) return;
-            if (!benchmark) {
-                std::cout << label << ": exact\n";
-                return;
-            }
+            if (!verify() || !benchmark) return;
             std::array<double, 21> samples{};
             for (unsigned i = 0; i < 24; ++i) {
                 device.begin(true);
@@ -136,7 +163,8 @@ inline void qualify_cooperative_fp16(unsigned adapter, const std::filesystem::pa
             std::sort(samples.begin(), samples.end());
             std::cout << label << ": "
                       << d.rows << 'x' << d.inner << " * " << d.inner << 'x' << d.cols
-                      << ", exact, GPU ms min/median/max " << samples.front() << '/'
+                      << (use_bound ? ", bounded contract passed" : ", exact")
+                      << ", GPU ms min/median/max " << samples.front() << '/'
                       << samples[10] << '/' << samples.back() << '\n';
         };
         run("Scalar FP32", nullptr);
