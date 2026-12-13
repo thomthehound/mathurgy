@@ -215,7 +215,16 @@ Dynamic reduce-by-key qualification stably sorts unsigned key/value pairs, encod
 
 FP32 sums, dot products and segmented sums are qualified against independent FP64 references at 1, 255, 256, 257, 65536, 65537 and 1000003 elements. Dyadic fixtures require exact results; positive and signed non-dyadic fixtures and cancellation fixtures use a componentwise absolute error bound based on the reduction path length. The bound includes the FP64 reference summation error. Dynamic FP32 reduce-by-key checks the same key distributions and capacities as the integer path, with exact singleton sums and bounded irregular and cancellation sums. Nonfinite results fail qualification. These fixtures do not qualify exceptional values, underflow, overflow, order independence or correctly rounded summation. Both physical APIs passed all 28 reduction and 12 FP32 reduce-by-key fixtures with identical reported errors. Maximum bound fractions were 0.15633 for global/segmented sums and dots, and 0.10788 for reduce-by-key.
 
-Indexed spring qualification constructs incidence once on the device, then evaluates three poses per topology without rebuilding it. Per-edge energies and gradients are compared with independent FP64 analytic references; the smooth single-edge fixture additionally checks central differences. Total energy and vertex gradients account for local evaluation error and reduction depth. The fixtures include isolated vertices, repeated and self edges, zero stiffness, zero rest length, coincident endpoints and skewed incidence. Physical qualification is outstanding.
+Indexed spring qualification constructs incidence once on the device, then evaluates three poses per topology without rebuilding it. Per-edge energies and gradients are compared with independent FP64 analytic references; the smooth single-edge fixture additionally checks central differences. Total energy and vertex gradients account for local evaluation error and reduction depth. The fixtures include isolated vertices, repeated and self edges, zero stiffness, zero rest length, coincident endpoints and skewed incidence. Both physical APIs passed all twelve fixtures with identical reported errors.
+
+| Vertices, edges | Maximum total energy error | Maximum gradient error |
+| --- | ---: | ---: |
+| 3, 1 | 8.71384e-11 | 1.8242e-9 |
+| 17, 127 | 1.65305e-6 | 7.2571e-7 |
+| 257, 4097 | 4.26829e-4 | 5.04239e-5 |
+| 1025, 65537 | 8.36848e-2 | 1.02082e-2 |
+
+These are maximum absolute errors across the three poses, not normalized error or performance measurements.
 
 ## Shader inspection
 
