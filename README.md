@@ -2,7 +2,7 @@
 
 Numerical computing and compilation for heterogeneous architectures.
 
-Mathurgy separates numerical semantics from execution representation and physical placement for scientific computing, graphics, machine learning and numerical optimization. Direct3D 12, Vulkan, AIE2 (XDNA1), AIE2P (XDNA2) and CPU execution are first-class targets. Mathematical contracts are shared; execution strategies are native to each architecture. The research objective is to make numerical computations practical even on hardware without direct support for their required precision or operations, using representation transformations, mathematical reformulation and hardware-native execution. See [architecture](docs/architecture.md) for library boundaries and implementation milestones.
+Mathurgy separates numerical semantics from execution representation and physical placement for scientific computing, graphics, machine learning and numerical optimization. Direct3D 12, Vulkan, AIE2 (XDNA1), AIE2P (XDNA2) and CPU execution are first-class targets. Mathematical contracts are shared; execution strategies are native to each architecture. The research objective is to make numerical computations practical even on hardware without direct support for their required precision or operations, using representation transformations, mathematical reformulation and hardware-native execution. Mathurgy seeks to exploit the full set of available computational resources, including older instruction sets and specialized accelerators, wherever their measured contribution improves the chosen workload. See [architecture](docs/architecture.md) for library boundaries and implementation milestones.
 
 ## Implemented
 

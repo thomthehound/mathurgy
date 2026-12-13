@@ -65,6 +65,8 @@ Structured sparse integer acceleration requires legal encoded groups, not just g
 
 AIE2 and AIE2P document different native matrix shapes and vector memory widths. Relevant byte shapes are 4×8×8 and 8×8×8 respectively; actual instruction count and throughput must be measured. GPU capabilities are driver/API-specific: enumerate cooperative matrix combinations, integer and floating-point features, float controls and subgroup properties. Hardware instruction availability is not proof of API exposure or correct numerical semantics.
 
+CPU candidates include x87 extended precision, scalar integer and floating-point instructions, MMX, 3DNow!, SSE-family and AVX-family operations where exposed by the processor and supported execution environment. GPU candidates include scalar, vector, matrix and specialized arithmetic units. Enumerate processor, OS and API capabilities separately from physical execution resources. Distinct instruction sets can share register files, issue ports and pipelines; an unused ISA does not establish idle independent hardware. Measure instruction throughput and latency, mode transitions, simultaneous execution, register pressure, cache and memory contention, power and frequency effects. Compare single-resource and combined execution under identical numerical contracts. Retain older or specialized methods when they offer a demonstrated numerical or performance advantage, not merely because the instructions exist.
+
 Shared physical memory does not establish shared allocation, cache coherence or fence interoperability. Linux DMA-BUF import is a candidate for GPU/NPU sharing; installed support must be tested. Windows cross-device sharing is unresolved. Prove visibility and ownership in both directions with repeated distinct patterns, range checks and explicit synchronization. Measure staged transfers separately.
 
 For an independent output partition with GPU fraction f, an optimistic overlap model is
@@ -86,7 +88,7 @@ with zero launch for inactive devices and zero join overhead at endpoints. D is 
 | H7 | Division and square root | Proven seed bounds, bounded correction, independent reference |
 | H8 | Elementary functions | Certified intervals, small-format exhaustive and hard rounding tests |
 | H9 | FFT and convolution | Twiddle/stage error, permutation cost, size crossover |
-| H10 | GPU capabilities and equivalent execution kernels | Enumerated features, independently verified physical execution |
+| H10 | CPU and GPU resource capabilities and equivalent execution kernels | Enumerated features, independently verified physical execution, resource contention and utilization |
 | H11 | Sharing and contention | Visibility, data traffic, simultaneous throughput and tails |
 | H12 | Representation IR and execution planning | Legal conversions and evidence-backed costs |
 

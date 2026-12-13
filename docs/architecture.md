@@ -7,8 +7,10 @@ Mathurgy is a numerical computing and compilation library for heterogeneous syst
 - Separate mathematical semantics, numerical representation, storage layout and execution placement.
 - Preserve exact, correctly rounded, bounded-error and relaxed contracts as distinct choices. Specify storage and accumulation precision independently.
 - Direct3D 12 and Vulkan are peer GPU targets. AIE2, AIE2P and CPU targets have their own execution and scheduling models.
+- Treat instruction sets, execution units, matrix engines, local memories and data-movement engines as candidate resources, regardless of age or conventional purpose. Distinguish exposed instructions from physically independent resources; establish actual availability, contention and numerical behavior.
 - Share algorithms and shader source where profitable. Backend-specific implementations, specialization and scheduling are permitted under the same contract.
 - Resources have explicit device ownership, lifetime and visibility. Transfers, synchronization and representation conversion are explicit operations. Unified physical memory alone does not imply coherence or cross-device interoperability.
+- Applications control eligible devices, resource use and numerical requirements. Placement may use one resource or coordinate several; unused hardware alone does not justify additional work or transfers.
 - Applications select the facilities they need. Computational primitives do not depend on tensor or neural-model abstractions.
 - Qualify correctness independently of performance. Report physical device, driver, compiler, precision, workload, memory traffic and timing boundaries. Software execution is not physical GPU qualification.
 
@@ -33,7 +35,7 @@ The baseline GPU runtime is a vehicle for this research as well as conventional 
 | Linear algebra | Dense, sparse and structured contractions, factorizations and solvers |
 | Tensor | Multidimensional storage, views, layouts and operators |
 | Neural | Model execution, differentiation, training and optimizers |
-| Compiler | Numerical transformations, specialization, fusion and target-specific lowering |
+| Compiler | Numerical transformations, specialization, fusion, resource-aware placement and target-specific lowering |
 
 These boundaries describe responsibilities, not a requirement to create separate targets before they have consumers. The existing numerical research and AIE qualification remain active.
 
@@ -45,7 +47,7 @@ These boundaries describe responsibilities, not a requirement to create separate
 4. Execute a pretrained graph optimizer entirely on either GPU: normalized gradient/history features, dense encoder, neighbor mean, residual graph block, direction prediction, pooled scale controller and history update. Qualify intermediate and final outputs against independent reference data.
 5. Extend primitives for physical energies and analytical gradients, spatial hashing, contact queries and device-produced dispatch arguments. Keep application physics and solver policy outside the library.
 6. Add differentiation, batched graph operations and optimizer updates, including mixed precision and explicitly specified gradient transformations.
-7. Integrate AIE execution and heterogeneous placement where measured end-to-end costs justify movement and synchronization.
+7. Extend resource-level capability and cost models across CPU scalar and vector arithmetic, GPU scalar/vector/matrix execution and AIE tiles. Integrate heterogeneous placement where measured end-to-end costs justify movement and synchronization.
 
 Representation research and performance work proceed alongside each stage. Neither GPU backend is a fallback for the other. Avoid unbounded framework construction: add a reusable facility when a concrete numerical workload requires it.
 
