@@ -1,11 +1,12 @@
 #pragma once
 #include "gemm_cases.hpp"
 #include <mathurgy/gpu/conjugate_gradient.hpp>
+#include <limits>
 
 namespace mathurgy::qualification {
 
 template<class Device, class Pipeline>
-void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline> kernels) {
+void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline> kernels, Pipeline& combine_inplace) {
     using gpu::memory;
     struct fixture { unsigned n; float diagonal; bool exact_initial, limited; };
     for (const auto test : {fixture{1,4,false,false}, fixture{17,4,false,false},
@@ -43,6 +44,8 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline> kernels) {
         auto x = device.allocate(hx.size(), memory::device);
         auto rx = device.allocate(x.size(), memory::readback);
         auto rs = device.allocate(sizeof(iteration_state), memory::readback);
+        auto norm = device.allocate(4, memory::device);
+        auto rn = device.allocate(4, memory::readback);
         constexpr float tolerance_squared = 1e-10f;
         gpu::conjugate_gradient solver(device, kernels, n, static_cast<unsigned>(columns.size()),
                                        tolerance_squared, o, c, a, x);
@@ -58,28 +61,47 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline> kernels) {
             device.begin();
             for (unsigned j = first; j < std::min(first + 3, budget); ++j)
                 solver.record_iteration();
+            if (first == 0 && budget > 3)
+                solver.record_recomputed_residual_squared(combine_inplace, b, norm);
             device.submit();
         }
+        float recomputed_squared = 0;
         const auto observe = [&] {
             device.begin();
+            solver.record_recomputed_residual_squared(combine_inplace, b, norm);
+            device.copy(norm, rn);
             device.copy(x, rx); device.copy(solver.status_buffer(), rs);
             device.submit();
             rx.read(std::as_writable_bytes(std::span(actual)));
+            rn.read(std::as_writable_bytes(std::span(&recomputed_squared, 1)));
             std::array<iteration_state, 1> data{};
             rs.read(std::as_writable_bytes(std::span(data)));
             return data[0];
         };
         const auto result = observe();
-        double true_squared = 0, max_error = 0;
+        double true_squared = 0, max_error = 0, residual_error_squared = 0;
+        constexpr double epsilon = std::numeric_limits<float>::epsilon();
         for (unsigned row = 0; row < n; ++row) {
-            double ax = 0;
-            for (auto j = offsets[row]; j < offsets[row + 1]; ++j)
-                ax += double(coefficients[j]) * actual[columns[j]];
+            double ax = 0, magnitude = std::abs(double(rhs[row]));
+            for (auto j = offsets[row]; j < offsets[row + 1]; ++j) {
+                const double term = double(coefficients[j]) * actual[columns[j]];
+                ax += term;
+                magnitude += std::abs(term);
+            }
+            const double row_error = 8 * epsilon * magnitude;
+            residual_error_squared += row_error * row_error;
             const double residual = double(rhs[row]) - ax;
             true_squared += residual * residual;
             if (!std::isfinite(actual[row])) throw std::runtime_error("nonfinite CG solution");
             max_error = std::max(max_error, std::abs(double(actual[row]) - expected[row]));
         }
+        // Account for FP32 row products, cancellation and the norm reduction.
+        const double norm_error = std::sqrt(residual_error_squared) +
+                                  16 * epsilon * std::sqrt(true_squared);
+        if (!std::isfinite(recomputed_squared) || recomputed_squared < 0 ||
+            std::abs(std::sqrt(double(recomputed_squared)) - std::sqrt(true_squared)) > norm_error ||
+            (test.exact_initial && recomputed_squared != 0))
+            throw std::runtime_error("CG recomputed residual mismatch");
         if (test.diagonal <= 0) {
             if (result.status != iteration_status::breakdown || result.iterations != 0 || actual != initial)
                 throw std::runtime_error("CG curvature breakdown not preserved");
@@ -97,17 +119,19 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline> kernels) {
         }
         if (!test.limited) {
             const auto saved = actual;
+            const float saved_norm = recomputed_squared;
             device.begin();
             solver.record_iteration();
             device.submit();
             const auto after = observe();
             if (actual != saved || after.status != result.status || after.iterations != result.iterations ||
-                after.residual_squared != result.residual_squared)
+                after.residual_squared != result.residual_squared || recomputed_squared != saved_norm)
                 throw std::runtime_error("terminal CG state changed");
         }
         std::cout << "Resident CG: " << n << " rows, status " << static_cast<unsigned>(result.status)
                   << ", iterations " << result.iterations << ", recursive residual squared "
                   << result.residual_squared << ", true residual squared " << true_squared
+                  << ", recomputed FP32 residual squared " << recomputed_squared
                   << ", maximum solution error " << max_error << '\n';
     }
 }

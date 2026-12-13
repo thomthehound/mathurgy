@@ -87,6 +87,18 @@ public:
         device.dispatch(kernels.direction, {tiles}, direction_reads, direction_writes, {rows, 0, 0, 0});
     }
 
+    // Independently recompute ||b - A*x||^2 in ordinary FP32, without changing
+    // the recurrence or its status. Product and reduction scratch are reused.
+    // The caller supplies the same RHS and an independent scalar destination.
+    void record_recomputed_residual_squared(Pipeline& combine_inplace, buffer& rhs, buffer& total) {
+        if (rhs.size() != residual.size() || total.size() != 4)
+            throw std::invalid_argument("invalid CG residual buffers");
+        multiply(solution, product);
+        axpby_inplace(device, combine_inplace, 1.0f, view<float>(rhs, 0, rows),
+                      -1.0f, view<float>(product, 0, rows));
+        reduction.record_dot(kernels.dot, kernels.reduce, product, product, total);
+    }
+
     // Copy to readback after any recorded batch. The caller must not write it.
     buffer& status_buffer() noexcept { return state; }
 };

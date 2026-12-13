@@ -126,7 +126,7 @@ int main(int argc, char** argv) {
         auto cg_update = device.create_pipeline(gpu::kernel::cg_update, shaders);
         auto cg_direction = device.create_pipeline(gpu::kernel::cg_direction, shaders);
         qualify_cg(device, gpu::cg_pipelines{spmv, combine, fp32_dot, fp32_reduce,
-                                           cg_control, cg_update, cg_direction});
+                                           cg_control, cg_update, cg_direction}, update);
         qualify_graph(device, contraction, affine, activation, residual, mean);
         auto rms = device.create_pipeline(gpu::kernel::masked_rms, shaders);
         auto rms_final = device.create_pipeline(gpu::kernel::masked_rms_final, shaders);
