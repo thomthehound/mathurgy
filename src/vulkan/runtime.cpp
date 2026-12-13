@@ -114,6 +114,7 @@ struct buffer::implementation {
     gpu::buffer_usage usage;
     VkPipelineStageFlags writer_stage = 0, reader_stages = 0;
     VkAccessFlags writer_access = 0, reader_access = 0;
+    bool host_mapped = false;
 
     implementation(VkDevice device, std::size_t size, gpu::memory type, gpu::buffer_usage purpose)
         : storage(device), bytes(size), kind(type), usage(purpose) {}
@@ -162,6 +163,18 @@ void buffer::read(std::span<std::byte> data) const {
     if (impl->kind != gpu::memory::readback || data.size_bytes() != impl->bytes)
         throw std::invalid_argument("readback size or memory kind");
     std::memcpy(data.data(), impl->storage.mapped, data.size_bytes());
+}
+
+std::byte* buffer::map_host(std::size_t offset, std::size_t bytes, gpu::host_access) {
+    if (impl->kind != gpu::memory::host_visible || impl->host_mapped || !bytes ||
+        offset > impl->bytes || bytes > impl->bytes - offset)
+        throw std::invalid_argument("invalid host mapping");
+    impl->host_mapped = true;
+    return static_cast<std::byte*>(impl->storage.mapped) + offset;
+}
+
+void buffer::unmap_host(std::size_t, std::size_t, gpu::host_access) noexcept {
+    impl->host_mapped = false;
 }
 
 std::size_t buffer::size() const noexcept { return impl->bytes; }
@@ -454,6 +467,8 @@ buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage p
     } else if (kind == gpu::memory::readback) {
         usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         flags = staging_flags;
+    } else if (kind == gpu::memory::host_visible) {
+        flags |= staging_flags | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
     }
     if (purpose == gpu::buffer_usage::indirect) usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     result->storage.allocate(impl->memory_properties, bytes, usage, flags);
@@ -576,7 +591,8 @@ void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> de
     auto& d = *destination.allocation().impl;
     if (s.storage.device != impl->device || d.storage.device != s.storage.device || &s == &d ||
         source.size() != destination.size() || source.offset() % 4 || destination.offset() % 4 ||
-        source.size() % 4 || s.kind == gpu::memory::readback || d.kind == gpu::memory::upload)
+        source.size() % 4 || s.kind == gpu::memory::readback || d.kind == gpu::memory::upload ||
+        s.host_mapped || d.host_mapped)
         throw std::invalid_argument("invalid copy");
     if (!source.size()) return;
     s.use(impl->commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
@@ -604,7 +620,9 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
     };
     const auto validate = [&](const Binding& binding) {
         const auto* b = allocation(binding);
-        if (!b || b->impl->storage.device != impl->device || b->impl->kind != gpu::memory::device)
+        if (!b || b->impl->storage.device != impl->device ||
+            (b->impl->kind != gpu::memory::device &&
+             (b->impl->kind != gpu::memory::host_visible || b->impl->host_mapped)))
             throw std::invalid_argument("invalid dispatch buffer");
         if constexpr (!std::is_same_v<Binding, buffer*>) {
             if (!binding.size() || binding.size() % 4 || binding.offset() % storage_alignment())
@@ -681,6 +699,14 @@ void device::dispatch_indirect(pipeline& kernel, buffer& arguments, std::span<bu
     static_assert(sizeof(VkDispatchIndirectCommand) == sizeof(gpu::groups));
     packet.use(impl->commands, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
     vkCmdDispatchIndirect(impl->commands, packet.storage.handle, 0);
+}
+
+void device::publish_host(buffer& storage) {
+    impl->require_recording();
+    auto& x = *storage.impl;
+    if (x.storage.device != impl->device || x.kind != gpu::memory::host_visible || x.host_mapped)
+        throw std::invalid_argument("invalid host publication");
+    x.use(impl->commands, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT);
 }
 
 void device::submit() {

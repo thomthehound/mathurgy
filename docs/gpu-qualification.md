@@ -230,7 +230,9 @@ These are maximum absolute errors across the three poses, not normalized error o
 
 Both native qualification suites passed after migration to the shared kernel catalog. A separate D3D12-only build generated the 45 library shaders and linked the native static library with Vulkan, GPU qualification and host tests disabled. Installed-package consumers for core, D3D12 and Vulkan passed independent build and execution.
 
-Contiguous view qualification performs partial uploads into a shared input allocation, GEMM into an offset output range, and a dependent reduction into another range of the input allocation. It checks every element of both allocations including untouched guard regions, repeats the batch, exercises an empty copy and rejects out-of-range subviews. Physical qualification is outstanding.
+Contiguous view qualification performs partial uploads into a shared input allocation, GEMM into an offset output range, and a dependent reduction into another range of the input allocation. It checks every element of both allocations including untouched guard regions, repeats the batch, exercises an empty copy and rejects out-of-range subviews. Both physical APIs passed the composed view qualification and the complete preceding suites.
+
+The optional `--host-visible <shader-directory> <adapter-index>` qualification explicitly requests host-visible device allocations. It exercises three host-write/device-GEMM-and-reduction/host-read cycles over the same storage with exact outputs and guard regions, then modifies a GPU result through a read/write mapping and copies through device-only storage into a host-visible subrange and checks the complete allocation. Numerical evaluation requires no staging copies. This is a correctness test, not a comparison of memory bandwidth. Physical qualification is outstanding.
 
 ## Shader inspection
 

@@ -94,7 +94,7 @@ cmake --build build-consumer --config Release --parallel
 ctest --test-dir build-consumer -C Release --output-on-failure
 ```
 
-Select `vulkan` or `core` with a separate consumer build directory to exercise those components. Contiguous typed views borrow existing allocations and expose logical subranges for GEMM, native dispatch and partial copies; asynchronous submissions and strided operators are subsequent integration work.
+Select `vulkan` or `core` with a separate consumer build directory to exercise those components. Contiguous typed views borrow existing allocations and expose logical subranges for GEMM, native dispatch and partial copies. Explicit `gpu::memory::host_visible` allocations support scoped native CPU mappings (`buffer.map<gpu::host_access::write>(offset, bytes)`, `read` or `read_write`). Complete host access before recording. After the last GPU write, call `device.publish_host(buffer)` and complete submission before mapping for CPU access. The allocation requires native compatible memory properties and fails if unavailable. Ordinary device memory remains independently selectable. Asynchronous submissions and strided operators are subsequent integration work.
 
 ## Physical GPU qualification
 

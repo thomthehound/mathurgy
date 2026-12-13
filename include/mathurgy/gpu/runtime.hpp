@@ -4,7 +4,8 @@
 #include <cstdint>
 
 namespace mathurgy::gpu {
-enum class memory { device, upload, readback };
+enum class memory { device, upload, readback, host_visible };
+enum class host_access { read, write, read_write };
 enum class buffer_usage { storage, indirect };
 
 struct groups {

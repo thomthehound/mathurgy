@@ -34,6 +34,10 @@ ComPtr<ID3D12Resource> make_resource(ID3D12Device* device, UINT64 bytes, D3D12_H
                              D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE) {
     D3D12_HEAP_PROPERTIES properties{};
     properties.Type = heap;
+    if (heap == D3D12_HEAP_TYPE_CUSTOM) {
+        properties.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
+        properties.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
+    }
     properties.CreationNodeMask = properties.VisibleNodeMask = 1;
     D3D12_RESOURCE_DESC desc{};
     desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -67,6 +71,7 @@ struct buffer::implementation {
     gpu::buffer_usage usage;
     D3D12_RESOURCE_STATES state;
     UINT64 epoch = 0;
+    bool host_mapped = false;
 
     void transition(ID3D12GraphicsCommandList* commands, UINT64 recording_epoch, D3D12_RESOURCE_STATES next) {
         // Buffer states decay to COMMON after ExecuteCommandLists completes.
@@ -101,6 +106,25 @@ void buffer::read(std::span<std::byte> data) const {
     check(impl->resource->Map(0, &range, &mapped), "Map readback");
     std::memcpy(data.data(), mapped, data.size_bytes());
     impl->resource->Unmap(0, &empty);
+}
+
+std::byte* buffer::map_host(std::size_t offset, std::size_t bytes, gpu::host_access access) {
+    if (impl->kind != gpu::memory::host_visible || impl->host_mapped || !bytes ||
+        offset > impl->bytes || bytes > impl->bytes - offset)
+        throw std::invalid_argument("invalid host mapping");
+    const D3D12_RANGE read_range = access == gpu::host_access::write ?
+        D3D12_RANGE{0, 0} : D3D12_RANGE{offset, offset + bytes};
+    void* mapped{};
+    check(impl->resource->Map(0, &read_range, &mapped), "Map host-visible storage");
+    impl->host_mapped = true;
+    return static_cast<std::byte*>(mapped) + offset;
+}
+
+void buffer::unmap_host(std::size_t offset, std::size_t bytes, gpu::host_access access) noexcept {
+    const D3D12_RANGE written = access == gpu::host_access::read ?
+        D3D12_RANGE{0, 0} : D3D12_RANGE{offset, offset + bytes};
+    impl->resource->Unmap(0, &written);
+    impl->host_mapped = false;
 }
 
 std::size_t buffer::size() const noexcept { return impl->bytes; }
@@ -238,6 +262,12 @@ buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage u
         heap = D3D12_HEAP_TYPE_READBACK;
         state = D3D12_RESOURCE_STATE_COPY_DEST;
         flags = D3D12_RESOURCE_FLAG_NONE;
+    } else if (kind == gpu::memory::host_visible) {
+        D3D12_FEATURE_DATA_ARCHITECTURE1 architecture{};
+        check(impl->device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, &architecture, sizeof(architecture)),
+              "D3D12_FEATURE_ARCHITECTURE1");
+        if (!architecture.UMA) throw std::runtime_error("host-visible device storage requires UMA on D3D12");
+        heap = D3D12_HEAP_TYPE_CUSTOM;
     }
     return buffer(std::make_unique<buffer::implementation>(buffer::implementation{
         impl->device.Get(), make_resource(impl->device.Get(), bytes, heap, state, flags), bytes, kind, usage, state}));
@@ -329,11 +359,12 @@ void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> de
     auto& d = *destination.allocation().impl;
     if (s.owner != impl->device.Get() || d.owner != s.owner || &s == &d ||
         source.size() != destination.size() || source.offset() % 4 || destination.offset() % 4 ||
-        source.size() % 4 || s.kind == gpu::memory::readback || d.kind == gpu::memory::upload)
+        source.size() % 4 || s.kind == gpu::memory::readback || d.kind == gpu::memory::upload ||
+        s.host_mapped || d.host_mapped)
         throw std::invalid_argument("invalid copy");
     if (!source.size()) return;
-    if (s.kind == gpu::memory::device) s.transition(impl->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    if (d.kind == gpu::memory::device) d.transition(impl->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (s.kind != gpu::memory::upload) s.transition(impl->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    if (d.kind != gpu::memory::readback) d.transition(impl->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_DEST);
     impl->commands->CopyBufferRegion(d.resource.Get(), destination.offset(), s.resource.Get(), source.offset(), source.size());
 }
 
@@ -354,7 +385,9 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
     };
     const auto validate = [&](const Binding& binding) {
         const auto* b = allocation(binding);
-        if (!b || b->impl->owner != impl->device.Get() || b->impl->kind != gpu::memory::device)
+        if (!b || b->impl->owner != impl->device.Get() ||
+            (b->impl->kind != gpu::memory::device &&
+             (b->impl->kind != gpu::memory::host_visible || b->impl->host_mapped)))
             throw std::invalid_argument("invalid dispatch buffer");
         if constexpr (!std::is_same_v<Binding, buffer*>) {
             if (!binding.size() || binding.size() % 4 || binding.offset() % storage_alignment())
@@ -420,6 +453,14 @@ void device::dispatch_indirect(pipeline& kernel, buffer& arguments, std::span<bu
     bind_dispatch(kernel, reads, writes, constants);
     packet.transition(impl->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
     impl->commands->ExecuteIndirect(impl->dispatch_signature.Get(), 1, packet.resource.Get(), 0, nullptr, 0);
+}
+
+void device::publish_host(buffer& storage) {
+    impl->require_recording();
+    auto& x = *storage.impl;
+    if (x.owner != impl->device.Get() || x.kind != gpu::memory::host_visible || x.host_mapped)
+        throw std::invalid_argument("invalid host publication");
+    // Fence completion followed by Map establishes CPU access to the custom heap.
 }
 
 void device::submit() {

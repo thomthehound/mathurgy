@@ -1,6 +1,7 @@
 #include <mathurgy/vulkan/runtime.hpp>
 #include "gemm_cases.hpp"
 #include "view_cases.hpp"
+#include "host_visible_cases.hpp"
 #include "graph_cases.hpp"
 #include "optimizer_cases.hpp"
 #include "model_cases.hpp"
@@ -40,11 +41,16 @@ int main(int argc, char** argv) {
                                      std::string_view(argv[1]) == "--matrix-bounded");
             return 0;
         }
+        if (argc == 4 && std::string_view(argv[1]) == "--host-visible") {
+            vulkan::device device(adapter_index(argv[3]), 2, 5);
+            qualify_host_visible(device, argv[2]);
+            return 0;
+        }
         if (argc == 3 && std::string_view(argv[1]) == "--capabilities") {
             vulkan::report_capabilities(adapter_index(argv[2]));
             return 0;
         }
-        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vulkan <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --list | --capabilities <adapter-index> | --matrix/--matrix-bounded/--matrix-int8/--matrix-packed <shader-directory> <adapter-index>");
+        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vulkan <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --host-visible <shader-directory> <adapter-index> | --list | --capabilities <adapter-index> | --matrix/--matrix-bounded/--matrix-int8/--matrix-packed <shader-directory> <adapter-index>");
         const std::filesystem::path shaders(argv[1]);
         using model = gpu::graph_optimizer<vulkan::device, vulkan::pipeline>;
         using radix = gpu::radix_sort_uint<vulkan::device>;

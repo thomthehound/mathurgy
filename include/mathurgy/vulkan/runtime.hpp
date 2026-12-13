@@ -1,6 +1,7 @@
 #pragma once
 #include <mathurgy/gpu/kernels.hpp>
 #include <mathurgy/gpu/view.hpp>
+#include <mathurgy/gpu/host_mapping.hpp>
 #include <filesystem>
 #include <memory>
 #include <span>
@@ -16,11 +17,19 @@ class buffer {
     std::unique_ptr<implementation> impl;
     explicit buffer(std::unique_ptr<implementation>);
     friend class device;
+    template<class, gpu::host_access> friend class gpu::host_mapping;
+    std::byte* map_host(std::size_t offset, std::size_t bytes, gpu::host_access access);
+    void unmap_host(std::size_t offset, std::size_t bytes, gpu::host_access access) noexcept;
 public:
     ~buffer();
     buffer(buffer&&) noexcept;
     buffer& operator=(buffer&&) noexcept;
     std::size_t size() const noexcept;
+    // Only host_visible allocations support scoped CPU access.
+    template<gpu::host_access Access>
+    auto map(std::size_t offset, std::size_t bytes) {
+        return gpu::host_mapping<buffer, Access>(*this, offset, bytes);
+    }
     void write(std::span<const std::byte> data);
     void read(std::span<std::byte> data) const;
 };
@@ -75,6 +84,9 @@ public:
     // Its producer guarantees each count is <= 65535. The packet may not alias bindings.
     void dispatch_indirect(pipeline& kernel, buffer& arguments, std::span<buffer* const> reads,
                            std::span<buffer* const> writes, const gpu::constants& constants);
+    // Publish device writes to host-visible storage after its last recorded write.
+    // CPU access begins only after submit completes.
+    void publish_host(buffer& storage);
     void submit();
 };
 
