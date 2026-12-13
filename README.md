@@ -48,7 +48,9 @@ if ($LASTEXITCODE -ne 0) { throw "GPU build failed" }
 .\build-gpu\Release\mathurgy-qualify-vulkan.exe build-gpu/shaders 0
 ```
 
-Select the adapter indices reported for the intended physical GPU; the indices are API-specific. Each executable checks all output elements against an independent double-precision reference with exact fixtures and bounded-error cases. Dependent contractions with persistent weights passed on both physical GPU backends. Mixed-pipeline contraction and row normalization also passed on both APIs. The residual graph block, activations and optimizer-specific operators also passed. Complete graph optimizer composition awaits physical qualification. The instruments qualify execution and numerical behavior, not throughput. The GPU build requires both backends; the reference-only build has no GPU SDK dependency.
+Select the adapter indices reported for the intended physical GPU; the indices are API-specific. Each executable checks all output elements against an independent double-precision reference with exact fixtures and bounded-error cases. Dependent contractions with persistent weights passed on both physical GPU backends. Mixed-pipeline contraction and row normalization also passed on both APIs. The residual graph block, activations and optimizer-specific operators also passed. Three successive complete graph optimizer inferences passed on both physical APIs using deterministic weights. Checkpoint-backed qualification is available; physical results remain outstanding. The instruments qualify execution and numerical behavior, not throughput. The GPU build requires both backends; the reference-only build has no GPU SDK dependency.
+
+To qualify checkpoint-backed inference, export a CPU reference trajectory with the optional PyTorch tool. See [checkpoint qualification](docs/checkpoint-qualification.md). Native execution does not require Python.
 
 ## Physical AIE qualification
 

@@ -59,6 +59,18 @@ All prior cases, the host numerical test and SPIR-V validation passed on both na
 
 Bias identity was exact. Masked RMS and raw gradient checks passed for all six cases, including zero gradients, all-pinned and single-free-row inputs, and magnitudes of order 1e20 and 1e-20. Column pooling, step-scale control and direction scaling passed their reference checks.
 
+## Complete resident graph optimizer
+
+Three consecutive inferences with 257 vertices, width 96 and deterministic parameters passed on both physical APIs. The raw gradient was exact; log scale and displacement satisfied independent reference bounds. Parameters, topology and workspace remained resident.
+
+| Step | D3D12 maximum scale-normalized proposal error | Vulkan maximum scale-normalized proposal error |
+| ---: | ---: | ---: |
+| 1 | 1.03626e-6 | 1.43984e-6 |
+| 2 | 8.50242e-7 | 1.04635e-6 |
+| 3 | 1.18069e-6 | 1.61030e-6 |
+
+Checkpoint-based qualification is separate from this deterministic fixture.
+
 ## Shader inspection
 
 Both intermediate representations specify 16-by-16 workgroups, two 256-element FP32 shared-memory tiles (2048 bytes total), two workgroup barriers per outer tile iteration, and matching 16-byte dimension layouts. DXIL expands the inner loop into 16 multiply/add pairs with fast-math flags; SPIR-V retains an inner loop with an explicit unroll hint and separate floating-point multiply and add operations.

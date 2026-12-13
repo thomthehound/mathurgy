@@ -3,6 +3,7 @@
 #include "graph_cases.hpp"
 #include "optimizer_cases.hpp"
 #include "model_cases.hpp"
+#include "checkpoint_cases.hpp"
 
 int main(int argc, char** argv) {
     using namespace mathurgy;
@@ -12,7 +13,7 @@ int main(int argc, char** argv) {
             vulkan::list_adapters();
             return 0;
         }
-        if (argc != 3) throw std::invalid_argument("usage: mathurgy-qualify-vulkan <shader-directory> <adapter-index> | --list");
+        if (argc != 3 && argc != 4) throw std::invalid_argument("usage: mathurgy-qualify-vulkan <shader-directory> <adapter-index> [optimizer-fixture] | --list");
         const std::filesystem::path shaders(argv[1]);
         using model = gpu::graph_optimizer<vulkan::device, vulkan::pipeline>;
         vulkan::device device(adapter_index(argv[2]), model::dispatch_count, model::storage_binding_count);
@@ -33,8 +34,10 @@ int main(int argc, char** argv) {
         auto apply = device.create_pipeline(read_shader(shaders / "scale_direction.spv"), {2, 1});
         qualify_optimizer(device, rms, rms_final, features, pool, pool_final, step, apply,
                           contraction, activation);
-        qualify_model(device, gpu::optimizer_pipelines{contraction, affine, activation, residual, mean,
-                      rms, rms_final, features, pool, pool_final, step, apply});
+        const gpu::optimizer_pipelines kernels{contraction, affine, activation, residual, mean,
+                      rms, rms_final, features, pool, pool_final, step, apply};
+        qualify_model(device, kernels);
+        if (argc == 4) qualify_checkpoint(device, kernels, argv[3]);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
