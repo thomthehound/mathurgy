@@ -4,6 +4,7 @@
 #include "host_visible_cases.hpp"
 #include "async_cases.hpp"
 #include "workspace_cases.hpp"
+#include "memory_cases.hpp"
 #include "graph_cases.hpp"
 #include "optimizer_cases.hpp"
 #include "model_cases.hpp"
@@ -26,6 +27,17 @@ int main(int argc, char** argv) {
             d3d12::list_adapters();
             return 0;
         }
+        if (argc == 5 && std::string_view(argv[1]) == "--memory") {
+            const std::string_view placement(argv[4]);
+            if (placement != "write-back" && placement != "write-combine")
+                throw std::invalid_argument("select write-back or write-combine");
+            const auto cache = placement == "write-back" ? d3d12::host_cache::write_back : d3d12::host_cache::write_combine;
+            d3d12::device device(adapter_index(argv[3]));
+            auto stream = device.create_pipeline(read_shader(std::filesystem::path(argv[2]) / "bandwidth_probe_uint.dxil"), {1, 1});
+            std::cout << "Host placement: " << placement << '\n';
+            qualify_memory(device, stream, [&](std::size_t bytes) { return device.allocate_host_visible(bytes, cache); });
+            return 0;
+        }
         if (argc == 4 && std::string_view(argv[1]) == "--async") {
             d3d12::device device(adapter_index(argv[3]), 3);
             qualify_async(device, argv[2]);
@@ -41,7 +53,7 @@ int main(int argc, char** argv) {
             d3d12::report_capabilities(adapter_index(argv[2]));
             return 0;
         }
-        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-d3d12 <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --list | --capabilities <adapter-index>");
+        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-d3d12 <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --memory <shader-directory> <adapter-index> <write-back|write-combine> | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --list | --capabilities <adapter-index>");
         const std::filesystem::path shaders(argv[1]);
         d3d12::device device(adapter_index(argv[2]));
         auto pack_fp16 = device.create_pipeline(gpu::kernel::pack_fp16, shaders);

@@ -9,6 +9,7 @@
 namespace mathurgy::d3d12 {
 
 class device;
+enum class host_cache { write_back, write_combine };
 
 // The device must outlive its resources; resources must outlive recorded uses.
 class buffer {
@@ -64,6 +65,8 @@ public:
     device& operator=(const device&) = delete;
     buffer allocate(std::size_t bytes, gpu::memory kind,
                     gpu::buffer_usage usage = gpu::buffer_usage::storage);
+    // Explicit custom L0 heap; native creation determines availability.
+    buffer allocate_host_visible(std::size_t bytes, host_cache cache);
     pipeline create_pipeline(std::span<const char> shader, gpu::bindings layout);
     // Load a library kernel from the selected backend's shader artifact directory.
     pipeline create_pipeline(gpu::kernel id, const std::filesystem::path& shaders);

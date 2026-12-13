@@ -31,11 +31,12 @@ ComPtr<IDXGIFactory4> factory() {
 }
 
 ComPtr<ID3D12Resource> make_resource(ID3D12Device* device, UINT64 bytes, D3D12_HEAP_TYPE heap,
-                             D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE) {
+                             D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE,
+                             D3D12_CPU_PAGE_PROPERTY cpu_page = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK) {
     D3D12_HEAP_PROPERTIES properties{};
     properties.Type = heap;
     if (heap == D3D12_HEAP_TYPE_CUSTOM) {
-        properties.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
+        properties.CPUPageProperty = cpu_page;
         properties.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
     }
     properties.CreationNodeMask = properties.VisibleNodeMask = 1;
@@ -261,9 +262,10 @@ device::device(unsigned index, unsigned in_flight) {
 device::~device() = default;
 
 buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage usage) {
-    if (!bytes || bytes % 4) throw std::invalid_argument("invalid buffer size");
     if (usage == gpu::buffer_usage::indirect && (kind != gpu::memory::device || bytes != sizeof(gpu::groups)))
         throw std::invalid_argument("invalid indirect argument allocation");
+    if (kind == gpu::memory::host_visible) return allocate_host_visible(bytes, host_cache::write_back);
+    if (!bytes || bytes % 4) throw std::invalid_argument("invalid buffer size");
     auto heap = D3D12_HEAP_TYPE_DEFAULT;
     auto state = D3D12_RESOURCE_STATE_COMMON;
     auto flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -275,15 +277,20 @@ buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage u
         heap = D3D12_HEAP_TYPE_READBACK;
         state = D3D12_RESOURCE_STATE_COPY_DEST;
         flags = D3D12_RESOURCE_FLAG_NONE;
-    } else if (kind == gpu::memory::host_visible) {
-        D3D12_FEATURE_DATA_ARCHITECTURE1 architecture{};
-        check(impl->device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, &architecture, sizeof(architecture)),
-              "D3D12_FEATURE_ARCHITECTURE1");
-        if (!architecture.UMA) throw std::runtime_error("host-visible device storage requires UMA on D3D12");
-        heap = D3D12_HEAP_TYPE_CUSTOM;
     }
     return buffer(std::make_unique<buffer::implementation>(buffer::implementation{
         impl->device.Get(), make_resource(impl->device.Get(), bytes, heap, state, flags), bytes, kind, usage, state}));
+}
+
+buffer device::allocate_host_visible(std::size_t bytes, host_cache cache) {
+    if (!bytes || bytes % 4) throw std::invalid_argument("invalid buffer size");
+    const auto page = cache == host_cache::write_back ?
+        D3D12_CPU_PAGE_PROPERTY_WRITE_BACK : D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE;
+    constexpr auto state = D3D12_RESOURCE_STATE_COMMON;
+    return buffer(std::make_unique<buffer::implementation>(buffer::implementation{
+        impl->device.Get(), make_resource(impl->device.Get(), bytes, D3D12_HEAP_TYPE_CUSTOM,
+            state, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, page),
+        bytes, gpu::memory::host_visible, gpu::buffer_usage::storage, state}));
 }
 
 pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings layout) {

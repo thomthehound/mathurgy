@@ -81,7 +81,8 @@ struct allocation {
     allocation(const allocation&) = delete;
 
     void allocate(const VkPhysicalDeviceMemoryProperties& properties, VkDeviceSize size,
-                  VkBufferUsageFlags usage, VkMemoryPropertyFlags flags) {
+                  VkBufferUsageFlags usage, VkMemoryPropertyFlags flags,
+                  std::optional<unsigned> requested = std::nullopt) {
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         info.size = size;
         info.usage = usage;
@@ -89,14 +90,19 @@ struct allocation {
         check(vkCreateBuffer(device, &info, nullptr, &handle), "vkCreateBuffer");
         VkMemoryRequirements requirements{};
         vkGetBufferMemoryRequirements(device, handle, &requirements);
-        uint32_t index = 0;
-        while (index < properties.memoryTypeCount &&
-               (!(requirements.memoryTypeBits & (1u << index)) ||
-                (properties.memoryTypes[index].propertyFlags & flags) != flags)) ++index;
-        if (index == properties.memoryTypeCount)
+        const auto compatible = [&](uint32_t index) {
+            return index < properties.memoryTypeCount &&
+                (requirements.memoryTypeBits & (1u << index)) &&
+                (properties.memoryTypes[index].propertyFlags & flags) == flags;
+        };
+        uint32_t index = requested.value_or(0);
+        if (!requested)
+            while (index < properties.memoryTypeCount && !compatible(index)) ++index;
+        if (!compatible(index))
             throw std::runtime_error("required buffer memory unavailable: property flags " +
                 std::to_string(flags) + ", compatible memory type mask " +
-                std::to_string(requirements.memoryTypeBits));
+                std::to_string(requirements.memoryTypeBits) + ", selected index " +
+                std::to_string(index));
         memory_type = index;
         VkMemoryAllocateInfo info_memory{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         info_memory.allocationSize = requirements.size;
@@ -497,7 +503,8 @@ device::device(unsigned adapter, unsigned dispatch_capacity, unsigned storage_de
 }
 device::~device() = default;
 
-buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage purpose) {
+buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage purpose,
+                        std::optional<unsigned> memory_type) {
     if (!bytes || bytes % 4) throw std::invalid_argument("invalid buffer size");
     if (purpose == gpu::buffer_usage::indirect && (kind != gpu::memory::device || bytes != sizeof(gpu::groups)))
         throw std::invalid_argument("invalid indirect argument allocation");
@@ -515,7 +522,7 @@ buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage p
         flags = staging_flags;
     }
     if (purpose == gpu::buffer_usage::indirect) usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
-    result->storage.allocate(impl->memory_properties, bytes, usage, flags);
+    result->storage.allocate(impl->memory_properties, bytes, usage, flags, memory_type);
     return buffer(std::move(result));
 }
 

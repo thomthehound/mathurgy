@@ -4,6 +4,7 @@
 #include <mathurgy/gpu/host_mapping.hpp>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 
 namespace mathurgy::vulkan {
@@ -66,8 +67,10 @@ public:
     ~device();
     device(const device&) = delete;
     device& operator=(const device&) = delete;
+    // An explicit native index must satisfy the buffer's memory requirements.
     buffer allocate(std::size_t bytes, gpu::memory kind,
-                    gpu::buffer_usage usage = gpu::buffer_usage::storage);
+                    gpu::buffer_usage usage = gpu::buffer_usage::storage,
+                    std::optional<unsigned> memory_type = std::nullopt);
     pipeline create_pipeline(std::span<const char> shader, gpu::bindings layout, unsigned subgroup_size = 0);
     // Load a library kernel from the selected backend's shader artifact directory.
     pipeline create_pipeline(gpu::kernel id, const std::filesystem::path& shaders);
