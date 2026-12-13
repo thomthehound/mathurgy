@@ -2,12 +2,11 @@
 #ifdef MATHURGY_SEGMENTED
 [[vk::binding(1, 0)]] StructuredBuffer<uint> offsets : register(t1);
 [[vk::binding(2, 0)]] RWStructuredBuffer<uint> prefixes : register(u0);
-[[vk::binding(3, 0)]] cbuffer Dimensions : register(b0)
 #else
 [[vk::binding(1, 0)]] RWStructuredBuffer<uint> prefixes : register(u0);
 [[vk::binding(2, 0)]] RWStructuredBuffer<uint> totals : register(u1);
-[[vk::binding(3, 0)]] cbuffer Dimensions : register(b0)
 #endif
+[[vk::push_constant]] cbuffer Dimensions : register(b0)
 {
     uint count, padding0, padding1, padding2;
 };

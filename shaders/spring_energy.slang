@@ -3,7 +3,7 @@
 [[vk::binding(2, 0)]] StructuredBuffer<float> parameters : register(t2);
 [[vk::binding(3, 0)]] RWStructuredBuffer<float> energies : register(u0);
 [[vk::binding(4, 0)]] RWStructuredBuffer<float> edge_gradient : register(u1);
-[[vk::binding(5, 0)]] cbuffer Dimensions : register(b0)
+[[vk::push_constant]] cbuffer Dimensions : register(b0)
 {
     uint edges, padding0, padding1, padding2;
 };

@@ -1,6 +1,6 @@
 [[vk::binding(0, 0)]] StructuredBuffer<uint> sorted_rows : register(t0);
 [[vk::binding(1, 0)]] RWStructuredBuffer<uint> offsets : register(u0);
-[[vk::binding(2, 0)]] cbuffer Dimensions : register(b0)
+[[vk::push_constant]] cbuffer Dimensions : register(b0)
 {
     uint rows, entries, padding0, padding1;
 };

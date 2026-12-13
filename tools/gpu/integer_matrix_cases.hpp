@@ -9,7 +9,7 @@ namespace mathurgy::qualification {
 
 inline void qualify_cooperative_int8(unsigned adapter, const std::filesystem::path& shaders) {
     using gpu::memory;
-    vulkan::device device(adapter, 1, 3, vulkan::matrix_arithmetic::int8);
+    vulkan::device device(adapter, 1, vulkan::matrix_arithmetic::int8);
     auto scalar = device.create_pipeline(gpu::kernel::gemm_int8, shaders);
     auto cooperative = device.create_pipeline(gpu::kernel::cooperative_int8, shaders);
     auto blocked = device.create_pipeline(gpu::kernel::cooperative_int8_blocked, shaders);

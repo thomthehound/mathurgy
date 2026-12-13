@@ -11,7 +11,7 @@ typealias Accumulator = float;
 [[vk::binding(0, 0)]] StructuredBuffer<Operand> a;
 [[vk::binding(1, 0)]] StructuredBuffer<Operand> b;
 [[vk::binding(2, 0)]] RWStructuredBuffer<Accumulator> c;
-[[vk::binding(3, 0)]] cbuffer Dimensions
+[[vk::push_constant]] cbuffer Dimensions
 {
     uint rows;
     uint cols;

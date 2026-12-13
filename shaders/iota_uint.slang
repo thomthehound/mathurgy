@@ -1,5 +1,5 @@
 [[vk::binding(0, 0)]] RWStructuredBuffer<uint> output_values : register(u0);
-[[vk::binding(1, 0)]] cbuffer Dimensions : register(b0)
+[[vk::push_constant]] cbuffer Dimensions : register(b0)
 {
     uint count, padding0, padding1, padding2;
 };

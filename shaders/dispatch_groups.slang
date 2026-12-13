@@ -1,6 +1,6 @@
 [[vk::binding(0, 0)]] StructuredBuffer<uint> element_count : register(t0);
 [[vk::binding(1, 0)]] RWStructuredBuffer<uint> arguments : register(u0);
-[[vk::binding(2, 0)]] cbuffer Dimensions : register(b0)
+[[vk::push_constant]] cbuffer Dimensions : register(b0)
 {
     uint group_width, row_width, padding0, padding1;
 };

@@ -25,8 +25,6 @@ class radix_sort_uint {
 
 public:
     // Eight digits, each with at most five scan dispatches and two other dispatches.
-    static constexpr unsigned dispatch_capacity = 56;
-    static constexpr unsigned storage_binding_capacity = 176;
 
     radix_sort_uint(Device& d, std::uint32_t elements)
         : device(d), count(elements), tiles(scan_tiles(elements)),

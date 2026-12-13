@@ -4,15 +4,13 @@
 [[vk::binding(2, 0)]] StructuredBuffer<float> bias : register(t2);
 [[vk::binding(3, 0)]] StructuredBuffer<float> residual : register(t3);
 [[vk::binding(4, 0)]] RWStructuredBuffer<float> c : register(u0);
-[[vk::binding(5, 0)]] cbuffer Dimensions : register(b0)
 #elif defined(MATHURGY_GEMM_ACTIVATION)
 [[vk::binding(2, 0)]] StructuredBuffer<float> bias : register(t2);
 [[vk::binding(3, 0)]] RWStructuredBuffer<float> c : register(u0);
-[[vk::binding(4, 0)]] cbuffer Dimensions : register(b0)
 #else
 [[vk::binding(2, 0)]] RWStructuredBuffer<float> c : register(u0);
-[[vk::binding(3, 0)]] cbuffer Dimensions : register(b0)
 #endif
+[[vk::push_constant]] cbuffer Dimensions : register(b0)
 {
     uint rows;
     uint cols;

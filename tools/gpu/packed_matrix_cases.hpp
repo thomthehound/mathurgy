@@ -13,7 +13,7 @@ namespace mathurgy::qualification {
 inline void qualify_packed_matrix(unsigned adapter, const std::filesystem::path& shaders) {
     using gpu::memory;
     using gpu::cooperative_geometry;
-    vulkan::device device(adapter, 4, 9, vulkan::matrix_arithmetic::fp16);
+    vulkan::device device(adapter, 1, vulkan::matrix_arithmetic::fp16);
     auto pack = device.create_pipeline(gpu::kernel::pack_fp16, shaders);
     auto crop = device.create_pipeline(gpu::kernel::crop_fp32, shaders);
     auto single = device.create_pipeline(gpu::kernel::cooperative_fp16, shaders);

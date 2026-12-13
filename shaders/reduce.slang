@@ -9,19 +9,16 @@ typealias Value = uint;
 [[vk::binding(1, 0)]] StructuredBuffer<uint> offsets : register(t1);
 [[vk::binding(2, 0)]] StructuredBuffer<uint> segment_count : register(t2);
 [[vk::binding(3, 0)]] RWStructuredBuffer<Value> output_values : register(u0);
-[[vk::binding(4, 0)]] cbuffer Dimensions : register(b0)
 #elif defined(MATHURGY_DOT)
 [[vk::binding(1, 0)]] StructuredBuffer<float> rhs : register(t1);
 [[vk::binding(2, 0)]] RWStructuredBuffer<Value> output_values : register(u0);
-[[vk::binding(3, 0)]] cbuffer Dimensions : register(b0)
 #elif defined(MATHURGY_SEGMENTED)
 [[vk::binding(1, 0)]] StructuredBuffer<uint> offsets : register(t1);
 [[vk::binding(2, 0)]] RWStructuredBuffer<Value> output_values : register(u0);
-[[vk::binding(3, 0)]] cbuffer Dimensions : register(b0)
 #else
 [[vk::binding(1, 0)]] RWStructuredBuffer<Value> output_values : register(u0);
-[[vk::binding(2, 0)]] cbuffer Dimensions : register(b0)
 #endif
+[[vk::push_constant]] cbuffer Dimensions : register(b0)
 {
     uint count, width, row_stride, padding;
 };

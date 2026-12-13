@@ -1,6 +1,6 @@
 [[vk::binding(0, 0)]] StructuredBuffer<float> source;
 [[vk::binding(1, 0)]] RWStructuredBuffer<float> output_values;
-[[vk::binding(2, 0)]] cbuffer Dimensions
+[[vk::push_constant]] cbuffer Dimensions
 {
     uint rows, cols, padded_rows, padded_cols;
 };

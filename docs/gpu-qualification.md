@@ -257,7 +257,7 @@ The initial resident FP32 conjugate-gradient qualification solves manufactured d
 
 These manufactured systems qualify the recurrence and diagnostic under ordinary FP32 arithmetic; they do not establish general convergence guarantees or performance.
 
-Device-controlled CG scheduling extends this qualification with exact full/zero indirect packet checks across initialization, curvature breakdown, convergence and reinitialization. Existing numerical cases retain their bounds. Both physical APIs passed the scheduling extension and all preceding numerical suites, reproducing the reported CG results above. The installed-consumer extension exercises a 257-row exact diagonal solve using the reusable CG pipeline collection, including terminal suppression and residual recomputation; physical qualification of that installed-consumer extension is outstanding.
+Device-controlled CG scheduling extends this qualification with exact full/zero indirect packet checks across initialization, curvature breakdown, convergence and reinitialization. Existing numerical cases retain their bounds. Both physical APIs passed the scheduling extension and all preceding numerical suites, reproducing the reported CG results above. The installed-consumer extension exercises a 257-row exact diagonal solve using the reusable CG pipeline collection, including terminal suppression and residual recomputation; both installed GPU consumers passed physical qualification. The Vulkan push-binding migration requires renewed qualification of native shaders and installed consumers.
 
 ## Shader inspection
 

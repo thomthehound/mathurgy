@@ -9,13 +9,12 @@ struct Stats
 #ifdef MATHURGY_RMS_FINAL
 [[vk::binding(0, 0)]] StructuredBuffer<Stats> partials : register(t0);
 [[vk::binding(1, 0)]] RWStructuredBuffer<float> result : register(u0);
-[[vk::binding(2, 0)]] cbuffer Dimensions : register(b0)
 #else
 [[vk::binding(0, 0)]] StructuredBuffer<float> values : register(t0);
 [[vk::binding(1, 0)]] StructuredBuffer<uint> pinned : register(t1);
 [[vk::binding(2, 0)]] RWStructuredBuffer<Stats> partials : register(u0);
-[[vk::binding(3, 0)]] cbuffer Dimensions : register(b0)
 #endif
+[[vk::push_constant]] cbuffer Dimensions : register(b0)
 {
     uint count;
     uint padding0;

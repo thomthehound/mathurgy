@@ -2,7 +2,7 @@
 
 [[vk::binding(0, 0)]] StructuredBuffer<uint> packed : register(t0);
 [[vk::binding(1, 0)]] RWStructuredBuffer<uint> output_values : register(u0);
-[[vk::binding(2, 0)]] cbuffer Dimensions : register(b0)
+[[vk::push_constant]] cbuffer Dimensions : register(b0)
 {
     uint rows, cols, padded_rows, padded_cols;
 };

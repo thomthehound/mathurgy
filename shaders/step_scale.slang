@@ -2,7 +2,7 @@
 [[vk::binding(1, 0)]] StructuredBuffer<float> old_log_scale : register(t1);
 [[vk::binding(2, 0)]] RWStructuredBuffer<float> next_log_scale : register(u0);
 [[vk::binding(3, 0)]] RWStructuredBuffer<float> scale : register(u1);
-[[vk::binding(4, 0)]] cbuffer Parameters : register(b0)
+[[vk::push_constant]] cbuffer Parameters : register(b0)
 {
     float minimum;
     uint padding0;

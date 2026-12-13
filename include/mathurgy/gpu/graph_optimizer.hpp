@@ -127,8 +127,6 @@ class graph_optimizer {
     }
 
 public:
-    static constexpr unsigned dispatch_count = 20;
-    static constexpr unsigned storage_binding_count = 78;
 
     // Construction uploads immutable topology and parameters; no recording may be active.
     graph_optimizer(Device& d, optimizer_pipelines<Pipeline> p, std::uint32_t n, std::uint32_t w,

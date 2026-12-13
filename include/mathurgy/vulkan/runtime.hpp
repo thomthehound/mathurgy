@@ -63,8 +63,8 @@ class device {
                        std::span<const Binding> writes, const gpu::constants& constants);
 public:
     static constexpr unsigned gemm_tile = gpu::specification(gpu::kernel::gemm).spirv_tile;
-    explicit device(unsigned adapter, unsigned dispatch_capacity, unsigned storage_descriptor_capacity,
-                    matrix_arithmetic matrix = matrix_arithmetic::none, unsigned in_flight = 1);
+    explicit device(unsigned adapter, unsigned in_flight = 1,
+                    matrix_arithmetic matrix = matrix_arithmetic::none);
     ~device();
     device(const device&) = delete;
     device& operator=(const device&) = delete;
@@ -76,6 +76,7 @@ public:
     // Each returned buffer owns its share of the heap lifetime; no aliasing or growth.
     std::vector<buffer> allocate_group(std::span<const std::size_t> sizes,
                                        std::optional<unsigned> memory_type = std::nullopt);
+    // SPIR-V uses contiguous storage bindings at set zero and 16 bytes of push constants.
     pipeline create_pipeline(std::span<const char> shader, gpu::bindings layout, unsigned subgroup_size = 0);
     // Load a library kernel from the selected backend's shader artifact directory.
     pipeline create_pipeline(gpu::kernel id, const std::filesystem::path& shaders);

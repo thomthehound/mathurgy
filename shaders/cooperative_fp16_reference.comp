@@ -9,7 +9,7 @@ layout(local_size_x = 32) in;
 layout(set = 0, binding = 0, std430) readonly buffer InputA { float16_t a[]; };
 layout(set = 0, binding = 1, std430) readonly buffer InputB { float16_t b[]; };
 layout(set = 0, binding = 2, std430) writeonly buffer Output { float c[]; };
-layout(set = 0, binding = 3, std140) uniform Dimensions {
+layout(push_constant, std430) uniform Dimensions {
     uint rows, cols, inner, padding;
 };
 

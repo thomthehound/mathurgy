@@ -264,14 +264,11 @@ struct device::implementation {
     VkPhysicalDeviceMemoryProperties memory_properties{};
     struct context {
         VkDevice device;
-        VkDescriptorPool descriptor_pool{};
         VkCommandPool command_pool{};
         VkCommandBuffer commands{};
         VkFence fence{};
         VkQueryPool timestamps{};
-        std::unique_ptr<allocation> parameters;
         std::uint64_t submission = 0;
-        unsigned used = 0, descriptors_used = 0;
         bool timed = false;
 
         explicit context(VkDevice d) : device(d) {}
@@ -279,7 +276,6 @@ struct device::implementation {
             if (timestamps) vkDestroyQueryPool(device, timestamps, nullptr);
             if (fence) vkDestroyFence(device, fence, nullptr);
             if (command_pool) vkDestroyCommandPool(device, command_pool, nullptr);
-            if (descriptor_pool) vkDestroyDescriptorPool(device, descriptor_pool, nullptr);
         }
     };
     std::vector<std::unique_ptr<context>> contexts;
@@ -288,9 +284,7 @@ struct device::implementation {
     mutable std::uint64_t completed = 0;
     uint32_t timestamp_bits{};
     float timestamp_period{};
-    VkDeviceSize uniform_stride{};
     VkDeviceSize storage_limit{}, storage_offset_alignment{};
-    unsigned capacity{}, descriptor_capacity{};
     unsigned binding_limit{};
     bool recording = false;
     bool cooperative = false;
@@ -302,16 +296,15 @@ struct device::implementation {
         vkDestroyDevice(device, nullptr);
     }
 
-    void initialize(unsigned index, unsigned dispatch_capacity, unsigned storage_descriptor_capacity,
-                    matrix_arithmetic matrix, unsigned in_flight) {
+    void initialize(unsigned index, unsigned in_flight, matrix_arithmetic matrix) {
         cooperative = matrix != matrix_arithmetic::none;
-        if (!dispatch_capacity || !storage_descriptor_capacity || !in_flight)
-            throw std::invalid_argument("invalid dispatch capacity");
-        capacity = dispatch_capacity;
-        descriptor_capacity = storage_descriptor_capacity;
+        if (!in_flight) throw std::invalid_argument("invalid recording context count");
         const auto adapter = api.adapters().at(index);
-        VkPhysicalDeviceProperties props{};
-        vkGetPhysicalDeviceProperties(adapter, &props);
+        VkPhysicalDevicePushDescriptorProperties push_limits{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES};
+        VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        properties.pNext = &push_limits;
+        vkGetPhysicalDeviceProperties2(adapter, &properties);
+        const auto& props = properties.properties;
         if (props.apiVersion < VK_API_VERSION_1_4) throw std::runtime_error("Vulkan 1.4 required");
         if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) throw std::runtime_error("physical adapter required");
         std::cout << "Vulkan adapter: " << props.deviceName << ", vendor " << props.vendorID
@@ -321,9 +314,7 @@ struct device::implementation {
         storage_offset_alignment = props.limits.minStorageBufferOffsetAlignment;
         binding_limit = std::min({props.limits.maxPerStageDescriptorStorageBuffers,
                                   props.limits.maxDescriptorSetStorageBuffers,
-                                  props.limits.maxPerStageResources - 1});
-        uniform_stride = (sizeof(gpu::constants) + props.limits.minUniformBufferOffsetAlignment - 1) /
-                         props.limits.minUniformBufferOffsetAlignment * props.limits.minUniformBufferOffsetAlignment;
+                                  props.limits.maxPerStageResources, push_limits.maxPushDescriptors});
         uint32_t count{};
         vkGetPhysicalDeviceQueueFamilyProperties(adapter, &count, nullptr);
         std::vector<VkQueueFamilyProperties> families(count);
@@ -342,6 +333,9 @@ struct device::implementation {
         VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
         info.queueCreateInfoCount = 1;
         info.pQueueCreateInfos = &queue_info;
+        VkPhysicalDeviceVulkan14Features enabled14{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
+        enabled14.pushDescriptor = VK_TRUE;
+        info.pNext = &enabled14;
         VkPhysicalDeviceVulkan11Features enabled11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
         VkPhysicalDeviceVulkan12Features enabled12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
         VkPhysicalDeviceVulkan13Features enabled13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
@@ -398,7 +392,7 @@ struct device::implementation {
             enabled11.pNext = &enabled12;
             enabled12.pNext = &enabled13;
             enabled13.pNext = &enabled_matrix;
-            info.pNext = &enabled11;
+            enabled14.pNext = &enabled11;
             info.enabledExtensionCount = 1;
             info.ppEnabledExtensionNames = &extension;
         }
@@ -408,13 +402,6 @@ struct device::implementation {
         contexts.reserve(in_flight);
         for (unsigned i = 0; i < in_flight; ++i) {
             auto ctx = std::make_unique<context>(device);
-            const VkDescriptorPoolSize sizes[]{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptor_capacity},
-                                               {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, capacity}};
-            VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-            pool_info.maxSets = capacity;
-            pool_info.poolSizeCount = 2;
-            pool_info.pPoolSizes = sizes;
-            check(vkCreateDescriptorPool(device, &pool_info, nullptr, &ctx->descriptor_pool), "vkCreateDescriptorPool");
             VkCommandPoolCreateInfo commands_info{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
             commands_info.queueFamilyIndex = family;
             check(vkCreateCommandPool(device, &commands_info, nullptr, &ctx->command_pool), "vkCreateCommandPool");
@@ -425,9 +412,6 @@ struct device::implementation {
             check(vkAllocateCommandBuffers(device, &alloc_info, &ctx->commands), "vkAllocateCommandBuffers");
             VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
             check(vkCreateFence(device, &fence_info, nullptr, &ctx->fence), "vkCreateFence");
-            ctx->parameters = std::make_unique<allocation>(device);
-            ctx->parameters->allocate(memory_properties, uniform_stride * capacity,
-                                 VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, staging_flags);
             contexts.push_back(std::move(ctx));
         }
     }
@@ -542,10 +526,9 @@ void report_capabilities(unsigned index) {
                   << ", saturating " << c.saturatingAccumulation << '\n';
 }
 
-device::device(unsigned adapter, unsigned dispatch_capacity, unsigned storage_descriptor_capacity,
-               matrix_arithmetic matrix, unsigned in_flight)
+device::device(unsigned adapter, unsigned in_flight, matrix_arithmetic matrix)
     : impl(std::make_unique<implementation>()) {
-    impl->initialize(adapter, dispatch_capacity, storage_descriptor_capacity, matrix, in_flight);
+    impl->initialize(adapter, in_flight, matrix);
 }
 device::~device() = default;
 
@@ -620,21 +603,25 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
     auto result = std::make_unique<pipeline::implementation>();
     result->owner = impl->device;
     result->layout = layout;
-    const unsigned count = layout.reads + layout.writes + 1;
+    const unsigned count = layout.reads + layout.writes;
     std::vector<VkDescriptorSetLayoutBinding> bindings(count);
     for (unsigned i = 0; i < count; ++i) {
         bindings[i].binding = i;
-        bindings[i].descriptorType = i + 1 == count ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[i].descriptorCount = 1;
         bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     }
     VkDescriptorSetLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    layout_info.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT;
     layout_info.bindingCount = count;
     layout_info.pBindings = bindings.data();
     check(vkCreateDescriptorSetLayout(impl->device, &layout_info, nullptr, &result->descriptors), "vkCreateDescriptorSetLayout");
     VkPipelineLayoutCreateInfo pipeline_layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pipeline_layout_info.setLayoutCount = 1;
     pipeline_layout_info.pSetLayouts = &result->descriptors;
+    const VkPushConstantRange parameters{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(gpu::constants)};
+    pipeline_layout_info.pushConstantRangeCount = 1;
+    pipeline_layout_info.pPushConstantRanges = &parameters;
     check(vkCreatePipelineLayout(impl->device, &pipeline_layout_info, nullptr, &result->pipeline_layout), "vkCreatePipelineLayout");
     if (shader.empty() || shader.size() % sizeof(uint32_t) != 0) throw std::runtime_error("invalid SPIR-V size");
     std::vector<uint32_t> words(shader.size() / sizeof(uint32_t));
@@ -694,8 +681,6 @@ bool device::try_begin(bool timed) {
         check(vkCreateQueryPool(impl->device, &info, nullptr, &impl->active->timestamps), "vkCreateQueryPool");
     }
     check(vkResetCommandPool(impl->device, impl->active->command_pool, 0), "vkResetCommandPool");
-    check(vkResetDescriptorPool(impl->device, impl->active->descriptor_pool, 0), "vkResetDescriptorPool");
-    impl->active->used = impl->active->descriptors_used = 0;
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     check(vkBeginCommandBuffer(impl->active->commands, &begin), "vkBeginCommandBuffer");
@@ -785,19 +770,7 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
             std::any_of(writes.begin(), writes.begin() + i, aliases))
             throw std::invalid_argument("aliased writable allocation");
     }
-    const auto count = kernel.impl->layout.reads + kernel.impl->layout.writes;
-    if (impl->active->used == impl->capacity || count > impl->descriptor_capacity - impl->active->descriptors_used)
-        throw std::length_error("recording descriptor capacity exceeded");
     auto& p = *kernel.impl;
-    VkDescriptorSet set{};
-    VkDescriptorSetAllocateInfo set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    set_info.descriptorPool = impl->active->descriptor_pool;
-    set_info.descriptorSetCount = 1;
-    set_info.pSetLayouts = &p.descriptors;
-    check(vkAllocateDescriptorSets(impl->device, &set_info, &set), "vkAllocateDescriptorSets");
-    const VkDeviceSize offset = impl->uniform_stride * impl->active->used++;
-    impl->active->descriptors_used += count;
-    std::memcpy(static_cast<char*>(impl->active->parameters->mapped) + offset, constants.data(), sizeof(constants));
     unsigned slot = 0;
     const auto bind = [&](const Binding& b, VkAccessFlags access) {
         auto& x = *allocation(b)->impl;
@@ -811,11 +784,11 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
     };
     for (const auto& b : reads) bind(b, VK_ACCESS_SHADER_READ_BIT);
     for (const auto& b : writes) bind(b, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-    p.buffers[slot] = {impl->active->parameters->handle, offset, sizeof(constants)};
-    for (auto& write : p.writes) write.dstSet = set;
-    vkUpdateDescriptorSets(impl->device, static_cast<uint32_t>(p.writes.size()), p.writes.data(), 0, nullptr);
     vkCmdBindPipeline(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.state);
-    vkCmdBindDescriptorSets(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline_layout, 0, 1, &set, 0, nullptr);
+    vkCmdPushDescriptorSet(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline_layout,
+                           0, static_cast<uint32_t>(p.writes.size()), p.writes.data());
+    vkCmdPushConstants(impl->active->commands, p.pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                       0, sizeof(constants), constants.data());
 }
 
 void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,
