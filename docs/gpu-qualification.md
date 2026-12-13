@@ -165,7 +165,19 @@ Signed INT8 operands and non-saturating INT32 accumulation are requested indepen
 
 ## Matrix register blocking
 
-The 16-by-16 cooperative kernel loads one A and one B fragment per matrix instruction and launches one subgroup per workgroup. A separate blocked variant uses four 32-lane subgroups per workgroup, each retaining a 2-by-2 array of accumulator tiles. The workgroup covers 64-by-64 outputs, with complete 32-by-32 subgroup tiles at partial workgroup boundaries. Each subgroup loads two A and two B fragments for four matrix instructions, halving logical operand loads per matrix instruction. Identical exact integer and bounded floating-point contracts apply; both variants are measured on the same operands. The blocked variant remains to be physically qualified.
+The 16-by-16 cooperative kernel loads one A and one B fragment per matrix instruction and launches one subgroup per workgroup. A separate blocked variant uses four 32-lane subgroups per workgroup, each retaining a 2-by-2 array of accumulator tiles. The workgroup covers 64-by-64 outputs, with complete 32-by-32 subgroup tiles at partial workgroup boundaries. Each subgroup loads two A and two B fragments for four matrix instructions, halving logical operand loads per matrix instruction. Identical exact integer and bounded floating-point contracts apply; both variants are measured on the same operands. Both blocked variants passed on the physical adapter, with matching floating-point error summaries and exact integer outputs, including near-limit accumulation.
+
+| M, K, N | FP16 original / blocked median (ms) | INT8 original / blocked median (ms) |
+| --- | ---: | ---: |
+| 64, 128, 96 | 0.00276 / 0.00372 | 0.00260 / 0.00364 |
+| 1024, 96, 384 | 0.00676 / 0.00532 | 0.00572 / 0.00536 |
+| 4096, 384, 96 | 0.02404 / 0.01440 | 0.02088 / 0.01480 |
+
+These measurements establish a baseline for future optimization, not a hardware performance ceiling.
+
+## Resident representation conversion
+
+The packed FP16 experiment composes FP32-to-FP16 packing with explicit zero padding, a cooperative contraction, and FP32 cropping in one native batch. Exact packed encodings are compared with the numerical core, including normal halfway cases and zero padding. The bounded contraction is compared with the independently rounded operands; input-conversion error is reported separately against the original FP32 inputs. No intermediate host transfer is required for execution. Physical qualification is outstanding.
 
 ## Shader inspection
 

@@ -1,5 +1,6 @@
 #pragma once
 #include <mathurgy/vulkan/runtime.hpp>
+#include <mathurgy/gpu/packed_matrix.hpp>
 #include "gemm_cases.hpp"
 #include <algorithm>
 #include <array>
@@ -92,13 +93,10 @@ inline void qualify_cooperative_fp16(unsigned adapter, const std::filesystem::pa
         device.copy(ha, da); device.copy(hb, db); device.copy(hha, dha); device.copy(hhb, dhb);
         device.submit();
 
-        const auto run = [&](const char* label, vulkan::pipeline* cooperative, unsigned tile = 16) {
+        const auto run = [&](const char* label, vulkan::pipeline* cooperative, gpu::cooperative_geometry geometry = gpu::cooperative_geometry::single) {
             const auto record = [&] {
                 if (cooperative) {
-                    vulkan::buffer* reads[]{&dha, &dhb};
-                    vulkan::buffer* writes[]{&output};
-                    device.dispatch(*cooperative, {(d.cols + tile - 1) / tile, (d.rows + tile - 1) / tile}, reads, writes,
-                                    {d.rows, d.cols, d.inner, 0});
+                    gpu::cooperative_fp16(device, *cooperative, d, geometry, dha, dhb, output);
                 } else {
                     gpu::gemm(device, ordinary, d, da, db, output);
                 }
@@ -173,7 +171,7 @@ inline void qualify_cooperative_fp16(unsigned adapter, const std::filesystem::pa
         run("Cooperative GLSL FP16/FP32", &reference);
         // The blocked experiment accepts complete 32x32 subgroup tiles only.
         if (d.rows % 32 == 0 && d.cols % 32 == 0)
-            run("Cooperative blocked FP16/FP32", &blocked, 64);
+            run("Cooperative blocked FP16/FP32", &blocked, gpu::cooperative_geometry::blocked);
     };
     test({16, 16, 16}, pattern::zero, false);
     test({16, 16, 16}, pattern::left_identity, false);
