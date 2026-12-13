@@ -257,6 +257,8 @@ The initial resident FP32 conjugate-gradient qualification solves manufactured d
 
 These manufactured systems qualify the recurrence and diagnostic under ordinary FP32 arithmetic; they do not establish general convergence guarantees or performance.
 
+Device-controlled CG scheduling extends this qualification with exact full/zero indirect packet checks across initialization, curvature breakdown, convergence and reinitialization. Existing numerical cases retain their bounds. Physical qualification of the scheduling extension is outstanding.
+
 ## Shader inspection
 
 The initial 16-by-16 output-tile intermediate representations specify 16-by-16 workgroups, two 256-element FP32 shared-memory tiles (2048 bytes total), two workgroup barriers per outer tile iteration, and matching 16-byte dimension layouts. DXIL expands the inner loop into 16 multiply/add pairs with fast-math flags; SPIR-V retains an inner loop with an explicit unroll hint and separate floating-point multiply and add operations.

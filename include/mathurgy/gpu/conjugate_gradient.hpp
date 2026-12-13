@@ -30,6 +30,7 @@ class conjugate_gradient {
     float tolerance_squared;
     buffer &offsets, &columns, &values, &solution;
     buffer residual, direction, product, scalar, state;
+    buffer row_args, tile_args, scalar_args;
     sum32<Device> reduction;
 
     static std::uint32_t extent(std::uint32_t n, float tolerance) {
@@ -38,15 +39,15 @@ class conjugate_gradient {
         return n;
     }
 
-    void multiply(buffer& input, buffer& output) {
-        csr_spmv(device, kernels.spmv, rows, rows, entries, offsets, columns, values, input, output);
+    void multiply(buffer& input, buffer& output, buffer* arguments = nullptr) {
+        csr_spmv(device, kernels.spmv, rows, rows, entries, offsets, columns, values, input, output, arguments);
     }
 
     void control(std::uint32_t phase) {
         buffer* reads[]{&scalar};
-        buffer* writes[]{&state};
+        buffer* writes[]{&state, &row_args, &tile_args, &scalar_args};
         device.dispatch(kernels.control, {1}, reads, writes,
-                        {phase, std::bit_cast<std::uint32_t>(tolerance_squared), 0, 0});
+                        {phase, std::bit_cast<std::uint32_t>(tolerance_squared), rows, scan_tiles(rows)});
     }
 
 public:
@@ -60,7 +61,11 @@ public:
           direction(d.allocate(residual.size(), memory::device)),
           product(d.allocate(residual.size(), memory::device)),
           scalar(d.allocate(4, memory::device)),
-          state(d.allocate(sizeof(iteration_state), memory::device)), reduction(d, rows) {}
+          state(d.allocate(sizeof(iteration_state), memory::device)),
+          row_args(d.allocate(sizeof(groups), memory::device, buffer_usage::indirect)),
+          tile_args(d.allocate(sizeof(groups), memory::device, buffer_usage::indirect)),
+          scalar_args(d.allocate(sizeof(groups), memory::device, buffer_usage::indirect)),
+          reduction(d, rows) {}
 
     void record_init(buffer& rhs) {
         if (rhs.size() != residual.size()) throw std::invalid_argument("invalid CG right-hand side");
@@ -73,18 +78,20 @@ public:
     }
 
     void record_step() {
-        multiply(direction, product);
-        reduction.record_dot(kernels.dot, kernels.reduce, direction, product, scalar);
+        multiply(direction, product, &row_args);
+        // At most 256 first-level tiles, followed by one final reduction group.
+        buffer* packets[]{&tile_args, &scalar_args};
+        const std::span<buffer* const> dot_args(packets, scan_tiles(rows) > 1 ? 2 : 1);
+        reduction.record_dot(kernels.dot, kernels.reduce, direction, product, scalar, dot_args);
         control(1);
-        const auto tiles = scan_tiles(rows);
         buffer* reads[]{&direction, &product, &state};
         buffer* writes[]{&solution, &residual};
-        device.dispatch(kernels.update, {tiles}, reads, writes, {rows, 0, 0, 0});
-        reduction.record_dot(kernels.dot, kernels.reduce, residual, residual, scalar);
+        device.dispatch_indirect(kernels.update, tile_args, reads, writes, {rows, 0, 0, 0});
+        reduction.record_dot(kernels.dot, kernels.reduce, residual, residual, scalar, dot_args);
         control(2);
         buffer* direction_reads[]{&residual, &state};
         buffer* direction_writes[]{&direction};
-        device.dispatch(kernels.direction, {tiles}, direction_reads, direction_writes, {rows, 0, 0, 0});
+        device.dispatch_indirect(kernels.direction, tile_args, direction_reads, direction_writes, {rows, 0, 0, 0});
     }
 
     // Independently recompute ||b - A*x||^2 in ordinary FP32, without changing

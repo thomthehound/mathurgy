@@ -8,6 +8,47 @@ namespace mathurgy::qualification {
 template<class Device, class Pipeline>
 void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline> kernels) {
     using gpu::memory;
+    // Qualify the control shader's dispatch packets across terminal transitions.
+    {
+        auto scalar = device.allocate(4, memory::device);
+        auto state = device.allocate(sizeof(iteration_state), memory::device);
+        auto rows = device.allocate(sizeof(gpu::groups), memory::device, gpu::buffer_usage::indirect);
+        auto tiles = device.allocate(sizeof(gpu::groups), memory::device, gpu::buffer_usage::indirect);
+        auto tail = device.allocate(sizeof(gpu::groups), memory::device, gpu::buffer_usage::indirect);
+        struct phase_case { unsigned phase; float value; bool running; };
+        constexpr phase_case cases[]{
+            {0, 4.f, true}, {1, 0.f, false}, {1, 2.f, false},
+            {0, 4.f, true}, {1, 2.f, true}, {2, 0.f, false}, {0, 0.f, false}};
+        std::vector<decltype(scalar)> uploads, snapshots;
+        for (const auto& c : cases) {
+            auto upload = device.allocate(4, memory::upload);
+            upload.write(std::as_bytes(std::span(&c.value, 1)));
+            uploads.push_back(std::move(upload));
+            for (unsigned i = 0; i < 3; ++i)
+                snapshots.push_back(device.allocate(sizeof(gpu::groups), memory::readback));
+        }
+        device.begin();
+        decltype(scalar)* reads[]{&scalar};
+        decltype(scalar)* writes[]{&state, &rows, &tiles, &tail};
+        for (unsigned i = 0; i < std::size(cases); ++i) {
+            device.copy(uploads[i], scalar);
+            device.dispatch(kernels.control, {1}, reads, writes, {cases[i].phase, 0, 1025, 5});
+            device.copy(rows, snapshots[3*i]);
+            device.copy(tiles, snapshots[3*i+1]);
+            device.copy(tail, snapshots[3*i+2]);
+        }
+        device.submit();
+        for (unsigned i = 0; i < std::size(cases); ++i) {
+            const std::array<std::uint32_t, 3> full{1025, 5, 1};
+            for (unsigned j = 0; j < full.size(); ++j) {
+                std::array<std::uint32_t, 3> packet{};
+                snapshots[3*i+j].read(std::as_writable_bytes(std::span(packet)));
+                if (packet != std::array<std::uint32_t, 3>{cases[i].running ? full[j] : 0, 1, 1})
+                    throw std::runtime_error("CG dispatch packet mismatch");
+            }
+        }
+        std::cout << "CG dispatch packets: full/zero grids and reinitialization passed\n";
+    }
     struct fixture { unsigned n; float diagonal; bool exact_initial, limited; };
     for (const auto test : {fixture{1,4,false,false}, fixture{17,4,false,false},
              fixture{257,4,false,false}, fixture{1025,4,false,false},

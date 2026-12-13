@@ -51,10 +51,12 @@ void csr_offsets(Device& device, Pipeline& pipeline, std::uint32_t rows,
 // Row-grouped CSR; columns need not be ordered and duplicates contribute separately.
 // Offsets and column indices are valid by construction. FP32 products and accumulation;
 // the workgroup reduction order is not a correctly rounded dot-product contract.
+// An indirect packet must select the full row grid or zero X groups.
 template<class Device, class Pipeline, class Buffer>
 void csr_spmv(Device& device, Pipeline& pipeline, std::uint32_t rows,
               std::uint32_t cols, std::uint32_t entries, Buffer& offsets,
-              Buffer& columns, Buffer& coefficients, Buffer& vector, Buffer& output) {
+              Buffer& columns, Buffer& coefficients, Buffer& vector, Buffer& output,
+              Buffer* arguments = nullptr) {
     if (!rows || rows > 65535 || !cols || !entries || entries > 65535u * 256 ||
         offsets.size() != (std::size_t(rows) + 1) * 4 ||
         columns.size() != std::size_t(entries) * 4 || coefficients.size() != columns.size() ||
@@ -62,6 +64,7 @@ void csr_spmv(Device& device, Pipeline& pipeline, std::uint32_t rows,
         throw std::invalid_argument("invalid CSR SpMV buffers");
     Buffer* reads[]{&offsets, &columns, &coefficients, &vector};
     Buffer* writes[]{&output};
-    device.dispatch(pipeline, {rows}, reads, writes, {rows, 0, 0, 0});
+    if (arguments) device.dispatch_indirect(pipeline, *arguments, reads, writes, {rows, 0, 0, 0});
+    else device.dispatch(pipeline, {rows}, reads, writes, {rows, 0, 0, 0});
 }
 }

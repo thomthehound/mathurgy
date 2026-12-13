@@ -1,6 +1,7 @@
 #pragma once
 #include <mathurgy/gpu/indirect.hpp>
 #include <stdexcept>
+#include <span>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -11,9 +12,10 @@ namespace mathurgy::gpu {
 // The supplied pipeline selects uint32 modulo addition or ordinary FP32 addition.
 // FP32 covers finite normal or zero inputs without overflow or nonzero subnormal intermediates;
 // it is not a correctly rounded or order-independent reduction.
+// An indirect packet must select the full grid or zero X groups.
 template<class Device, class Pipeline, class Buffer>
 void reduce_blocks_32(Device& device, Pipeline& pipeline, std::uint32_t count,
-                      std::uint32_t width, Buffer& input, Buffer& output) {
+                      std::uint32_t width, Buffer& input, Buffer& output, Buffer* arguments = nullptr) {
     if (!count || count > 65535u * 256 || !width || width > 65535u * 256)
         throw std::invalid_argument("invalid reduction extent");
     const auto blocks = (count - 1) / width + 1;
@@ -22,7 +24,8 @@ void reduce_blocks_32(Device& device, Pipeline& pipeline, std::uint32_t count,
         throw std::invalid_argument("invalid reduction buffers");
     Buffer* reads[]{&input};
     Buffer* writes[]{&output};
-    device.dispatch(pipeline, {blocks}, reads, writes, {count, width, 0, 0});
+    if (arguments) device.dispatch_indirect(pipeline, *arguments, reads, writes, {count, width, 0, 0});
+    else device.dispatch(pipeline, {blocks}, reads, writes, {count, width, 0, 0});
 }
 
 template<class Device>
@@ -34,15 +37,17 @@ class sum32 {
 
     template<class Pipeline>
     void finish(Pipeline& reduce, buffer& input, std::uint32_t n,
-                std::size_t first_level, buffer& total) {
+                std::size_t first_level, buffer& total, std::span<buffer* const> arguments = {}) {
         auto* source = &input;
         for (std::size_t i = first_level; i < levels.size(); ++i) {
             auto& level = levels[i];
-            reduce_blocks_32(device, reduce, n, 256, *source, level);
+            reduce_blocks_32(device, reduce, n, 256, *source, level,
+                             arguments.empty() ? nullptr : arguments[i - first_level]);
             n = (n + 255) / 256;
             source = &level;
         }
-        reduce_blocks_32(device, reduce, n, 256, *source, total);
+        reduce_blocks_32(device, reduce, n, 256, *source, total,
+                         arguments.empty() ? nullptr : arguments.back());
     }
 
 public:
@@ -60,16 +65,22 @@ public:
 
     // FP32 dot products fuse the initial product with the first reduction level.
     // Subsequent levels use the ordinary FP32 sum pipeline.
+    // Optional indirect packets, one nonnull buffer per level, must all select
+    // the full grid or zero X groups. A disabled reduction leaves its output unchanged.
     template<class Pipeline>
-    void record_dot(Pipeline& dot, Pipeline& reduce, buffer& a, buffer& b, buffer& total) {
-        if (a.size() != std::size_t(count) * 4 || b.size() != a.size() || total.size() != 4)
+    void record_dot(Pipeline& dot, Pipeline& reduce, buffer& a, buffer& b, buffer& total,
+                    std::span<buffer* const> arguments = {}) {
+        if (a.size() != std::size_t(count) * 4 || b.size() != a.size() || total.size() != 4 ||
+            (!arguments.empty() && arguments.size() != levels.size() + 1))
             throw std::invalid_argument("invalid dot product buffers");
         const auto tiles = (count + 255) / 256;
         auto& destination = levels.empty() ? total : levels.front();
         buffer* reads[]{&a, &b};
         buffer* writes[]{&destination};
-        device.dispatch(dot, {tiles}, reads, writes, {count, 256, 0, 0});
-        if (!levels.empty()) finish(reduce, destination, tiles, 1, total);
+        if (arguments.empty()) device.dispatch(dot, {tiles}, reads, writes, {count, 256, 0, 0});
+        else device.dispatch_indirect(dot, *arguments.front(), reads, writes, {count, 256, 0, 0});
+        if (!levels.empty()) finish(reduce, destination, tiles, 1, total,
+                                   arguments.empty() ? arguments : arguments.subspan(1));
     }
 };
 
