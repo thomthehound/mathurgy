@@ -1,5 +1,6 @@
 #include <mathurgy/vulkan/runtime.hpp>
 #include "gemm_cases.hpp"
+#include "graph_cases.hpp"
 
 int main(int argc, char** argv) {
     using namespace mathurgy;
@@ -11,10 +12,15 @@ int main(int argc, char** argv) {
         }
         if (argc != 3) throw std::invalid_argument("usage: mathurgy-qualify-vulkan <shader-directory> <adapter-index> | --list");
         const std::filesystem::path shaders(argv[1]);
-        vulkan::device device(adapter_index(argv[2]), 2, 6);
+        vulkan::device device(adapter_index(argv[2]), 9, 32);
         auto contraction = device.create_pipeline(read_shader(shaders / "gemm.spv"), {2, 1});
         auto norm = device.create_pipeline(read_shader(shaders / "layer_norm.spv"), {1, 1});
+        auto affine = device.create_pipeline(read_shader(shaders / "affine_norm.spv"), {3, 1});
+        auto activation = device.create_pipeline(read_shader(shaders / "bias_activation.spv"), {2, 1});
+        auto residual = device.create_pipeline(read_shader(shaders / "bias_residual.spv"), {3, 1});
+        auto mean = device.create_pipeline(read_shader(shaders / "csr_mean.spv"), {3, 1});
         qualify_device(device, contraction, norm);
+        qualify_graph(device, contraction, affine, activation, residual, mean);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

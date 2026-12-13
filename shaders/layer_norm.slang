@@ -1,6 +1,13 @@
 [[vk::binding(0, 0)]] StructuredBuffer<float> input_values : register(t0);
+#ifdef MATHURGY_AFFINE_NORM
+[[vk::binding(1, 0)]] StructuredBuffer<float> gamma : register(t1);
+[[vk::binding(2, 0)]] StructuredBuffer<float> beta : register(t2);
+[[vk::binding(3, 0)]] RWStructuredBuffer<float> output_values : register(u0);
+[[vk::binding(4, 0)]] cbuffer Dimensions : register(b0)
+#else
 [[vk::binding(1, 0)]] RWStructuredBuffer<float> output_values : register(u0);
 [[vk::binding(2, 0)]] cbuffer Dimensions : register(b0)
+#endif
 {
     uint rows;
     uint cols;
@@ -43,5 +50,11 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
     }
     float scale = rsqrt(reduce_sum(lane, squares) / float(cols) + epsilon);
     for (uint col = lane; col < cols; col += 128)
-        output_values[row * cols + col] = (input_values[row * cols + col] - mean) * scale;
+    {
+        float value = (input_values[row * cols + col] - mean) * scale;
+#ifdef MATHURGY_AFFINE_NORM
+        value = value * gamma[col] + beta[col];
+#endif
+        output_values[row * cols + col] = value;
+    }
 }

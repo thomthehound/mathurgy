@@ -1,0 +1,34 @@
+#pragma once
+#include <mathurgy/gpu/runtime.hpp>
+#include <mathurgy/gpu/matrix.hpp>
+
+namespace mathurgy::gpu {
+
+enum class activation : std::uint32_t { identity, silu, gelu, tanh };
+
+// These kernels operate on finite FP32 row-major matrices.
+template<class Device, class Pipeline, class Buffer>
+void bias_activation(Device& device, Pipeline& pipeline, std::uint32_t rows, std::uint32_t cols,
+                     activation op, Buffer& input, Buffer& bias, Buffer& output) {
+    if (!rows || rows > 65535 || !cols || cols > 65535u * 128 ||
+        op > activation::tanh || input.size() != matrix_bytes(rows, cols) ||
+        output.size() != input.size() || bias.size() != matrix_bytes(1, cols))
+        throw std::invalid_argument("invalid bias activation dimensions or operation");
+    Buffer* reads[]{&input, &bias};
+    Buffer* writes[]{&output};
+    device.dispatch(pipeline, {(cols + 127) / 128, rows}, reads, writes,
+                    {rows, cols, static_cast<std::uint32_t>(op), 0});
+}
+
+template<class Device, class Pipeline, class Buffer>
+void bias_residual(Device& device, Pipeline& pipeline, std::uint32_t rows, std::uint32_t cols,
+                   Buffer& input, Buffer& bias, Buffer& residual, Buffer& output) {
+    if (!rows || rows > 65535 || !cols || cols > 65535u * 128 ||
+        input.size() != matrix_bytes(rows, cols) || residual.size() != input.size() ||
+        output.size() != input.size() || bias.size() != matrix_bytes(1, cols))
+        throw std::invalid_argument("invalid bias residual dimensions");
+    Buffer* reads[]{&input, &bias, &residual};
+    Buffer* writes[]{&output};
+    device.dispatch(pipeline, {(cols + 127) / 128, rows}, reads, writes, {rows, cols, 0, 0});
+}
+}

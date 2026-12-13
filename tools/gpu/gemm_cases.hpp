@@ -1,4 +1,5 @@
 #pragma once
+#include <mathurgy/gpu/gemm.hpp>
 #include <mathurgy/gpu/layer_norm.hpp>
 #include <algorithm>
 #include <array>

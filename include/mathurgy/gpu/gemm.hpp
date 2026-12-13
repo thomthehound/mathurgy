@@ -1,7 +1,6 @@
 #pragma once
 #include <mathurgy/gpu/runtime.hpp>
-#include <cstddef>
-#include <stdexcept>
+#include <mathurgy/gpu/matrix.hpp>
 
 namespace mathurgy::gpu {
 struct dimensions {
@@ -15,11 +14,6 @@ constexpr bool valid_dispatch(dimensions d) {
            d.rows <= 65535u * 16 && d.cols <= 65535u * 16 && d.inner <= UINT32_MAX - 15;
 }
 
-constexpr std::size_t matrix_bytes(std::uint32_t rows, std::uint32_t cols) {
-    const auto count = std::uint64_t(rows) * cols;
-    if (count > UINT32_MAX) throw std::length_error("matrix exceeds shader index range");
-    return static_cast<std::size_t>(count) * sizeof(float);
-}
 
 template<class Device, class Pipeline, class Buffer>
 void gemm(Device& device, Pipeline& pipeline, dimensions d, Buffer& a, Buffer& b, Buffer& c) {

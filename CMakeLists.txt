@@ -31,16 +31,21 @@ if(MATHURGY_GPU_QUALIFICATION)
     find_program(SLANGC_EXECUTABLE NAMES slangc REQUIRED)
     set(shader_dir "${CMAKE_CURRENT_BINARY_DIR}/shaders")
     set(shader_outputs)
-    foreach(shader gemm layer_norm)
+    foreach(shader gemm layer_norm affine_norm bias_activation bias_residual csr_mean)
         set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.slang")
+        set(defines)
+        if(shader STREQUAL "affine_norm")
+            set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/layer_norm.slang")
+            set(defines -DMATHURGY_AFFINE_NORM=1)
+        endif()
         set(dxil "${shader_dir}/${shader}.dxil")
         set(spirv "${shader_dir}/${shader}.spv")
         add_custom_command(
             OUTPUT "${dxil}" "${spirv}"
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
-            COMMAND "${SLANGC_EXECUTABLE}" "${source}" -entry main -stage compute
+            COMMAND "${SLANGC_EXECUTABLE}" "${source}" ${defines} -entry main -stage compute
                     -target dxil -profile sm_6_6 -o "${dxil}"
-            COMMAND "${SLANGC_EXECUTABLE}" "${source}" -entry main -stage compute
+            COMMAND "${SLANGC_EXECUTABLE}" "${source}" ${defines} -entry main -stage compute
                     -target spirv -profile spirv_1_5 -o "${spirv}"
             DEPENDS "${source}"
             VERBATIM)

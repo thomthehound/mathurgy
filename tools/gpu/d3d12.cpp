@@ -1,5 +1,6 @@
 #include <mathurgy/d3d12/runtime.hpp>
 #include "gemm_cases.hpp"
+#include "graph_cases.hpp"
 
 int main(int argc, char** argv) {
     using namespace mathurgy;
@@ -14,7 +15,12 @@ int main(int argc, char** argv) {
         d3d12::device device(adapter_index(argv[2]));
         auto contraction = device.create_pipeline(read_shader(shaders / "gemm.dxil"), {2, 1});
         auto norm = device.create_pipeline(read_shader(shaders / "layer_norm.dxil"), {1, 1});
+        auto affine = device.create_pipeline(read_shader(shaders / "affine_norm.dxil"), {3, 1});
+        auto activation = device.create_pipeline(read_shader(shaders / "bias_activation.dxil"), {2, 1});
+        auto residual = device.create_pipeline(read_shader(shaders / "bias_residual.dxil"), {3, 1});
+        auto mean = device.create_pipeline(read_shader(shaders / "csr_mean.dxil"), {3, 1});
         qualify_device(device, contraction, norm);
+        qualify_graph(device, contraction, affine, activation, residual, mean);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
