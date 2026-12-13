@@ -86,7 +86,17 @@ if(MATHURGY_GPU_QUALIFICATION)
                     -o "${matrix_spirv}"
             DEPENDS "${matrix_source}"
             VERBATIM)
-        list(APPEND shader_outputs "${matrix_spirv}")
+        find_program(GLSLANG_EXECUTABLE NAMES glslangValidator glslang REQUIRED)
+        set(matrix_reference "${shader_dir}/cooperative_fp16_reference.spv")
+        add_custom_command(
+            OUTPUT "${matrix_reference}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
+            COMMAND "${GLSLANG_EXECUTABLE}" -V --target-env vulkan1.4
+                    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cooperative_fp16_reference.comp"
+                    -o "${matrix_reference}"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cooperative_fp16_reference.comp"
+            VERBATIM)
+        list(APPEND shader_outputs "${matrix_spirv}" "${matrix_reference}")
     endif()
     add_custom_target(mathurgy-gpu-shaders DEPENDS ${shader_outputs})
     add_executable(mathurgy-qualify-d3d12 tools/gpu/d3d12.cpp)

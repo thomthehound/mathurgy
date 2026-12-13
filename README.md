@@ -58,12 +58,14 @@ For the optional Vulkan cooperative-matrix experiment:
 cmake -S . -B build-gpu -DMATHURGY_COOPERATIVE_MATRIX_QUALIFICATION=ON
 cmake --build build-gpu --config Release --parallel
 if ($LASTEXITCODE -ne 0) { throw "GPU build failed" }
-spirv-val --target-env vulkan1.4 build-gpu/shaders/cooperative_fp16.spv
-if ($LASTEXITCODE -ne 0) { throw "SPIR-V validation failed" }
+foreach ($shader in @("cooperative_fp16", "cooperative_fp16_reference")) {
+    spirv-val --target-env vulkan1.4 "build-gpu/shaders/$shader.spv"
+    if ($LASTEXITCODE -ne 0) { throw "SPIR-V validation failed" }
+}
 .\build-gpu\Release\mathurgy-qualify-vulkan.exe --matrix build-gpu/shaders 0
 ```
 
-This experiment requires the detected FP16/FP32 cooperative matrix configuration and explicitly enables its device features. It compares exact contractions of representable FP16 values with equivalent FP32 contractions, including resident execution timings. It excludes input conversion and upload, and does not change the optimizer precision contract. Physical execution remains to be qualified.
+This experiment requires the detected FP16/FP32 cooperative matrix configuration and explicitly enables its device features. It compares exact contractions of representable FP16 values with equivalent FP32 contractions, including resident execution timings. It excludes input conversion and upload, and does not change the optimizer precision contract. The experiment uses Slang and an independent GLSL control compiled with glslang from the Vulkan SDK. Exact diagnostic cases must pass before timing. Cooperative execution is not yet qualified.
 
 ## Physical AIE qualification
 

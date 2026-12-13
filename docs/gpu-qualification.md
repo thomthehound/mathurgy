@@ -129,6 +129,10 @@ The interval excludes input upload, output readback, pipeline creation and CPU r
 
 The physical adapter exposes FP64, INT64, native 16-bit arithmetic and wave operations with widths 32–64 through D3D12. UMA is non-cache-coherent. The active runtime rejects the SM 6.10 query; LinAlg operation availability is not established. Vulkan exposes FP64, INT64, FP16, INT8, 16-bit storage, subgroup arithmetic, default subgroup size 64 and size control from 32 to 64. The KHR cooperative matrix feature is available for compute, with eleven subgroup configurations of shape 16-by-16-by-16: FP16 inputs with FP32 accumulation (non-saturating), FP16 accumulation (both saturation modes), and all four INT8/UINT8 signedness combinations with INT32 accumulation (both saturation modes). This is capability evidence, not execution qualification.
 
+## Cooperative matrix experiment
+
+The FP16/FP32 experiment compiled and passed SPIR-V validation. On the physical adapter the scalar FP32 control passed the exact 64-by-128 by 128-by-96 contraction, but the cooperative shader did not. Arithmetic execution is not qualified. Zero, identity and tiled exact products with independent shader compilation are the diagnostic gate before any performance comparison.
+
 ## Shader inspection
 
 The initial 16-by-16 output-tile intermediate representations specify 16-by-16 workgroups, two 256-element FP32 shared-memory tiles (2048 bytes total), two workgroup barriers per outer tile iteration, and matching 16-byte dimension layouts. DXIL expands the inner loop into 16 multiply/add pairs with fast-math flags; SPIR-V retains an inner loop with an explicit unroll hint and separate floating-point multiply and add operations.

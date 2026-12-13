@@ -53,14 +53,14 @@ std::vector<VkCooperativeMatrixPropertiesKHR> matrix_configurations(VkInstance a
     return result;
 }
 
-bool advertises_matrix(VkPhysicalDevice adapter) {
+bool advertises_extension(VkPhysicalDevice adapter, const char* name) {
     uint32_t count = 0;
     check(vkEnumerateDeviceExtensionProperties(adapter, nullptr, &count, nullptr), "vkEnumerateDeviceExtensionProperties");
     std::vector<VkExtensionProperties> extensions(count);
     check(vkEnumerateDeviceExtensionProperties(adapter, nullptr, &count, extensions.data()), "vkEnumerateDeviceExtensionProperties");
     extensions.resize(count);
-    return std::any_of(extensions.begin(), extensions.end(), [](const auto& extension) {
-        return std::strcmp(extension.extensionName, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) == 0;
+    return std::any_of(extensions.begin(), extensions.end(), [name](const auto& extension) {
+        return std::strcmp(extension.extensionName, name) == 0;
     });
 }
 
@@ -259,7 +259,7 @@ struct device::implementation {
         VkPhysicalDeviceCooperativeMatrixFeaturesKHR enabled_matrix{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
         const char* extension = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
         if (enable_matrix) {
-            if (!advertises_matrix(adapter)) throw std::runtime_error("KHR cooperative matrix unavailable");
+            if (!advertises_extension(adapter, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME)) throw std::runtime_error("KHR cooperative matrix unavailable");
             VkPhysicalDeviceVulkan11Features available11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
             VkPhysicalDeviceVulkan12Features available12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
             VkPhysicalDeviceVulkan13Features available13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
@@ -373,7 +373,18 @@ void report_capabilities(unsigned index) {
               << ", size control: " << features13.subgroupSizeControl
               << ", range: " << properties13.minSubgroupSize << "-" << properties13.maxSubgroupSize << '\n';
 
-    const bool advertised = advertises_matrix(adapter);
+    const bool bfloat16 = advertises_extension(adapter, VK_KHR_SHADER_BFLOAT16_EXTENSION_NAME);
+    std::cout << "VK_KHR_shader_bfloat16 advertised: " << bfloat16 << '\n';
+    if (bfloat16) {
+        VkPhysicalDeviceShaderBfloat16FeaturesKHR bf{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_BFLOAT16_FEATURES_KHR};
+        VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        query.pNext = &bf;
+        vkGetPhysicalDeviceFeatures2(adapter, &query);
+        std::cout << "BF16 shader type: " << bf.shaderBFloat16Type
+                  << ", dot product: " << bf.shaderBFloat16DotProduct
+                  << ", cooperative matrix: " << bf.shaderBFloat16CooperativeMatrix << '\n';
+    }
+    const bool advertised = advertises_extension(adapter, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
     std::cout << "VK_KHR_cooperative_matrix advertised: " << advertised << '\n';
     if (!advertised) return;
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR matrix_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
@@ -391,6 +402,7 @@ void report_capabilities(unsigned index) {
     const auto type = [](VkComponentTypeKHR value) -> std::string {
         switch (value) {
         case VK_COMPONENT_TYPE_FLOAT16_KHR: return "FP16";
+        case VK_COMPONENT_TYPE_BFLOAT16_KHR: return "BF16";
         case VK_COMPONENT_TYPE_FLOAT32_KHR: return "FP32";
         case VK_COMPONENT_TYPE_FLOAT64_KHR: return "FP64";
         case VK_COMPONENT_TYPE_SINT8_KHR: return "INT8";
