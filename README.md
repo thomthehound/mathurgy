@@ -2,7 +2,7 @@
 
 Numerical computing and compilation for heterogeneous architectures.
 
-Mathurgy separates numerical semantics from execution representations for scientific computing and graphics. AIE2 (XDNA1) and AIE2P (XDNA2) are initial accelerator targets. Architecture-specific execution is selected by capability; AIE2P optimizations need not be available on AIE2.
+Mathurgy separates numerical semantics from execution representation and physical placement for scientific computing, graphics, machine learning and numerical optimization. Direct3D 12, Vulkan, AIE2 (XDNA1), AIE2P (XDNA2) and CPU execution are first-class targets. Mathematical contracts are shared; execution strategies are native to each architecture. See [architecture](docs/architecture.md) for library boundaries and implementation milestones.
 
 ## Implemented
 
@@ -10,8 +10,9 @@ Mathurgy separates numerical semantics from execution representations for scient
 - Exact unsigned 64-bit significand multiplication using 16-bit limbs.
 - Reference addition, subtraction, multiplication, fused multiply-add and interformat conversion with round-to-nearest-even, gradual underflow, signed zeros, infinities, canonical quiet NaNs and per-operation exception flags.
 - AIE architecture capability selection for block-floating-point execution.
+- Native Direct3D 12 and Vulkan FP32 matrix-multiplication qualification instruments with a shared tiled Slang kernel and an independent host reference.
 
-The reference implementation runs on the host. The host reference and device kernels are qualified separately. General numerical compiler lowering is not implemented.
+The reference implementation runs on the host. Physical GPU qualification remains outstanding. The host reference and device kernels are qualified separately. General numerical compiler lowering is not implemented.
 
 ## Build and qualify
 
@@ -32,6 +33,21 @@ ctest --test-dir build --output-on-failure
 ```
 
 Continuous integration qualifies the numerical core on Windows and Linux.
+
+## Physical GPU qualification
+
+From a Windows x64 developer shell with Vulkan 1.4 SDK and Slang available:
+
+```powershell
+cmake -S . -B build-gpu -A x64 -DMATHURGY_GPU_QUALIFICATION=ON
+cmake --build build-gpu --config Release --parallel
+.\build-gpu\Release\mathurgy-qualify-d3d12.exe --list
+.\build-gpu\Release\mathurgy-qualify-vulkan.exe --list
+.\build-gpu\Release\mathurgy-qualify-d3d12.exe build-gpu/shaders/gemm.dxil 0
+.\build-gpu\Release\mathurgy-qualify-vulkan.exe build-gpu/shaders/gemm.spv 0
+```
+
+Select the adapter indices reported for the intended physical GPU; the indices are API-specific. Each executable checks all output elements against an independent double-precision reference with exact fixtures and bounded-error cases. These instruments qualify execution and numerical behavior, not device-resident throughput. The GPU build requires both backends; the reference-only build has no GPU SDK dependency.
 
 ## Physical AIE qualification
 
