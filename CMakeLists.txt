@@ -1,14 +1,31 @@
 cmake_minimum_required(VERSION 3.24)
 project(mathurgy LANGUAGES CXX)
 
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+set(mathurgy_package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/mathurgy")
+set(mathurgy_shader_dir "${CMAKE_INSTALL_DATADIR}/mathurgy/shaders")
+
 add_library(mathurgy-core STATIC src/core/binary.cpp)
-target_include_directories(mathurgy-core PUBLIC include)
+target_include_directories(mathurgy-core PUBLIC
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+set_target_properties(mathurgy-core PROPERTIES EXPORT_NAME core)
+add_library(mathurgy::core ALIAS mathurgy-core)
 target_compile_features(mathurgy-core PUBLIC cxx_std_23)
 set_target_properties(mathurgy-core PROPERTIES CXX_EXTENSIONS OFF)
 
 add_library(mathurgy-aie INTERFACE)
-target_include_directories(mathurgy-aie INTERFACE include)
+target_include_directories(mathurgy-aie INTERFACE
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+set_target_properties(mathurgy-aie PROPERTIES EXPORT_NAME aie)
+add_library(mathurgy::aie ALIAS mathurgy-aie)
 target_compile_features(mathurgy-aie INTERFACE cxx_std_23)
+
+install(TARGETS mathurgy-core mathurgy-aie EXPORT mathurgy-core-targets
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+install(EXPORT mathurgy-core-targets NAMESPACE mathurgy:: DESTINATION "${mathurgy_package_dir}")
 
 include(CTest)
 if(BUILD_TESTING)
@@ -43,6 +60,8 @@ if(MATHURGY_D3D12 OR MATHURGY_VULKAN)
     set(shader_dir "${CMAKE_CURRENT_BINARY_DIR}/shaders")
     set(dxil_outputs)
     set(spirv_outputs)
+    set(dxil_install)
+    set(spirv_install)
     set(common_kernels)
     set(matrix_kernels)
     set(kernel_catalog "${CMAKE_CURRENT_SOURCE_DIR}/include/mathurgy/gpu/kernels.def")
@@ -122,6 +141,9 @@ if(MATHURGY_D3D12 OR MATHURGY_VULKAN)
                 DEPENDS ${shader_dependencies} "${kernel_catalog}"
                 VERBATIM)
             list(APPEND dxil_outputs "${dxil}")
+            if(NOT shader STREQUAL "indirect_probe_uint")
+                list(APPEND dxil_install "${dxil}")
+            endif()
         endif()
         if(MATHURGY_VULKAN)
             set(spirv "${shader_dir}/${shader}.spv")
@@ -133,6 +155,9 @@ if(MATHURGY_D3D12 OR MATHURGY_VULKAN)
                 DEPENDS ${shader_dependencies} "${kernel_catalog}"
                 VERBATIM)
             list(APPEND spirv_outputs "${spirv}")
+            if(NOT shader STREQUAL "indirect_probe_uint")
+                list(APPEND spirv_install "${spirv}")
+            endif()
         endif()
     endforeach()
     if(MATHURGY_COOPERATIVE_MATRIX_QUALIFICATION)
@@ -159,6 +184,7 @@ if(MATHURGY_D3D12 OR MATHURGY_VULKAN)
                 DEPENDS "${matrix_source}" "${kernel_catalog}"
                 VERBATIM)
             list(APPEND spirv_outputs "${matrix_spirv}")
+            list(APPEND spirv_install "${matrix_spirv}")
         endforeach()
         if(MATHURGY_GPU_QUALIFICATION)
             find_program(GLSLANG_EXECUTABLE NAMES glslangValidator glslang REQUIRED)
@@ -180,16 +206,26 @@ if(MATHURGY_D3D12 OR MATHURGY_VULKAN)
         target_link_libraries(mathurgy-d3d12 PRIVATE d3d12 dxgi)
         add_custom_target(mathurgy-d3d12-shaders DEPENDS ${dxil_outputs})
         add_dependencies(mathurgy-d3d12 mathurgy-d3d12-shaders)
+        install(FILES ${dxil_install} DESTINATION "${mathurgy_shader_dir}")
     endif()
     if(MATHURGY_VULKAN)
         add_library(mathurgy-vulkan STATIC src/vulkan/runtime.cpp)
         target_link_libraries(mathurgy-vulkan PRIVATE Vulkan::Vulkan)
         add_custom_target(mathurgy-vulkan-shaders DEPENDS ${spirv_outputs})
         add_dependencies(mathurgy-vulkan mathurgy-vulkan-shaders)
+        install(FILES ${spirv_install} DESTINATION "${mathurgy_shader_dir}")
     endif()
     foreach(backend d3d12 vulkan)
         if(TARGET mathurgy-${backend})
-            target_include_directories(mathurgy-${backend} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+            target_include_directories(mathurgy-${backend} PUBLIC
+                "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+                "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+            add_library(mathurgy::${backend} ALIAS mathurgy-${backend})
+            set_target_properties(mathurgy-${backend} PROPERTIES EXPORT_NAME ${backend})
+            install(TARGETS mathurgy-${backend} EXPORT mathurgy-${backend}-targets
+                ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+            install(EXPORT mathurgy-${backend}-targets NAMESPACE mathurgy::
+                DESTINATION "${mathurgy_package_dir}")
             target_compile_features(mathurgy-${backend} PUBLIC cxx_std_23)
             set_target_properties(mathurgy-${backend} PROPERTIES CXX_EXTENSIONS OFF)
             if(MATHURGY_GPU_QUALIFICATION)
@@ -200,3 +236,11 @@ if(MATHURGY_D3D12 OR MATHURGY_VULKAN)
         endif()
     endforeach()
 endif()
+
+install(DIRECTORY include/mathurgy DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+configure_package_config_file(cmake/mathurgy-config.cmake.in
+    "${CMAKE_CURRENT_BINARY_DIR}/mathurgy-config.cmake"
+    INSTALL_DESTINATION "${mathurgy_package_dir}"
+    PATH_VARS mathurgy_shader_dir)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/mathurgy-config.cmake"
+    DESTINATION "${mathurgy_package_dir}")

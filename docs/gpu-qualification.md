@@ -226,6 +226,10 @@ Indexed spring qualification constructs incidence once on the device, then evalu
 
 These are maximum absolute errors across the three poses, not normalized error or performance measurements.
 
+## Library integration
+
+Both native qualification suites passed after migration to the shared kernel catalog. A separate D3D12-only build generated the 45 library shaders and linked the native static library with Vulkan, GPU qualification and host tests disabled. Installed-package consumer qualification is outstanding.
+
 ## Shader inspection
 
 The initial 16-by-16 output-tile intermediate representations specify 16-by-16 workgroups, two 256-element FP32 shared-memory tiles (2048 bytes total), two workgroup barriers per outer tile iteration, and matching 16-byte dimension layouts. DXIL expands the inner loop into 16 multiply/add pairs with fast-math flags; SPIR-V retains an inner loop with an explicit unroll hint and separate floating-point multiply and add operations.

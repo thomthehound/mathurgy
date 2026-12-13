@@ -10,6 +10,7 @@ Mathurgy separates numerical semantics from execution representation and physica
 - Native, independently selectable execution targets; no mandatory tensor framework or compiler.
 - Measured algorithm and resource selection under explicit numerical contracts, including methods that exceed native arithmetic capabilities.
 - Reusable library interfaces, with domain compositions serving as qualification workloads rather than defining the core.
+- Low integration friction and competitive end-to-end performance. Common operations should be straightforward to invoke without sacrificing explicit numerical or execution control.
 
 ## Implemented
 
@@ -63,7 +64,37 @@ mathurgy::d3d12::device device(adapter_index);
 auto contraction = device.create_pipeline(mathurgy::gpu::kernel::gemm, shader_directory);
 ```
 
-The kernel catalog supplies the native artifact name and binding layout, including the qualified dense contraction tile geometry. Pipelines are explicitly created and retained by the consumer. Custom shaders can still use the native bytecode interface. Installed-package exports, typed views and asynchronous submissions are subsequent integration work.
+The kernel catalog supplies the native artifact name and binding layout, including the qualified dense contraction tile geometry. Pipelines are explicitly created and retained by the consumer. Custom shaders can still use the native bytecode interface. Source-tree targets also have namespaced aliases (`mathurgy::core`, `mathurgy::aie`, `mathurgy::d3d12`, `mathurgy::vulkan`).
+
+### Installed packages
+
+Build the desired libraries and install them into a prefix:
+
+```powershell
+cmake --build build-gpu --config Release --parallel
+cmake --install build-gpu --config Release --prefix build-install
+```
+
+A separate CMake project can consume the installation without building Mathurgy or its shaders:
+
+```cmake
+find_package(mathurgy CONFIG REQUIRED COMPONENTS d3d12)
+target_link_libraries(my_application PRIVATE mathurgy::d3d12)
+```
+
+Set `CMAKE_PREFIX_PATH` to the installation prefix. Request `vulkan` instead for that backend, or both when needed. The core and AIE interface targets are available independently; a core-only or D3D12-only consumer does not discover Vulkan, even when the package includes Vulkan. A Vulkan consumer needs the Vulkan loader development files for linking. The installation exposes `mathurgy_SHADER_DIR` when a GPU component is requested. It contains precompiled numerical artifacts, not qualification controls. Use this directory during development or deploy the required artifacts with the application and pass their directory when creating pipelines. No shader compiler is needed by the installed consumer.
+
+The independent consumer fixture builds against the installation rather than the source tree:
+
+```powershell
+cmake -S tests/consumer -B build-consumer -A x64 `
+    -DCMAKE_PREFIX_PATH="$PWD/build-install" `
+    -DMATHURGY_CONSUMER_TARGET=d3d12 -DMATHURGY_TEST_ADAPTER=0
+cmake --build build-consumer --config Release --parallel
+ctest --test-dir build-consumer -C Release --output-on-failure
+```
+
+Select `vulkan` or `core` with a separate consumer build directory to exercise those components. Typed views and asynchronous submissions are subsequent integration work.
 
 ## Physical GPU qualification
 

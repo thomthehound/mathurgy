@@ -1,0 +1,33 @@
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/mathurgy-core-targets.cmake")
+set(mathurgy_core_FOUND TRUE)
+set(mathurgy_aie_FOUND TRUE)
+set(mathurgy_d3d12_FOUND FALSE)
+set(mathurgy_vulkan_FOUND FALSE)
+set(_mathurgy_shader_dir "@PACKAGE_mathurgy_shader_dir@")
+
+foreach(component IN LISTS mathurgy_FIND_COMPONENTS)
+    if(component STREQUAL "d3d12" AND @MATHURGY_D3D12@)
+        include("${CMAKE_CURRENT_LIST_DIR}/mathurgy-d3d12-targets.cmake")
+        set(mathurgy_d3d12_FOUND TRUE)
+    elseif(component STREQUAL "vulkan" AND @MATHURGY_VULKAN@)
+        find_package(Vulkan 1.4 QUIET)
+        if(Vulkan_FOUND)
+            include("${CMAKE_CURRENT_LIST_DIR}/mathurgy-vulkan-targets.cmake")
+            set(mathurgy_vulkan_FOUND TRUE)
+        else()
+            set(mathurgy_NOT_FOUND_MESSAGE "The Vulkan component requires Vulkan 1.4 development files.")
+        endif()
+    endif()
+    if(NOT mathurgy_${component}_FOUND AND mathurgy_FIND_REQUIRED_${component} AND
+       NOT mathurgy_NOT_FOUND_MESSAGE)
+        set(mathurgy_NOT_FOUND_MESSAGE "Mathurgy component '${component}' is not available in this package.")
+    endif()
+endforeach()
+
+if(mathurgy_d3d12_FOUND OR mathurgy_vulkan_FOUND)
+    set_and_check(mathurgy_SHADER_DIR "${_mathurgy_shader_dir}")
+endif()
+unset(_mathurgy_shader_dir)
+check_required_components(mathurgy)
