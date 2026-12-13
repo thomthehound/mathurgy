@@ -186,7 +186,11 @@ The packed FP16 experiment composes FP32-to-FP16 packing with explicit zero padd
 | 65, 31, 97 | 3.33786e-6 | 0.0108802 |
 | 257, 96, 384 | 1.19209e-5 | 0.0123143 |
 
-The full-range conversion implementation uses integer encoding operations with round-to-nearest-even, gradual underflow, signed zeros, infinities and canonical quiet NaNs. Both GPU targets qualify FP16 and BF16 independently of native narrow arithmetic support. Qualification expands every 16-bit encoding and tests narrowing at representable values, finite rounding boundaries and adjacent FP32 encodings, with explicit padding. Conversion returns encodings rather than exception flags. Physical qualification of the full-range implementation is outstanding.
+The full-range conversion implementation uses integer encoding operations with round-to-nearest-even, gradual underflow, signed zeros, infinities and canonical quiet NaNs. Both GPU targets qualify FP16 and BF16 independently of native narrow arithmetic support. Qualification expands every 16-bit encoding and tests narrowing at representable values, finite rounding boundaries and adjacent FP32 encodings, with explicit padding. Conversion returns encodings rather than exception flags. Both physical APIs passed all 65536 expansion encodings for each format, 256229 FP32 narrowing inputs for FP16 and 261626 for BF16, including dependent padded packing and unpacking. The four resident Vulkan contraction cases retained the reported errors after the conversion implementation changed.
+
+## Parallel primitives
+
+The shared scan and compaction qualification covers 1, 255, 256, 257, 65536, 65537 and 1000003 elements. Independent host prefix sums check modulo-2^32 addition and the final total. Stable compaction checks every selected payload and the untouched output tail for empty, full and irregular predicates, reusing scratch across submissions. Cases cross both hierarchy boundaries. Physical qualification is outstanding.
 
 ## Shader inspection
 

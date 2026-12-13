@@ -5,6 +5,7 @@
 #include "model_cases.hpp"
 #include "checkpoint_cases.hpp"
 #include "conversion_cases.hpp"
+#include "scan_cases.hpp"
 
 int main(int argc, char** argv) {
     using namespace mathurgy;
@@ -27,6 +28,10 @@ int main(int argc, char** argv) {
         auto unpack_bf16 = device.create_pipeline(read_shader(shaders / "unpack_bf16.dxil"), {1, 1});
         qualify_conversion(device, pack_fp16, unpack_fp16, format::fp16);
         qualify_conversion(device, pack_bf16, unpack_bf16, format::bf16);
+        auto scan = device.create_pipeline(read_shader(shaders / "scan_uint.dxil"), {1, 2});
+        auto scan_add = device.create_pipeline(read_shader(shaders / "scan_add_uint.dxil"), {1, 1});
+        auto compact = device.create_pipeline(read_shader(shaders / "compact_uint.dxil"), {3, 1});
+        qualify_scan(device, scan, scan_add, compact);
         auto contraction = device.create_pipeline(read_shader(shaders / "gemm.dxil"), {2, 1});
         auto norm = device.create_pipeline(read_shader(shaders / "layer_norm.dxil"), {1, 1});
         auto affine = device.create_pipeline(read_shader(shaders / "affine_norm.dxil"), {3, 1});

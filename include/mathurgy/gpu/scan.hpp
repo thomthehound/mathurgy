@@ -1,0 +1,77 @@
+#pragma once
+#include <mathurgy/gpu/runtime.hpp>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+namespace mathurgy::gpu {
+
+constexpr std::uint32_t scan_tiles(std::uint32_t count) {
+    if (!count || count > 65535u * 256)
+        throw std::invalid_argument("invalid scan element count");
+    return (count + 255) / 256;
+}
+
+// Exclusive uint32 addition modulo 2^32. Scratch is retained for repeated scans
+// of the same extent; the total is produced on the device even for a single tile.
+template<class Device>
+class exclusive_scan {
+    using buffer = decltype(std::declval<Device&>().allocate(4, memory::device));
+    struct level { buffer sums, prefixes; };
+    Device& device;
+    std::uint32_t count;
+    std::vector<level> levels;
+
+public:
+    exclusive_scan(Device& d, std::uint32_t elements) : device(d), count(elements) {
+        for (auto tiles = scan_tiles(count); tiles > 1; tiles = scan_tiles(tiles))
+            levels.push_back({device.allocate(std::size_t(tiles) * 4, memory::device),
+                              device.allocate(std::size_t(tiles) * 4, memory::device)});
+    }
+
+    template<class Pipeline>
+    void record(Pipeline& scan, Pipeline& add, buffer& input, buffer& output, buffer& total) {
+        if (input.size() != std::size_t(count) * 4 || output.size() != input.size() ||
+            total.size() != 4)
+            throw std::invalid_argument("invalid scan buffers");
+
+        auto* source = &input;
+        auto* destination = &output;
+        auto n = count;
+        for (auto& level : levels) {
+            buffer* reads[]{source};
+            buffer* writes[]{destination, &level.sums};
+            device.dispatch(scan, {scan_tiles(n)}, reads, writes, {n, 0, 0, 0});
+            n = scan_tiles(n);
+            source = &level.sums;
+            destination = &level.prefixes;
+        }
+        buffer* reads[]{source};
+        buffer* writes[]{destination, &total};
+        device.dispatch(scan, {1}, reads, writes, {n, 0, 0, 0});
+
+        for (std::size_t i = levels.size(); i > 0; --i) {
+            auto& parent = i == 1 ? output : levels[i - 2].prefixes;
+            auto& offsets = levels[i - 1].prefixes;
+            const auto elements = static_cast<std::uint32_t>(parent.size() / 4);
+            buffer* add_reads[]{&offsets};
+            buffer* add_writes[]{&parent};
+            device.dispatch(add, {scan_tiles(elements)}, add_reads, add_writes, {elements, 0, 0, 0});
+        }
+    }
+};
+
+// Flags must be 0 or 1. Prefixes and total are the exclusive scan of those flags.
+// Output has input capacity; elements beyond the selected count are untouched.
+template<class Device, class Pipeline, class Buffer>
+void compact_uint(Device& device, Pipeline& pipeline, std::uint32_t count,
+                  Buffer& input, Buffer& flags, Buffer& prefixes, Buffer& output) {
+    const auto tiles = scan_tiles(count);
+    if (input.size() != std::size_t(count) * 4 || flags.size() != input.size() ||
+        prefixes.size() != input.size() || output.size() != input.size())
+        throw std::invalid_argument("invalid compaction buffers");
+    Buffer* reads[]{&input, &flags, &prefixes};
+    Buffer* writes[]{&output};
+    device.dispatch(pipeline, {tiles}, reads, writes, {count, 0, 0, 0});
+}
+}

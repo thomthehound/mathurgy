@@ -19,10 +19,15 @@ Mathurgy is a numerical computing and compilation library for heterogeneous syst
 
 - Investigate representation transformations, residue and limb arithmetic, block-scaled formats, floating expansions, mixed-precision refinement, accurate reductions and certified elementary functions.
 - Develop new algorithms and evaluate current numerical and architectural research against explicit contracts. Native precision and instruction availability constrain implementation, not the mathematical interface.
+- Select algorithms by workload size, distribution, representation, stability requirements, payload movement and target cost. For sorting, comparison networks, adaptive comparison methods, counting and radix are candidates, not a universal ordering policy.
 - Compare competing approaches with identical numerical requirements, including conversion, reconstruction, memory traffic, synchronization and compilation costs. An operation count or theoretical throughput is not evidence of a speedup.
 - Promote methods into reusable libraries when their numerical behavior and practical value are established. Maintain reference implementations and reproducible experiments independently of production kernels.
 
 The baseline GPU runtime is a vehicle for this research as well as conventional computation. The [research program](../research/README.md) defines candidate methods and experimental gates.
+
+## Parallel primitives
+
+The initial exclusive scan uses work-efficient 256-element local trees and hierarchical scans of tile totals, followed by downward offset propagation. Unsigned 32-bit addition is modulo 2^32. The device produces the final total and the caller retains scratch across submissions. Stable compaction consumes binary predicates and their exclusive prefixes, writes into caller-owned capacity, and retains the selected count on the device. These operations support positive extents up to 65535 * 256 elements; all-rejected selections produce a zero count. Sorting and other collectives remain separate facilities.
 
 ## Library boundaries
 
