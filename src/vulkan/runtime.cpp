@@ -203,7 +203,7 @@ struct device::implementation {
     unsigned capacity{}, used{}, descriptor_capacity{}, descriptors_used{};
     unsigned binding_limit{};
     bool recording = false;
-    bool cooperative_fp16 = false;
+    bool cooperative = false;
 
     ~implementation() {
         if (!device) return;
@@ -215,8 +215,8 @@ struct device::implementation {
         vkDestroyDevice(device, nullptr);
     }
 
-    void initialize(unsigned index, unsigned dispatch_capacity, unsigned storage_descriptor_capacity, bool enable_matrix) {
-        cooperative_fp16 = enable_matrix;
+    void initialize(unsigned index, unsigned dispatch_capacity, unsigned storage_descriptor_capacity, matrix_arithmetic matrix) {
+        cooperative = matrix != matrix_arithmetic::none;
         if (!dispatch_capacity || !storage_descriptor_capacity)
             throw std::invalid_argument("invalid dispatch capacity");
         capacity = dispatch_capacity;
@@ -258,7 +258,8 @@ struct device::implementation {
         VkPhysicalDeviceVulkan13Features enabled13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
         VkPhysicalDeviceCooperativeMatrixFeaturesKHR enabled_matrix{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
         const char* extension = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
-        if (enable_matrix) {
+        if (cooperative) {
+            const bool fp16 = matrix == matrix_arithmetic::fp16;
             if (!advertises_extension(adapter, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME)) throw std::runtime_error("KHR cooperative matrix unavailable");
             VkPhysicalDeviceVulkan11Features available11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
             VkPhysicalDeviceVulkan12Features available12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
@@ -276,23 +277,31 @@ struct device::implementation {
             limits.pNext = &limits13;
             limits13.pNext = &matrix_limits;
             vkGetPhysicalDeviceProperties2(adapter, &limits);
-            if (!available11.storageBuffer16BitAccess || !available12.shaderFloat16 ||
+            if ((fp16 ? (!available11.storageBuffer16BitAccess || !available12.shaderFloat16)
+                      : (!available12.storageBuffer8BitAccess || !available12.shaderInt8)) ||
                 !available12.vulkanMemoryModel || !available13.subgroupSizeControl ||
                 !available13.computeFullSubgroups || !available_matrix.cooperativeMatrix ||
                 !(limits13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) ||
                 !(matrix_limits.cooperativeMatrixSupportedStages & VK_SHADER_STAGE_COMPUTE_BIT) ||
                 limits13.minSubgroupSize > 32 || limits13.maxSubgroupSize < 32)
-                throw std::runtime_error("FP16 cooperative matrix execution prerequisites unavailable");
+                throw std::runtime_error("cooperative matrix execution prerequisites unavailable");
             const auto configurations = matrix_configurations(api.handle, adapter);
-            const bool supported = std::any_of(configurations.begin(), configurations.end(), [](const auto& c) {
+            const auto operand = fp16 ? VK_COMPONENT_TYPE_FLOAT16_KHR : VK_COMPONENT_TYPE_SINT8_KHR;
+            const auto accumulator = fp16 ? VK_COMPONENT_TYPE_FLOAT32_KHR : VK_COMPONENT_TYPE_SINT32_KHR;
+            const bool supported = std::any_of(configurations.begin(), configurations.end(), [=](const auto& c) {
                 return c.MSize == 16 && c.NSize == 16 && c.KSize == 16 &&
-                    c.AType == VK_COMPONENT_TYPE_FLOAT16_KHR && c.BType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
-                    c.CType == VK_COMPONENT_TYPE_FLOAT32_KHR && c.ResultType == VK_COMPONENT_TYPE_FLOAT32_KHR &&
+                    c.AType == operand && c.BType == operand &&
+                    c.CType == accumulator && c.ResultType == accumulator &&
                     c.scope == VK_SCOPE_SUBGROUP_KHR && !c.saturatingAccumulation;
             });
-            if (!supported) throw std::runtime_error("required FP16/FP32 cooperative matrix configuration unavailable");
-            enabled11.storageBuffer16BitAccess = VK_TRUE;
-            enabled12.shaderFloat16 = VK_TRUE;
+            if (!supported) throw std::runtime_error("requested cooperative matrix configuration unavailable");
+            if (fp16) {
+                enabled11.storageBuffer16BitAccess = VK_TRUE;
+                enabled12.shaderFloat16 = VK_TRUE;
+            } else {
+                enabled12.storageBuffer8BitAccess = VK_TRUE;
+                enabled12.shaderInt8 = VK_TRUE;
+            }
             enabled12.vulkanMemoryModel = VK_TRUE;
             enabled13.subgroupSizeControl = VK_TRUE;
             enabled13.computeFullSubgroups = VK_TRUE;
@@ -421,9 +430,9 @@ void report_capabilities(unsigned index) {
                   << ", saturating " << c.saturatingAccumulation << '\n';
 }
 
-device::device(unsigned adapter, unsigned dispatch_capacity, unsigned storage_descriptor_capacity, bool cooperative_fp16)
+device::device(unsigned adapter, unsigned dispatch_capacity, unsigned storage_descriptor_capacity, matrix_arithmetic matrix)
     : impl(std::make_unique<implementation>()) {
-    impl->initialize(adapter, dispatch_capacity, storage_descriptor_capacity, cooperative_fp16);
+    impl->initialize(adapter, dispatch_capacity, storage_descriptor_capacity, matrix);
 }
 device::~device() = default;
 
@@ -445,7 +454,7 @@ buffer device::allocate(std::size_t bytes, gpu::memory kind) {
 }
 
 pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings layout, unsigned subgroup_size) {
-    if (subgroup_size && (!impl->cooperative_fp16 || subgroup_size != 32))
+    if (subgroup_size && (!impl->cooperative || subgroup_size != 32))
         throw std::invalid_argument("requested subgroup size not enabled");
     if (!layout.writes || layout.reads > impl->binding_limit ||
         layout.writes > impl->binding_limit - layout.reads)

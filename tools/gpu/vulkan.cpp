@@ -5,6 +5,7 @@
 #include "model_cases.hpp"
 #include "checkpoint_cases.hpp"
 #include "matrix_cases.hpp"
+#include "integer_matrix_cases.hpp"
 
 int main(int argc, char** argv) {
     using namespace mathurgy;
@@ -12,6 +13,10 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--list") {
             vulkan::list_adapters();
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--matrix-int8") {
+            qualify_cooperative_int8(adapter_index(argv[3]), argv[2]);
             return 0;
         }
         if (argc == 4 && (std::string_view(argv[1]) == "--matrix" ||
@@ -24,7 +29,7 @@ int main(int argc, char** argv) {
             vulkan::report_capabilities(adapter_index(argv[2]));
             return 0;
         }
-        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vulkan <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --list | --capabilities <adapter-index> | --matrix/--matrix-bounded <shader-directory> <adapter-index>");
+        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vulkan <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --list | --capabilities <adapter-index> | --matrix/--matrix-bounded/--matrix-int8 <shader-directory> <adapter-index>");
         const std::filesystem::path shaders(argv[1]);
         using model = gpu::graph_optimizer<vulkan::device, vulkan::pipeline>;
         vulkan::device device(adapter_index(argv[2]), model::dispatch_count, model::storage_binding_count);

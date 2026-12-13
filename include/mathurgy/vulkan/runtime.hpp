@@ -6,6 +6,7 @@
 namespace mathurgy::vulkan {
 
 class device;
+enum class matrix_arithmetic { none, fp16, int8 };
 
 // The device must outlive its resources; resources must outlive recorded uses.
 class buffer {
@@ -41,7 +42,7 @@ class device {
 public:
     static constexpr unsigned gemm_tile = 16;
     explicit device(unsigned adapter, unsigned dispatch_capacity, unsigned storage_descriptor_capacity,
-                    bool cooperative_fp16 = false);
+                    matrix_arithmetic matrix = matrix_arithmetic::none);
     ~device();
     device(const device&) = delete;
     device& operator=(const device&) = delete;

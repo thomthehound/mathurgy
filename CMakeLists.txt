@@ -74,18 +74,29 @@ if(MATHURGY_GPU_QUALIFICATION)
             VERBATIM)
         list(APPEND shader_outputs "${dxil}" "${spirv}")
     endforeach()
-    option(MATHURGY_COOPERATIVE_MATRIX_QUALIFICATION "Build Vulkan cooperative FP16 matrix experiment" OFF)
+    option(MATHURGY_COOPERATIVE_MATRIX_QUALIFICATION "Build Vulkan cooperative matrix experiments" OFF)
     if(MATHURGY_COOPERATIVE_MATRIX_QUALIFICATION)
-        set(matrix_source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cooperative_fp16.slang")
-        set(matrix_spirv "${shader_dir}/cooperative_fp16.spv")
-        add_custom_command(
-            OUTPUT "${matrix_spirv}"
-            COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
-            COMMAND "${SLANGC_EXECUTABLE}" "${matrix_source}" -entry main -stage compute
-                    -target spirv -profile spirv_1_6 -capability spvCooperativeMatrixKHR -capability vk_mem_model
-                    -o "${matrix_spirv}"
-            DEPENDS "${matrix_source}"
-            VERBATIM)
+        foreach(matrix_shader cooperative_fp16 cooperative_int8 gemm_int8)
+            set(matrix_source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${matrix_shader}.slang")
+            set(matrix_spirv "${shader_dir}/${matrix_shader}.spv")
+            set(matrix_options)
+            if(NOT matrix_shader STREQUAL "gemm_int8")
+                set(matrix_source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cooperative_matrix.slang")
+                list(APPEND matrix_options -capability spvCooperativeMatrixKHR -capability vk_mem_model)
+                if(matrix_shader STREQUAL "cooperative_int8")
+                    list(APPEND matrix_options -DMATHURGY_MATRIX_INT8=1)
+                endif()
+            endif()
+            add_custom_command(
+                OUTPUT "${matrix_spirv}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
+                COMMAND "${SLANGC_EXECUTABLE}" "${matrix_source}" -entry main -stage compute
+                        -target spirv -profile spirv_1_6 ${matrix_options}
+                        -o "${matrix_spirv}"
+                DEPENDS "${matrix_source}"
+                VERBATIM)
+            list(APPEND shader_outputs "${matrix_spirv}")
+        endforeach()
         find_program(GLSLANG_EXECUTABLE NAMES glslangValidator glslang REQUIRED)
         set(matrix_reference "${shader_dir}/cooperative_fp16_reference.spv")
         add_custom_command(
@@ -96,7 +107,7 @@ if(MATHURGY_GPU_QUALIFICATION)
                     -o "${matrix_reference}"
             DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cooperative_fp16_reference.comp"
             VERBATIM)
-        list(APPEND shader_outputs "${matrix_spirv}" "${matrix_reference}")
+        list(APPEND shader_outputs "${matrix_reference}")
     endif()
     add_custom_target(mathurgy-gpu-shaders DEPENDS ${shader_outputs})
     add_executable(mathurgy-qualify-d3d12 tools/gpu/d3d12.cpp)

@@ -11,7 +11,7 @@ namespace mathurgy::qualification {
 
 inline void qualify_cooperative_fp16(unsigned adapter, const std::filesystem::path& shaders, bool bounded) {
     using gpu::memory;
-    vulkan::device device(adapter, 1, 3, true);
+    vulkan::device device(adapter, 1, 3, vulkan::matrix_arithmetic::fp16);
     auto ordinary = device.create_pipeline(read_shader(shaders / "gemm.spv"), {2, 1});
     auto matrix = device.create_pipeline(read_shader(shaders / "cooperative_fp16.spv"), {2, 1}, 32);
     auto reference = device.create_pipeline(read_shader(shaders / "cooperative_fp16_reference.spv"), {2, 1}, 32);

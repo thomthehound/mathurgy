@@ -143,7 +143,19 @@ The scalar FP32 control passed all exact fixtures. Both independently compiled c
 | General (32, 32, 48) | 931/1536 | 1.90735e-6 |
 | General (64, 128, 96) | 1541/6144 | 5.96046e-6 |
 
-All operands and exact sums in these fixtures are representable. The advertised FP32 accumulator type does not establish internal rounding precision. Exact cooperative FP16/FP32 contraction is not qualified. A separate bounded-error experiment tests the conventional FP32 componentwise envelope gamma(2K) * sum(abs(Aik * Bkj)), where gamma(n) = n*u/(1-n*u), u = 2^-24. This is a comparison criterion, not a guaranteed error bound for cooperative matrix arithmetic. The scalar control remains exact, and exact mismatches remain visible in bounded mode. Bounded execution and timing remain unqualified.
+All operands and exact sums in these fixtures are representable. The advertised FP32 accumulator type does not establish internal rounding precision. Exact cooperative FP16/FP32 contraction is not qualified. A separate bounded-error experiment tests the conventional FP32 componentwise envelope gamma(2K) * sum(abs(Aik * Bkj)), where gamma(n) = n*u/(1-n*u), u = 2^-24. This is a comparison criterion, not a guaranteed error bound for cooperative matrix arithmetic. The scalar control remains exact, and exact mismatches remain visible in bounded mode. Both cooperative implementations passed all bounded fixtures on the physical adapter. The largest fraction of the envelope was 0.0624999 (right identity). Timing uses three warmups and 21 samples with resident operands; conversion and upload are excluded.
+
+| M, K, N | Scalar FP32 median (ms) | Slang cooperative median (ms) | GLSL cooperative median (ms) | Maximum absolute error | Maximum bound fraction |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 64, 128, 96 | 0.0038 | 0.00272 | 0.00272 | 5.96046e-6 | 0.00253649 |
+| 1024, 96, 384 | 0.02724 | 0.0068 | 0.0068 | 3.09944e-6 | 0.00230004 |
+| 4096, 384, 96 | 0.1024 | 0.02396 | 0.02384 | 1.71661e-5 | 0.000812091 |
+
+These results establish bounded execution for the tested inputs, not a general FP32-accuracy guarantee for arbitrary FP16 operands. Exact floating-point execution remains unqualified.
+
+## Integer matrix experiment
+
+Signed INT8 operands and non-saturating INT32 accumulation are requested independently of FP16 features. Scalar tiled integer arithmetic and cooperative matrix arithmetic consume identical packed INT8 buffers. The exact INT64 host reference checks every INT32 output. Complete 16-element tiles and K <= 131071 ensure every partial sum fits signed INT32 for any signed INT8 operands. The near-limit fixtures use K = 131056, with maximal positive products, maximal negative products and cancellation. Timing requires exact outputs before and after replay. Physical qualification is outstanding.
 
 ## Shader inspection
 
