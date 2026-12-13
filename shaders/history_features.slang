@@ -6,7 +6,7 @@
 [[vk::binding(5, 0)]] StructuredBuffer<float> log_scale : register(t5);
 [[vk::binding(6, 0)]] RWStructuredBuffer<float> features : register(u0);
 [[vk::binding(7, 0)]] RWStructuredBuffer<float> raw_gradient : register(u1);
-[[vk::push_constant]] cbuffer Dimensions : register(b0)
+[[vk::push_constant]] cbuffer Dimensions
 {
     uint rows;
     uint padding0;

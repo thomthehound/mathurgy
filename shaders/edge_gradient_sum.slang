@@ -2,7 +2,7 @@
 [[vk::binding(1, 0)]] StructuredBuffer<uint> incidence : register(t1);
 [[vk::binding(2, 0)]] StructuredBuffer<float> edge_gradient : register(t2);
 [[vk::binding(3, 0)]] RWStructuredBuffer<float> gradient : register(u0);
-[[vk::push_constant]] cbuffer Dimensions : register(b0)
+[[vk::push_constant]] cbuffer Dimensions
 {
     uint rows, padding0, padding1, padding2;
 };

@@ -3,7 +3,7 @@
 [[vk::binding(2, 0)]] StructuredBuffer<float> coefficients : register(t2);
 [[vk::binding(3, 0)]] StructuredBuffer<float> vector_values : register(t3);
 [[vk::binding(4, 0)]] RWStructuredBuffer<float> output_values : register(u0);
-[[vk::push_constant]] cbuffer Dimensions : register(b0)
+[[vk::push_constant]] cbuffer Dimensions
 {
     uint rows, padding0, padding1, padding2;
 };

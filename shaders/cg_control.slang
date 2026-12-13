@@ -3,7 +3,7 @@
 [[vk::binding(2, 0)]] RWStructuredBuffer<uint> row_args : register(u1);
 [[vk::binding(3, 0)]] RWStructuredBuffer<uint> tile_args : register(u2);
 [[vk::binding(4, 0)]] RWStructuredBuffer<uint> scalar_args : register(u3);
-[[vk::push_constant]] cbuffer Parameters : register(b0)
+[[vk::push_constant]] cbuffer Parameters
 {
     uint phase;
     float tolerance_squared;

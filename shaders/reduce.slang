@@ -18,7 +18,7 @@ typealias Value = uint;
 #else
 [[vk::binding(1, 0)]] RWStructuredBuffer<Value> output_values : register(u0);
 #endif
-[[vk::push_constant]] cbuffer Dimensions : register(b0)
+[[vk::push_constant]] cbuffer Dimensions
 {
     uint count, width, row_stride, padding;
 };

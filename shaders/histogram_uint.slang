@@ -1,6 +1,6 @@
 [[vk::binding(0, 0)]] StructuredBuffer<uint> keys : register(t0);
 [[vk::binding(1, 0)]] RWStructuredBuffer<uint> partial : register(u0);
-[[vk::push_constant]] cbuffer Dimensions : register(b0)
+[[vk::push_constant]] cbuffer Dimensions
 {
     uint count, bins, tiles, padding;
 };

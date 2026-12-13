@@ -10,7 +10,7 @@
 #else
 [[vk::binding(2, 0)]] RWStructuredBuffer<float> c : register(u0);
 #endif
-[[vk::push_constant]] cbuffer Dimensions : register(b0)
+[[vk::push_constant]] cbuffer Dimensions
 {
     uint rows;
     uint cols;

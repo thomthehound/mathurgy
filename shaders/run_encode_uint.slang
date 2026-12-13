@@ -4,7 +4,7 @@
 [[vk::binding(3, 0)]] StructuredBuffer<uint> run_count : register(t3);
 [[vk::binding(4, 0)]] RWStructuredBuffer<uint> run_keys : register(u0);
 [[vk::binding(5, 0)]] RWStructuredBuffer<uint> offsets : register(u1);
-[[vk::push_constant]] cbuffer Dimensions : register(b0)
+[[vk::push_constant]] cbuffer Dimensions
 {
     uint count, padding0, padding1, padding2;
 };

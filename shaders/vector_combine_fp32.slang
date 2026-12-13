@@ -17,7 +17,7 @@
 [[vk::binding(2, 0)]] RWStructuredBuffer<float> output_values : register(u0);
 #endif
 #endif
-[[vk::push_constant]] cbuffer Parameters : register(b0)
+[[vk::push_constant]] cbuffer Parameters
 {
     uint count;
     float alpha, beta;

@@ -1,7 +1,7 @@
 [[vk::binding(0, 0)]] StructuredBuffer<float> residual : register(t0);
 [[vk::binding(1, 0)]] StructuredBuffer<uint> state : register(t1);
 [[vk::binding(2, 0)]] RWStructuredBuffer<float> direction : register(u0);
-[[vk::push_constant]] cbuffer Parameters : register(b0)
+[[vk::push_constant]] cbuffer Parameters
 {
     uint count, padding0, padding1, padding2;
 };

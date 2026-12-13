@@ -14,7 +14,7 @@ struct Stats
 [[vk::binding(1, 0)]] StructuredBuffer<uint> pinned : register(t1);
 [[vk::binding(2, 0)]] RWStructuredBuffer<Stats> partials : register(u0);
 #endif
-[[vk::push_constant]] cbuffer Dimensions : register(b0)
+[[vk::push_constant]] cbuffer Dimensions
 {
     uint count;
     uint padding0;

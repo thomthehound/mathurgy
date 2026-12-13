@@ -24,6 +24,7 @@ Mathurgy develops general numerical facilities, including methods that extend ef
 API usability is a design requirement alongside numerical correctness and performance. Review interfaces through representative consumer code, not implementation convenience.
 
 - Prefer established mathematical vocabulary (`gemm`, `dot`, `axpby`) and concise names within a typed context. Keep names, parameter order and ownership conventions consistent across facilities.
+- Preserve familiar domain and platform shorthand where its meaning is established (CSR, SpMV, CG, FP32, Vk, D3D12). Use the surrounding namespace and type to supply context. Do not expand familiar abbreviations merely for readability or shorten names where that would erase a meaningful distinction; DirectX, for example, is broader than Direct3D 12. Choose one canonical spelling for each public identifier.
 - Let types, overloads and parameters express meaningful choices; retain distinctions that affect mathematical results, precision, mutation or execution. Recording methods use `record_` to distinguish queued work from completed results.
 - Make common operations simple to invoke and compose without forcing consumers to manage unrelated infrastructure. Preserve explicit placement, workspace, precision and scheduling control for advanced use.
 - Avoid redundant parameters, aliases, wrappers and hidden allocation, transfer, synchronization or representation conversion. Document numerical contracts and use small, runnable consumer examples.
