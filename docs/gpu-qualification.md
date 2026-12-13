@@ -81,8 +81,19 @@ A trained width-96 single-block FP32 checkpoint exported on CPU passed three suc
 
 The qualification limits are 2e-4 for scale-normalized proposal error and 1e-4 for absolute log scale error. This establishes model inference equivalence within those bounds, not physical solver equivalence.
 
+## Resident inference latency
+
+Baseline: 29 dispatches, width 96, 257 rows, pretrained parameters, fixed final-step input and history. Three warmups and 21 measured submissions; all qualification cases and final replay passed.
+
+| API | GPU minimum / median / maximum (ms) | Host record + submit + wait minimum / median / maximum (ms) |
+| --- | --- | --- |
+| D3D12 | 0.0944 / 0.09576 / 0.09784 | 0.183 / 0.1903 / 0.2541 |
+| Vulkan | 0.08552 / 0.08672 / 0.08824 | 0.1524 / 0.154 / 0.1899 |
+
+The interval excludes input upload, output readback, pipeline creation and CPU reference evaluation. The host interval includes GPU execution and completion. These are single-graph latency measurements.
+
 ## Shader inspection
 
 Both intermediate representations specify 16-by-16 workgroups, two 256-element FP32 shared-memory tiles (2048 bytes total), two workgroup barriers per outer tile iteration, and matching 16-byte dimension layouts. DXIL expands the inner loop into 16 multiply/add pairs with fast-math flags; SPIR-V retains an inner loop with an explicit unroll hint and separate floating-point multiply and add operations.
 
-These observations concern intermediate representations, not final machine instructions. No throughput, register allocation, occupancy, memory bandwidth or dispatch latency has been qualified.
+These observations concern intermediate representations, not final machine instructions. No contraction throughput, register allocation, occupancy or memory bandwidth has been qualified.

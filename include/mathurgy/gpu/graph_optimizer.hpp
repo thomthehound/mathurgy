@@ -23,7 +23,7 @@ struct graph_optimizer_parameters {
 
 template<class Pipeline>
 struct optimizer_pipelines {
-    Pipeline &gemm, &affine, &activation, &residual, &neighbor_mean;
+    Pipeline &dense, &affine, &residual, &neighbor_mean;
     Pipeline &rms_partial, &rms_final, &features, &pool_partial, &pool_final, &step, &apply;
 };
 
@@ -40,8 +40,8 @@ class graph_optimizer {
     std::uint32_t rows, width, hidden;
     buffer offsets, neighbors;
     resident_parameters weights;
-    buffer rms_workspace, rms, features, a, b, c, expanded, activated;
-    buffer pooled_workspace, pooled, pooled_a, pooled_b, scale_product, direction_product, direction, scale_logits;
+    buffer rms_workspace, rms, features, a, b, c, activated;
+    buffer pooled_workspace, pooled, pooled_hidden, scale, direction, scale_logits;
 
     static std::uint32_t checked_rows(std::uint32_t n, std::uint32_t w) {
         if (!n || n > 65535 || !w || w > 65535)
@@ -118,10 +118,8 @@ class graph_optimizer {
     }
 
     void linear(std::uint32_t n, std::uint32_t k, std::uint32_t out,
-                buffer& input, linear_parameters<buffer>& p, buffer& product,
-                buffer& output, activation op) {
-        gpu::gemm(device, kernels.gemm, {n, out, k}, input, p.weight, product);
-        bias_activation(device, kernels.activation, n, out, op, product, p.bias, output);
+                buffer& input, linear_parameters<buffer>& p, buffer& output, activation op) {
+        gemm_activation(device, kernels.dense, {n, out, k}, op, input, p.weight, p.bias, output);
     }
 
     void normalize(buffer& input, norm_parameters<buffer>& p, buffer& output) {
@@ -129,8 +127,8 @@ class graph_optimizer {
     }
 
 public:
-    static constexpr unsigned dispatch_count = 29;
-    static constexpr unsigned storage_binding_count = 96;
+    static constexpr unsigned dispatch_count = 20;
+    static constexpr unsigned storage_binding_count = 78;
 
     // Construction uploads immutable topology and parameters; no recording may be active.
     graph_optimizer(Device& d, optimizer_pipelines<Pipeline> p, std::uint32_t n, std::uint32_t w,
@@ -142,10 +140,10 @@ public:
           weights(allocate_weights(parameters)),
           rms_workspace(d.allocate(rms_workspace_bytes(rows), memory::device)), rms(matrix(1, 1)),
           features(matrix(rows, 9)), a(matrix(rows, width)), b(matrix(rows, width)), c(matrix(rows, width)),
-          expanded(matrix(rows, hidden)), activated(matrix(rows, hidden)),
+          activated(matrix(rows, hidden)),
           pooled_workspace(d.allocate(mean_workspace_bytes(rows, width), memory::device)),
-          pooled(matrix(1, width)), pooled_a(matrix(1, width)), pooled_b(matrix(1, width)),
-          scale_product(matrix(1, 3)), direction_product(matrix(rows, 3)), direction(matrix(rows, 3)), scale_logits(matrix(1, 3)) {
+          pooled(matrix(1, width)), pooled_hidden(matrix(1, width)),
+          scale(matrix(1, 3)), direction(matrix(rows, 3)), scale_logits(matrix(1, 3)) {
         initialize(parameters, row_offsets, indices);
     }
 
@@ -157,26 +155,25 @@ public:
         masked_rms(device, kernels.rms_partial, kernels.rms_final, rows, gradient, pinned, rms_workspace, rms);
         history_features(device, kernels.features, rows, gradient, last_gradient, last_update,
                          pinned, rms, old_log, features, raw_gradient);
-        linear(rows, 9, width, features, weights.encoder_in, a, b, activation::silu);
-        linear(rows, width, width, b, weights.encoder_out, a, c, activation::identity);
+        linear(rows, 9, width, features, weights.encoder_in, b, activation::silu);
+        linear(rows, width, width, b, weights.encoder_out, c, activation::identity);
         normalize(c, weights.norm1, a);
         csr_mean(device, kernels.neighbor_mean, rows, rows, width, a, offsets, neighbors, b);
-        gpu::gemm(device, kernels.gemm, {rows, width, width}, b, weights.projection.weight, a);
-        bias_residual(device, kernels.residual, rows, width, a, weights.projection.bias, c, b);
-        normalize(b, weights.norm2, a);
-        linear(rows, width, hidden, a, weights.expand, expanded, activated, activation::gelu);
-        gpu::gemm(device, kernels.gemm, {rows, width, hidden}, activated, weights.contract.weight, a);
-        bias_residual(device, kernels.residual, rows, width, a, weights.contract.bias, b, c);
+        gemm_residual(device, kernels.residual, {rows, width, width}, b, weights.projection.weight,
+                      weights.projection.bias, c, a);
+        normalize(a, weights.norm2, b);
+        linear(rows, width, hidden, b, weights.expand, activated, activation::gelu);
+        gemm_residual(device, kernels.residual, {rows, width, hidden}, activated, weights.contract.weight,
+                      weights.contract.bias, a, c);
         normalize(c, weights.output_norm, a);
-        // The direction head preserves normalized features for global pooling.
-        linear(rows, width, width, a, weights.direction_in, b, c, activation::silu);
-        linear(rows, width, 3, c, weights.direction_out, direction_product, direction, activation::tanh);
+        // Preserve normalized features for global pooling.
+        linear(rows, width, width, a, weights.direction_in, b, activation::silu);
+        linear(rows, width, 3, b, weights.direction_out, direction, activation::tanh);
         column_mean(device, kernels.pool_partial, kernels.pool_final, rows, width, a, pooled_workspace, pooled);
-        linear(1, width, width, pooled, weights.scale_in, pooled_a, pooled_b, activation::silu);
-        gpu::gemm(device, kernels.gemm, {1, 3, width}, pooled_b, weights.scale_out.weight, scale_product);
-        bias_activation(device, kernels.activation, 1, 3, activation::identity, scale_product, weights.scale_out.bias, scale_logits);
-        step_scale(device, kernels.step, -20.f, scale_logits, old_log, next_log, scale_product);
-        scale_direction(device, kernels.apply, rows, direction, scale_product, update);
+        linear(1, width, width, pooled, weights.scale_in, pooled_hidden, activation::silu);
+        linear(1, width, 3, pooled_hidden, weights.scale_out, scale_logits, activation::identity);
+        step_scale(device, kernels.step, -20.f, scale_logits, old_log, next_log, scale);
+        scale_direction(device, kernels.apply, rows, direction, scale, update);
     }
 };
 }

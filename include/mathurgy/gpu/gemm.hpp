@@ -15,11 +15,16 @@ constexpr bool valid_dispatch(dimensions d) {
 }
 
 
-template<class Device, class Pipeline, class Buffer>
-void gemm(Device& device, Pipeline& pipeline, dimensions d, Buffer& a, Buffer& b, Buffer& c) {
+template<class Buffer>
+void validate_gemm(dimensions d, const Buffer& a, const Buffer& b, const Buffer& c) {
     if (!valid_dispatch(d) || a.size() != matrix_bytes(d.rows, d.inner) ||
         b.size() != matrix_bytes(d.inner, d.cols) || c.size() != matrix_bytes(d.rows, d.cols))
         throw std::invalid_argument("invalid contraction dimensions");
+}
+
+template<class Device, class Pipeline, class Buffer>
+void gemm(Device& device, Pipeline& pipeline, dimensions d, Buffer& a, Buffer& b, Buffer& c) {
+    validate_gemm(d, a, b, c);
     Buffer* reads[]{&a, &b};
     Buffer* writes[]{&c};
     device.dispatch(pipeline, {(d.cols + 15) / 16, (d.rows + 15) / 16}, reads, writes,

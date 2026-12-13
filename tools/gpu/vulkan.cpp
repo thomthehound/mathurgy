@@ -34,7 +34,9 @@ int main(int argc, char** argv) {
         auto apply = device.create_pipeline(read_shader(shaders / "scale_direction.spv"), {2, 1});
         qualify_optimizer(device, rms, rms_final, features, pool, pool_final, step, apply,
                           contraction, activation);
-        const gpu::optimizer_pipelines kernels{contraction, affine, activation, residual, mean,
+        auto dense = device.create_pipeline(read_shader(shaders / "gemm_activation.spv"), {3, 1});
+        auto dense_residual = device.create_pipeline(read_shader(shaders / "gemm_residual.spv"), {4, 1});
+        const gpu::optimizer_pipelines kernels{dense, affine, dense_residual, mean,
                       rms, rms_final, features, pool, pool_final, step, apply};
         qualify_model(device, kernels);
         if (argc >= 4) qualify_checkpoint(device, kernels, argv[3], argc == 5);

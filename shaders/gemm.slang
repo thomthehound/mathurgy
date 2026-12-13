@@ -1,13 +1,28 @@
 [[vk::binding(0, 0)]] StructuredBuffer<float> a : register(t0);
 [[vk::binding(1, 0)]] StructuredBuffer<float> b : register(t1);
+#if defined(MATHURGY_GEMM_RESIDUAL)
+[[vk::binding(2, 0)]] StructuredBuffer<float> bias : register(t2);
+[[vk::binding(3, 0)]] StructuredBuffer<float> residual : register(t3);
+[[vk::binding(4, 0)]] RWStructuredBuffer<float> c : register(u0);
+[[vk::binding(5, 0)]] cbuffer Dimensions : register(b0)
+#elif defined(MATHURGY_GEMM_ACTIVATION)
+[[vk::binding(2, 0)]] StructuredBuffer<float> bias : register(t2);
+[[vk::binding(3, 0)]] RWStructuredBuffer<float> c : register(u0);
+[[vk::binding(4, 0)]] cbuffer Dimensions : register(b0)
+#else
 [[vk::binding(2, 0)]] RWStructuredBuffer<float> c : register(u0);
 [[vk::binding(3, 0)]] cbuffer Dimensions : register(b0)
+#endif
 {
     uint rows;
     uint cols;
     uint inner;
-    uint padding;
+    uint operation;
 };
+
+#ifdef MATHURGY_GEMM_ACTIVATION
+#include "activation.slangh"
+#endif
 
 groupshared float tile_a[16][16];
 groupshared float tile_b[16][16];
@@ -35,5 +50,14 @@ void main(uint3 id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID)
         GroupMemoryBarrierWithGroupSync();
     }
     if (id.y < rows && id.x < cols)
-        c[id.y * cols + id.x] = sum;
+    {
+        uint index = id.y * cols + id.x;
+#if defined(MATHURGY_GEMM_RESIDUAL)
+        c[index] = residual[index] + (sum + bias[id.x]);
+#elif defined(MATHURGY_GEMM_ACTIVATION)
+        c[index] = apply_activation(sum + bias[id.x], operation);
+#else
+        c[index] = sum;
+#endif
+    }
 }

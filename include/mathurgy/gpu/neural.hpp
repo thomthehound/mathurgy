@@ -1,6 +1,5 @@
 #pragma once
-#include <mathurgy/gpu/runtime.hpp>
-#include <mathurgy/gpu/matrix.hpp>
+#include <mathurgy/gpu/gemm.hpp>
 
 namespace mathurgy::gpu {
 
@@ -30,5 +29,29 @@ void bias_residual(Device& device, Pipeline& pipeline, std::uint32_t rows, std::
     Buffer* reads[]{&input, &bias, &residual};
     Buffer* writes[]{&output};
     device.dispatch(pipeline, {(cols + 127) / 128, rows}, reads, writes, {rows, cols, 0, 0});
+}
+
+template<class Device, class Pipeline, class Buffer>
+void gemm_activation(Device& device, Pipeline& pipeline, dimensions d, activation op,
+                     Buffer& a, Buffer& b, Buffer& bias, Buffer& output) {
+    validate_gemm(d, a, b, output);
+    if (op > activation::tanh || bias.size() != matrix_bytes(1, d.cols))
+        throw std::invalid_argument("invalid contraction epilogue");
+    Buffer* reads[]{&a, &b, &bias};
+    Buffer* writes[]{&output};
+    device.dispatch(pipeline, {(d.cols + 15) / 16, (d.rows + 15) / 16}, reads, writes,
+                    {d.rows, d.cols, d.inner, static_cast<std::uint32_t>(op)});
+}
+
+template<class Device, class Pipeline, class Buffer>
+void gemm_residual(Device& device, Pipeline& pipeline, dimensions d, Buffer& a, Buffer& b,
+                   Buffer& bias, Buffer& residual, Buffer& output) {
+    validate_gemm(d, a, b, output);
+    if (bias.size() != matrix_bytes(1, d.cols) || residual.size() != output.size())
+        throw std::invalid_argument("invalid contraction residual");
+    Buffer* reads[]{&a, &b, &bias, &residual};
+    Buffer* writes[]{&output};
+    device.dispatch(pipeline, {(d.cols + 15) / 16, (d.rows + 15) / 16}, reads, writes,
+                    {d.rows, d.cols, d.inner, 0});
 }
 }
