@@ -11,6 +11,7 @@
 #include "sparse_cases.hpp"
 #include "run_cases.hpp"
 #include "indirect_cases.hpp"
+#include "reduce_by_key_cases.hpp"
 #include "matrix_cases.hpp"
 #include "integer_matrix_cases.hpp"
 #include "packed_matrix_cases.hpp"
@@ -46,8 +47,8 @@ int main(int argc, char** argv) {
         using model = gpu::graph_optimizer<vulkan::device, vulkan::pipeline>;
         using radix = gpu::radix_sort_uint<vulkan::device>;
         vulkan::device device(adapter_index(argv[2]),
-            std::max(model::dispatch_count, radix::dispatch_capacity + 5),
-            std::max(model::storage_binding_count, radix::storage_binding_capacity + 14));
+            std::max(model::dispatch_count, radix::dispatch_capacity + 9),
+            std::max(model::storage_binding_count, radix::storage_binding_capacity + 27));
         auto pack_fp16 = device.create_pipeline(read_shader(shaders / "pack_fp16.spv"), {1, 1});
         auto unpack_fp16 = device.create_pipeline(read_shader(shaders / "unpack_fp16.spv"), {1, 1});
         auto pack_bf16 = device.create_pipeline(read_shader(shaders / "pack_bf16.spv"), {1, 1});
@@ -78,6 +79,9 @@ int main(int argc, char** argv) {
         auto groups = device.create_pipeline(read_shader(shaders / "dispatch_groups.spv"), {1, 1});
         auto consume = device.create_pipeline(read_shader(shaders / "indirect_probe_uint.spv"), {2, 1});
         qualify_indirect(device, scan, scan_add, compact, groups, consume);
+        auto dynamic_reduce = device.create_pipeline(read_shader(shaders / "dynamic_segmented_sum_uint.spv"), {3, 1});
+        qualify_reduce_by_key(device, network, rank, scan, scan_add, scatter, run_heads, run_encode,
+                              groups, dynamic_reduce);
         auto contraction = device.create_pipeline(read_shader(shaders / "gemm.spv"), {2, 1});
         auto norm = device.create_pipeline(read_shader(shaders / "layer_norm.spv"), {1, 1});
         auto affine = device.create_pipeline(read_shader(shaders / "affine_norm.spv"), {3, 1});

@@ -59,7 +59,7 @@ void qualify_indirect(Device& device, Pipeline& scan, Pipeline& add, Pipeline& c
             device.copy(hs, output);
             workspace.record(scan, add, flags, prefixes, count);
             gpu::compact_uint(device, compact, n, input, flags, prefixes, selected);
-            gpu::dispatch_groups(device, groups, n, 256, count, args);
+            gpu::dispatch_groups(device, groups, n, 256, 65535, count, args);
             decltype(input)* reads[]{&selected, &count};
             decltype(input)* writes[]{&output};
             device.dispatch_indirect(consume, args, reads, writes, {mask, 0, 0, 0});

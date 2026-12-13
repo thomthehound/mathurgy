@@ -33,7 +33,7 @@ if(MATHURGY_GPU_QUALIFICATION)
     set(shader_outputs)
     foreach(shader gemm gemm_activation gemm_residual gemm_three gemv_activation layer_norm affine_norm bias_activation bias_residual csr_mean
                    masked_rms masked_rms_final history_features column_mean column_mean_final step_scale scale_direction
-                   pack_fp16 unpack_fp16 pack_bf16 unpack_bf16 scan_uint scan_add_uint compact_uint reduce_uint segmented_sum_uint histogram_uint
+                   pack_fp16 unpack_fp16 pack_bf16 unpack_bf16 scan_uint scan_add_uint compact_uint reduce_uint segmented_sum_uint dynamic_segmented_sum_uint histogram_uint
                    sort_network_uint radix_rank_uint radix_scatter_uint iota_uint gather_uint csr_offsets csr_spmv
                    segmented_scan_uint run_heads_uint run_encode_uint dispatch_groups indirect_probe_uint)
         set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.slang")
@@ -53,6 +53,9 @@ if(MATHURGY_GPU_QUALIFICATION)
         elseif(shader STREQUAL "segmented_scan_uint")
             set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scan_uint.slang")
             set(defines -DMATHURGY_SEGMENTED=1)
+        elseif(shader STREQUAL "dynamic_segmented_sum_uint")
+            set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/reduce_uint.slang")
+            set(defines -DMATHURGY_DYNAMIC_SEGMENTS=1)
         elseif(shader STREQUAL "segmented_sum_uint")
             set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/reduce_uint.slang")
             set(defines -DMATHURGY_SEGMENTED=1)

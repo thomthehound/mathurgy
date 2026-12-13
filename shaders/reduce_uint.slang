@@ -1,5 +1,10 @@
 [[vk::binding(0, 0)]] StructuredBuffer<uint> input_values : register(t0);
-#ifdef MATHURGY_SEGMENTED
+#ifdef MATHURGY_DYNAMIC_SEGMENTS
+[[vk::binding(1, 0)]] StructuredBuffer<uint> offsets : register(t1);
+[[vk::binding(2, 0)]] StructuredBuffer<uint> segment_count : register(t2);
+[[vk::binding(3, 0)]] RWStructuredBuffer<uint> output_values : register(u0);
+[[vk::binding(4, 0)]] cbuffer Dimensions : register(b0)
+#elif defined(MATHURGY_SEGMENTED)
 [[vk::binding(1, 0)]] StructuredBuffer<uint> offsets : register(t1);
 [[vk::binding(2, 0)]] RWStructuredBuffer<uint> output_values : register(u0);
 [[vk::binding(3, 0)]] cbuffer Dimensions : register(b0)
@@ -17,10 +22,15 @@ groupshared uint partial[128];
 [numthreads(128, 1, 1)]
 void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 {
-#ifdef MATHURGY_SEGMENTED
-    uint first = offsets[group.x], last = offsets[group.x + 1];
+    uint segment = group.x;
+#ifdef MATHURGY_DYNAMIC_SEGMENTS
+    segment += group.y * width;
+    if (segment >= segment_count[0]) return;
+#endif
+#if defined(MATHURGY_SEGMENTED) || defined(MATHURGY_DYNAMIC_SEGMENTS)
+    uint first = offsets[segment], last = offsets[segment + 1];
 #else
-    uint first = group.x * width, last = min(first + width, count);
+    uint first = segment * width, last = min(first + width, count);
 #endif
     uint sum = 0;
     for (uint i = first + lane.x; i < last; i += 128)
@@ -32,5 +42,5 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
         if (lane.x < stride) partial[lane.x] += partial[lane.x + stride];
         GroupMemoryBarrierWithGroupSync();
     }
-    if (lane.x == 0) output_values[group.x] = partial[0];
+    if (lane.x == 0) output_values[segment] = partial[0];
 }

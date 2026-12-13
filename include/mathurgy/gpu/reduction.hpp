@@ -1,5 +1,5 @@
 #pragma once
-#include <mathurgy/gpu/runtime.hpp>
+#include <mathurgy/gpu/indirect.hpp>
 #include <stdexcept>
 #include <optional>
 #include <utility>
@@ -64,6 +64,25 @@ void segmented_sum_uint(Device& device, Pipeline& pipeline, std::uint32_t count,
     Buffer* reads[]{&input, &offsets};
     Buffer* writes[]{&output};
     device.dispatch(pipeline, {segments}, reads, writes, {count, 0, 0, 0});
+}
+
+// Device-generated segment count, at most capacity. Offsets contain count+1
+// valid entries for the actual segment count; remaining capacity is untouched.
+// The producer guarantees monotone offsets within the input allocation.
+template<class Device, class Pipeline, class Buffer>
+void segmented_sum_uint_dynamic(Device& device, Pipeline& groups_kernel, Pipeline& reduce,
+                                std::uint32_t capacity, Buffer& input, Buffer& offsets,
+                                Buffer& segment_count, Buffer& arguments, Buffer& output) {
+    if (!capacity || capacity > 65535u * 256 || !input.size() || input.size() % 4 ||
+        input.size() / 4 > 65535u * 256 ||
+        offsets.size() != (std::size_t(capacity) + 1) * 4 ||
+        output.size() != std::size_t(capacity) * 4)
+        throw std::invalid_argument("invalid dynamic segmented reduction buffers");
+    constexpr unsigned row_width = 256;
+    dispatch_groups(device, groups_kernel, capacity, 1, row_width, segment_count, arguments);
+    Buffer* reads[]{&input, &offsets, &segment_count};
+    Buffer* writes[]{&output};
+    device.dispatch_indirect(reduce, arguments, reads, writes, {0, row_width, 0, 0});
 }
 
 // Counts keys in [0,bins); other keys do not contribute. Output is overwritten.

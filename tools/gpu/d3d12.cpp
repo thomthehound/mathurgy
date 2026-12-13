@@ -11,6 +11,7 @@
 #include "sparse_cases.hpp"
 #include "run_cases.hpp"
 #include "indirect_cases.hpp"
+#include "reduce_by_key_cases.hpp"
 
 int main(int argc, char** argv) {
     using namespace mathurgy;
@@ -57,6 +58,9 @@ int main(int argc, char** argv) {
         auto groups = device.create_pipeline(read_shader(shaders / "dispatch_groups.dxil"), {1, 1});
         auto consume = device.create_pipeline(read_shader(shaders / "indirect_probe_uint.dxil"), {2, 1});
         qualify_indirect(device, scan, scan_add, compact, groups, consume);
+        auto dynamic_reduce = device.create_pipeline(read_shader(shaders / "dynamic_segmented_sum_uint.dxil"), {3, 1});
+        qualify_reduce_by_key(device, network, rank, scan, scan_add, scatter, run_heads, run_encode,
+                              groups, dynamic_reduce);
         auto contraction = device.create_pipeline(read_shader(shaders / "gemm.dxil"), {2, 1});
         auto norm = device.create_pipeline(read_shader(shaders / "layer_norm.dxil"), {1, 1});
         auto affine = device.create_pipeline(read_shader(shaders / "affine_norm.dxil"), {3, 1});

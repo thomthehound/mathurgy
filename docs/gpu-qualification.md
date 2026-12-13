@@ -209,7 +209,9 @@ All dyadic products and sums were exact.
 
 Segmented scan and run encoding qualification covers 1, 255, 256, 257, 65537 and 1000003 elements. Offset-defined segments include empty ranges and multi-tile ranges, with modulo-2^32 sums. Run encoding exercises one run, distinct keys and repeated nonconsecutive keys crossing tile boundaries. The run count, keys, offsets (including terminal offset) and untouched capacity tails are compared with sequential host results. Both physical APIs passed every size and pattern.
 
-Device-generated dispatch qualification composes flag scan, compaction, argument generation and native indirect dispatch. It checks 1, 256, 257 and 65537 elements with full, empty and irregular selections in one batch per extent, reusing the same argument allocation. Readback checks all three argument fields, every launched lane (including partial group padding), and the untouched output tail. Physical qualification is outstanding.
+Device-generated dispatch qualification composes flag scan, compaction, argument generation and native indirect dispatch. It checks 1, 256, 257 and 65537 elements with full, empty and irregular selections in one batch per extent, reusing the same argument allocation. Readback checks all three argument fields, every launched lane (including partial group padding), and the untouched output tail. Both physical APIs passed every extent and selection pattern.
+
+Dynamic reduce-by-key qualification stably sorts unsigned key/value pairs, encodes runs, generates a two-dimensional dispatch grid, and reduces each run modulo 2^32 in one batch. Independent host maps check unique keys, sums and counts at 1, 257, 65537 and 1000003 entries, with single-key, distinct-key and irregular distributions. The grid fields, untouched output capacity and zero-run reduction are also checked. Physical qualification is outstanding.
 
 ## Shader inspection
 
