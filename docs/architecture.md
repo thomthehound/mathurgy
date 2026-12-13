@@ -19,6 +19,10 @@ Mathurgy develops general numerical facilities, including methods that extend ef
 - Distinguish build target, detected runtime capabilities and qualified implementation choices. Native builds can collect local capability evidence; cross-builds use explicit target specifications rather than host probes. Capability discovery occurs outside numerical hot paths.
 - Qualify correctness independently of performance. Initial performance evidence establishes a floor; favor straightforward efficient execution while building complete numerical facilities, and optimize representative end-to-end workloads without compromising their contracts. Report physical device, driver, compiler, precision, workload, memory traffic and timing boundaries. Software execution is not physical GPU qualification.
 
+## Interface conventions
+
+Prefer familiar numerical names (`gemm`, `dot`, `axpby`) and concise operation names within a typed context. Retain distinctions that affect mathematical results, precision, mutation or execution. Recording methods use `record_` to distinguish queued work from completed results. Types, parameters and documented contracts carry the remaining detail.
+
 ## Research and engineering
 
 - Investigate representation transformations, residue and limb arithmetic, block-scaled formats, floating expansions, mixed-precision refinement, accurate reductions and certified elementary functions.

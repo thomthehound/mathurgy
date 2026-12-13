@@ -10,7 +10,7 @@ namespace mathurgy::gpu {
 
 template<class Pipeline>
 struct cg_pipelines {
-    Pipeline &spmv, &combine, &dot, &reduce, &control, &update, &direction;
+    Pipeline &spmv, &combine, &dot, &reduce, &control, &update, &direction, &combine_inplace;
 };
 
 // Unpreconditioned FP32 conjugate gradient for a square SPD matrix.
@@ -62,7 +62,7 @@ public:
           scalar(d.allocate(4, memory::device)),
           state(d.allocate(sizeof(iteration_state), memory::device)), reduction(d, rows) {}
 
-    void record_initialize(buffer& rhs) {
+    void record_init(buffer& rhs) {
         if (rhs.size() != residual.size()) throw std::invalid_argument("invalid CG right-hand side");
         multiply(solution, product);
         axpby(device, kernels.combine, 1.0f, view<float>(rhs, 0, rows),
@@ -72,7 +72,7 @@ public:
         control(0);
     }
 
-    void record_iteration() {
+    void record_step() {
         multiply(direction, product);
         reduction.record_dot(kernels.dot, kernels.reduce, direction, product, scalar);
         control(1);
@@ -90,11 +90,11 @@ public:
     // Independently recompute ||b - A*x||^2 in ordinary FP32, without changing
     // the recurrence or its status. Product and reduction scratch are reused.
     // The caller supplies the same RHS and an independent scalar destination.
-    void record_recomputed_residual_squared(Pipeline& combine_inplace, buffer& rhs, buffer& total) {
+    void record_residual_sq(buffer& rhs, buffer& total) {
         if (rhs.size() != residual.size() || total.size() != 4)
             throw std::invalid_argument("invalid CG residual buffers");
         multiply(solution, product);
-        axpby_inplace(device, combine_inplace, 1.0f, view<float>(rhs, 0, rows),
+        axpby_inplace(device, kernels.combine_inplace, 1.0f, view<float>(rhs, 0, rows),
                       -1.0f, view<float>(product, 0, rows));
         reduction.record_dot(kernels.dot, kernels.reduce, product, product, total);
     }
@@ -102,4 +102,11 @@ public:
     // Copy to readback after any recorded batch. The caller must not write it.
     buffer& status_buffer() noexcept { return state; }
 };
+
+// Device and pipeline determine the solver type; buffer arguments need not
+// deduce the dependent allocation type.
+template<class Device, class Pipeline, class Buffer>
+conjugate_gradient(Device&, cg_pipelines<Pipeline>, std::uint32_t, std::uint32_t,
+                   float, Buffer&, Buffer&, Buffer&, Buffer&)
+    -> conjugate_gradient<Device, Pipeline>;
 }

@@ -6,7 +6,7 @@
 namespace mathurgy::qualification {
 
 template<class Device, class Pipeline>
-void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline> kernels, Pipeline& combine_inplace) {
+void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline> kernels) {
     using gpu::memory;
     struct fixture { unsigned n; float diagonal; bool exact_initial, limited; };
     for (const auto test : {fixture{1,4,false,false}, fixture{17,4,false,false},
@@ -52,7 +52,7 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline> kernels, Pipeline& c
         device.begin();
         device.copy(ho, o); device.copy(hc, c); device.copy(ha, a);
         device.copy(hb, b); device.copy(hx, x);
-        solver.record_initialize(b);
+        solver.record_init(b);
         device.submit();
 
         // Record bounded batches without reading convergence or coefficients.
@@ -60,15 +60,15 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline> kernels, Pipeline& c
         for (unsigned first = 0; first < budget; first += 3) {
             device.begin();
             for (unsigned j = first; j < std::min(first + 3, budget); ++j)
-                solver.record_iteration();
+                solver.record_step();
             if (first == 0 && budget > 3)
-                solver.record_recomputed_residual_squared(combine_inplace, b, norm);
+                solver.record_residual_sq(b, norm);
             device.submit();
         }
         float recomputed_squared = 0;
         const auto observe = [&] {
             device.begin();
-            solver.record_recomputed_residual_squared(combine_inplace, b, norm);
+            solver.record_residual_sq(b, norm);
             device.copy(norm, rn);
             device.copy(x, rx); device.copy(solver.status_buffer(), rs);
             device.submit();
@@ -121,7 +121,7 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline> kernels, Pipeline& c
             const auto saved = actual;
             const float saved_norm = recomputed_squared;
             device.begin();
-            solver.record_iteration();
+            solver.record_step();
             device.submit();
             const auto after = observe();
             if (actual != saved || after.status != result.status || after.iterations != result.iterations ||
