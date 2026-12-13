@@ -23,7 +23,7 @@ typealias Value = uint;
 [[vk::binding(2, 0)]] cbuffer Dimensions : register(b0)
 #endif
 {
-    uint count, width, padding0, padding1;
+    uint count, width, row_stride, padding;
 };
 
 groupshared Value partial[128];
@@ -37,6 +37,16 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     segment += group.y * width;
     if (segment >= segment_count[0]) return;
 #endif
+#ifdef MATHURGY_STRIDED_ROWS
+    uint first = segment * row_stride;
+    Value sum = 0;
+    for (uint col = lane.x; col < width;)
+    {
+        sum += input_values[first + col];
+        if (width - col <= 128) break;
+        col += 128;
+    }
+#else
 #if defined(MATHURGY_SEGMENTED) || defined(MATHURGY_DYNAMIC_SEGMENTS)
     uint first = offsets[segment], last = offsets[segment + 1];
 #else
@@ -48,6 +58,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
         sum += input_values[i] * rhs[i];
 #else
         sum += input_values[i];
+#endif
 #endif
     partial[lane.x] = sum;
     GroupMemoryBarrierWithGroupSync();

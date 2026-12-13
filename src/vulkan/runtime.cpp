@@ -82,7 +82,8 @@ struct allocation {
 
     void allocate(const VkPhysicalDeviceMemoryProperties& properties, VkDeviceSize size,
                   VkBufferUsageFlags usage, VkMemoryPropertyFlags flags,
-                  std::optional<unsigned> requested = std::nullopt) {
+                  std::optional<unsigned> requested = std::nullopt,
+                  VkMemoryPropertyFlags preferred = 0) {
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         info.size = size;
         info.usage = usage;
@@ -95,9 +96,17 @@ struct allocation {
                 (requirements.memoryTypeBits & (1u << index)) &&
                 (properties.memoryTypes[index].propertyFlags & flags) == flags;
         };
-        uint32_t index = requested.value_or(0);
-        if (!requested)
-            while (index < properties.memoryTypeCount && !compatible(index)) ++index;
+        uint32_t index = requested.value_or(properties.memoryTypeCount);
+        if (!requested) {
+            for (uint32_t i = 0; i < properties.memoryTypeCount; ++i) {
+                if (!compatible(i)) continue;
+                if (index == properties.memoryTypeCount) index = i;
+                if ((properties.memoryTypes[i].propertyFlags & preferred) == preferred) {
+                    index = i;
+                    break;
+                }
+            }
+        }
         if (!compatible(index))
             throw std::runtime_error("required buffer memory unavailable: property flags " +
                 std::to_string(flags) + ", compatible memory type mask " +
@@ -522,7 +531,9 @@ buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage p
         flags = staging_flags;
     }
     if (purpose == gpu::buffer_usage::indirect) usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
-    result->storage.allocate(impl->memory_properties, bytes, usage, flags, memory_type);
+    const VkMemoryPropertyFlags preferred = kind == gpu::memory::readback ?
+        VK_MEMORY_PROPERTY_HOST_CACHED_BIT : 0;
+    result->storage.allocate(impl->memory_properties, bytes, usage, flags, memory_type, preferred);
     return buffer(std::move(result));
 }
 

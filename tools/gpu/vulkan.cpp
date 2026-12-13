@@ -1,6 +1,7 @@
 #include <mathurgy/vulkan/runtime.hpp>
 #include "gemm_cases.hpp"
 #include "view_cases.hpp"
+#include "layout_cases.hpp"
 #include "host_visible_cases.hpp"
 #include "async_cases.hpp"
 #include "workspace_cases.hpp"
@@ -128,6 +129,10 @@ int main(int argc, char** argv) {
         auto mean = device.create_pipeline(gpu::kernel::csr_mean, shaders);
         qualify_device(device, contraction, norm);
         qualify_views(device, contraction, fp32_reduce);
+        auto matrix_copy = device.create_pipeline(gpu::kernel::matrix_copy_32, shaders);
+        auto matrix_transpose = device.create_pipeline(gpu::kernel::matrix_transpose_32, shaders);
+        auto matrix_row_sum = device.create_pipeline(gpu::kernel::matrix_row_sum_fp32, shaders);
+        qualify_layouts(device, matrix_copy, matrix_transpose, matrix_row_sum);
         qualify_graph(device, contraction, affine, activation, residual, mean);
         auto rms = device.create_pipeline(gpu::kernel::masked_rms, shaders);
         auto rms_final = device.create_pipeline(gpu::kernel::masked_rms_final, shaders);
