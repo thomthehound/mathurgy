@@ -15,9 +15,12 @@ float gelu_erfc(float x)
 {
     float z = abs(x) * 0.7071067811865475f;
     float t = 1.0f / (1.0f + 0.3275911f * z);
-    float tail = ((((1.061405429f * t - 1.453152027f) * t)
-                   + 1.421413741f) * t - 0.284496736f) * t + 0.254829592f)
-                   * t * exp(-z * z);
+    float polynomial = 1.061405429f;
+    polynomial = polynomial * t - 1.453152027f;
+    polynomial = polynomial * t + 1.421413741f;
+    polynomial = polynomial * t - 0.284496736f;
+    polynomial = polynomial * t + 0.254829592f;
+    float tail = polynomial * t * exp(-z * z);
     return x * (x < 0.0f ? 0.5f * tail : 1.0f - 0.5f * tail);
 }
 

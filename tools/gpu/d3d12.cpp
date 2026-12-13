@@ -1,6 +1,7 @@
 #include <mathurgy/d3d12/runtime.hpp>
 #include "gemm_cases.hpp"
 #include "graph_cases.hpp"
+#include "optimizer_cases.hpp"
 
 int main(int argc, char** argv) {
     using namespace mathurgy;
@@ -21,6 +22,15 @@ int main(int argc, char** argv) {
         auto mean = device.create_pipeline(read_shader(shaders / "csr_mean.dxil"), {3, 1});
         qualify_device(device, contraction, norm);
         qualify_graph(device, contraction, affine, activation, residual, mean);
+        auto rms = device.create_pipeline(read_shader(shaders / "masked_rms.dxil"), {2, 1});
+        auto rms_final = device.create_pipeline(read_shader(shaders / "masked_rms_final.dxil"), {1, 1});
+        auto features = device.create_pipeline(read_shader(shaders / "history_features.dxil"), {6, 2});
+        auto pool = device.create_pipeline(read_shader(shaders / "column_mean.dxil"), {1, 1});
+        auto pool_final = device.create_pipeline(read_shader(shaders / "column_mean_final.dxil"), {1, 1});
+        auto step = device.create_pipeline(read_shader(shaders / "step_scale.dxil"), {2, 2});
+        auto apply = device.create_pipeline(read_shader(shaders / "scale_direction.dxil"), {2, 1});
+        qualify_optimizer(device, rms, rms_final, features, pool, pool_final, step, apply,
+                          contraction, activation);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
