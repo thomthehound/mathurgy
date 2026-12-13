@@ -267,6 +267,86 @@ void list_adapters() {
     }
 }
 
+void report_capabilities(unsigned index) {
+    const instance api;
+    const auto adapter = api.adapters().at(index);
+    VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+    VkPhysicalDeviceVulkan13Properties properties13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
+    properties13.pNext = &subgroup;
+    VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    properties.pNext = &properties13;
+    vkGetPhysicalDeviceProperties2(adapter, &properties);
+    if (properties.properties.apiVersion < VK_API_VERSION_1_4) throw std::runtime_error("Vulkan 1.4 required");
+    if (properties.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) throw std::runtime_error("physical adapter required");
+    VkPhysicalDeviceVulkan11Features features11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+    VkPhysicalDeviceVulkan12Features features12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    VkPhysicalDeviceVulkan13Features features13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    features.pNext = &features11;
+    features11.pNext = &features12;
+    features12.pNext = &features13;
+    vkGetPhysicalDeviceFeatures2(adapter, &features);
+    std::cout << "Vulkan capabilities: " << properties.properties.deviceName << '\n'
+              << "FP64: " << features.features.shaderFloat64 << ", int64: " << features.features.shaderInt64
+              << ", FP16: " << features12.shaderFloat16 << ", int8: " << features12.shaderInt8
+              << ", 16-bit storage: " << features11.storageBuffer16BitAccess << '\n'
+              << "Subgroup size: " << subgroup.subgroupSize << ", arithmetic: "
+              << bool(subgroup.supportedOperations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT)
+              << ", compute: " << bool(subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT)
+              << ", size control: " << features13.subgroupSizeControl
+              << ", range: " << properties13.minSubgroupSize << "-" << properties13.maxSubgroupSize << '\n';
+
+    uint32_t count{};
+    check(vkEnumerateDeviceExtensionProperties(adapter, nullptr, &count, nullptr), "vkEnumerateDeviceExtensionProperties");
+    std::vector<VkExtensionProperties> extensions(count);
+    check(vkEnumerateDeviceExtensionProperties(adapter, nullptr, &count, extensions.data()), "vkEnumerateDeviceExtensionProperties");
+    extensions.resize(count);
+    const bool advertised = std::any_of(extensions.begin(), extensions.end(), [](const auto& extension) {
+        return std::strcmp(extension.extensionName, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) == 0;
+    });
+    std::cout << "VK_KHR_cooperative_matrix advertised: " << advertised << '\n';
+    if (!advertised) return;
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR matrix_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+    VkPhysicalDeviceFeatures2 matrix_query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    matrix_query.pNext = &matrix_features;
+    vkGetPhysicalDeviceFeatures2(adapter, &matrix_query);
+    VkPhysicalDeviceCooperativeMatrixPropertiesKHR matrix_properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR};
+    VkPhysicalDeviceProperties2 matrix_properties_query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    matrix_properties_query.pNext = &matrix_properties;
+    vkGetPhysicalDeviceProperties2(adapter, &matrix_properties_query);
+    std::cout << "Cooperative matrix feature: " << matrix_features.cooperativeMatrix
+              << ", compute stage: " << bool(matrix_properties.cooperativeMatrixSupportedStages & VK_SHADER_STAGE_COMPUTE_BIT) << '\n';
+    if (!matrix_features.cooperativeMatrix) return;
+    const auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR>(
+        vkGetInstanceProcAddr(api.handle, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"));
+    if (!query) throw std::runtime_error("cooperative matrix property query unavailable");
+    count = 0;
+    check(query(adapter, &count, nullptr), "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR");
+    std::vector<VkCooperativeMatrixPropertiesKHR> configurations(count,
+        VkCooperativeMatrixPropertiesKHR{VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR});
+    check(query(adapter, &count, configurations.data()), "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR");
+    configurations.resize(count);
+    const auto type = [](VkComponentTypeKHR value) -> std::string {
+        switch (value) {
+        case VK_COMPONENT_TYPE_FLOAT16_KHR: return "FP16";
+        case VK_COMPONENT_TYPE_FLOAT32_KHR: return "FP32";
+        case VK_COMPONENT_TYPE_FLOAT64_KHR: return "FP64";
+        case VK_COMPONENT_TYPE_SINT8_KHR: return "INT8";
+        case VK_COMPONENT_TYPE_UINT8_KHR: return "UINT8";
+        case VK_COMPONENT_TYPE_SINT32_KHR: return "INT32";
+        case VK_COMPONENT_TYPE_UINT32_KHR: return "UINT32";
+        default: return std::to_string(static_cast<unsigned>(value));
+        }
+    };
+    std::cout << "Cooperative matrix configurations: " << configurations.size() << '\n';
+    for (const auto& c : configurations)
+        std::cout << "Matrix M/N/K " << c.MSize << "/" << c.NSize << "/" << c.KSize
+                  << ", A/B/C/result " << type(c.AType) << "/" << type(c.BType) << "/"
+                  << type(c.CType) << "/" << type(c.ResultType)
+                  << ", scope " << (c.scope == VK_SCOPE_SUBGROUP_KHR ? "subgroup" : std::to_string(static_cast<unsigned>(c.scope)))
+                  << ", saturating " << c.saturatingAccumulation << '\n';
+}
+
 device::device(unsigned adapter, unsigned dispatch_capacity, unsigned storage_descriptor_capacity)
     : impl(std::make_unique<implementation>()) {
     impl->initialize(adapter, dispatch_capacity, storage_descriptor_capacity);

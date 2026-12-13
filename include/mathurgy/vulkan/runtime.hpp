@@ -56,4 +56,5 @@ public:
 };
 
 void list_adapters();
+void report_capabilities(unsigned adapter);
 }

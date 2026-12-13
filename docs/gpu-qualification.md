@@ -97,10 +97,25 @@ Fused contraction epilogues reduce the sequence to 20 dispatches. Both APIs pass
 | D3D12 | 0.08868 / 0.09028 / 0.12928 | 0.1695 / 0.1728 / 0.3493 |
 | Vulkan | 0.07792 / 0.0794 / 0.08124 | 0.1415 / 0.1446 / 0.1788 |
 
+Specialized narrow and single-row contractions retain 20 dispatches. All four additional shape cases and all pretrained trajectories passed. Scaling results with the same width and sampling procedure:
+
+| Vertices | API | GPU minimum / median / maximum (ms) | Host minimum / median / maximum (ms) | Worst proposal error over three steps |
+| ---: | --- | --- | --- | ---: |
+| 257 | D3D12 | 0.08668 / 0.08816 / 0.09008 | 0.1646 / 0.1697 / 0.2191 | 5.06658e-6 |
+| 257 | Vulkan | 0.07608 / 0.07744 / 0.07932 | 0.1409 / 0.1424 / 0.1767 | 4.05859e-6 |
+| 1025 | D3D12 | 0.15748 / 0.16084 / 0.1646 | 0.2338 / 0.2434 / 0.2863 | 6.37545e-6 |
+| 1025 | Vulkan | 0.14292 / 0.14504 / 0.14856 | 0.2058 / 0.2101 / 0.282 | 7.08384e-6 |
+| 4097 | D3D12 | 0.433 / 0.43448 / 0.4362 | 0.514 / 0.5337 / 0.549 | 6.88795e-6 |
+| 4097 | Vulkan | 0.3894 / 0.39248 / 0.39608 | 0.4553 / 0.4621 / 0.4972 | 1.0414e-5 |
+| 16385 | D3D12 | 1.5648 / 1.57452 / 1.61232 | 1.7214 / 1.7725 / 1.8776 | 1.23597e-5 |
+| 16385 | Vulkan | 1.41876 / 1.44988 / 1.49196 | 1.5719 / 1.6213 / 1.7228 | 1.53035e-5 |
+
+All raw gradients matched exactly and all log-scale comparisons passed.
+
 The interval excludes input upload, output readback, pipeline creation and CPU reference evaluation. The host interval includes GPU execution and completion. These are single-graph latency measurements.
 
 ## Shader inspection
 
-Both intermediate representations specify 16-by-16 workgroups, two 256-element FP32 shared-memory tiles (2048 bytes total), two workgroup barriers per outer tile iteration, and matching 16-byte dimension layouts. DXIL expands the inner loop into 16 multiply/add pairs with fast-math flags; SPIR-V retains an inner loop with an explicit unroll hint and separate floating-point multiply and add operations.
+The initial 16-by-16 output-tile intermediate representations specify 16-by-16 workgroups, two 256-element FP32 shared-memory tiles (2048 bytes total), two workgroup barriers per outer tile iteration, and matching 16-byte dimension layouts. DXIL expands the inner loop into 16 multiply/add pairs with fast-math flags; SPIR-V retains an inner loop with an explicit unroll hint and separate floating-point multiply and add operations.
 
 These observations concern intermediate representations, not final machine instructions. No contraction throughput, register allocation, occupancy or memory bandwidth has been qualified.

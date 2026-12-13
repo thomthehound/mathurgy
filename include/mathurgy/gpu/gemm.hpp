@@ -11,7 +11,7 @@ static_assert(sizeof(dimensions) == 16);
 // Both targets support at least 65535 groups per dispatch dimension.
 constexpr bool valid_dispatch(dimensions d) {
     return d.rows && d.cols && d.inner &&
-           d.rows <= 65535u * 16 && d.cols <= 65535u * 16 && d.inner <= UINT32_MAX - 15;
+           d.rows <= 65535u * 32 && d.cols <= 65535u * 32 && d.inner <= UINT32_MAX - 15;
 }
 
 
@@ -27,7 +27,7 @@ void gemm(Device& device, Pipeline& pipeline, dimensions d, Buffer& a, Buffer& b
     validate_gemm(d, a, b, c);
     Buffer* reads[]{&a, &b};
     Buffer* writes[]{&c};
-    device.dispatch(pipeline, {(d.cols + 15) / 16, (d.rows + 15) / 16}, reads, writes,
+    device.dispatch(pipeline, {(d.cols + 31) / 32, (d.rows + 31) / 32}, reads, writes,
                     {d.rows, d.cols, d.inner, 0});
 }
 }

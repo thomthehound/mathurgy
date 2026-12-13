@@ -13,7 +13,11 @@ int main(int argc, char** argv) {
             vulkan::list_adapters();
             return 0;
         }
-        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vulkan <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --list");
+        if (argc == 3 && std::string_view(argv[1]) == "--capabilities") {
+            vulkan::report_capabilities(adapter_index(argv[2]));
+            return 0;
+        }
+        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vulkan <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --list | --capabilities <adapter-index>");
         const std::filesystem::path shaders(argv[1]);
         using model = gpu::graph_optimizer<vulkan::device, vulkan::pipeline>;
         vulkan::device device(adapter_index(argv[2]), model::dispatch_count, model::storage_binding_count);

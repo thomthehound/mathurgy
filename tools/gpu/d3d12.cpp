@@ -13,7 +13,11 @@ int main(int argc, char** argv) {
             d3d12::list_adapters();
             return 0;
         }
-        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-d3d12 <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --list");
+        if (argc == 3 && std::string_view(argv[1]) == "--capabilities") {
+            d3d12::report_capabilities(adapter_index(argv[2]));
+            return 0;
+        }
+        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-d3d12 <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --list | --capabilities <adapter-index>");
         const std::filesystem::path shaders(argv[1]);
         d3d12::device device(adapter_index(argv[2]));
         auto contraction = device.create_pipeline(read_shader(shaders / "gemm.dxil"), {2, 1});

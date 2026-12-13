@@ -157,6 +157,46 @@ void list_adapters() {
     }
 }
 
+void report_capabilities(unsigned index) {
+    const auto dxgi = factory();
+    ComPtr<IDXGIAdapter1> adapter;
+    check(dxgi->EnumAdapters1(index, &adapter), "EnumAdapters1");
+    DXGI_ADAPTER_DESC1 desc{};
+    check(adapter->GetDesc1(&desc), "GetDesc1");
+    if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) throw std::runtime_error("physical adapter required");
+    std::cout << "D3D12 capabilities: adapter " << index << ", vendor " << desc.VendorId
+              << ", device " << desc.DeviceId << '\n';
+    ComPtr<ID3D12Device> device;
+    check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)), "D3D12CreateDevice");
+    D3D12_FEATURE_DATA_D3D12_OPTIONS arithmetic{};
+    D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves{};
+    D3D12_FEATURE_DATA_D3D12_OPTIONS4 narrow{};
+    D3D12_FEATURE_DATA_ARCHITECTURE1 architecture{};
+    check(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &arithmetic, sizeof(arithmetic)), "D3D12_OPTIONS");
+    check(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves)), "D3D12_OPTIONS1");
+    check(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, &narrow, sizeof(narrow)), "D3D12_OPTIONS4");
+    check(device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, &architecture, sizeof(architecture)), "D3D12_ARCHITECTURE1");
+    std::cout << "FP64: " << arithmetic.DoublePrecisionFloatShaderOps
+              << ", int64: " << waves.Int64ShaderOps
+              << ", native 16-bit arithmetic: " << narrow.Native16BitShaderOpsSupported << '\n'
+              << "Wave ops: " << waves.WaveOps << ", lanes: " << waves.WaveLaneCountMin
+              << "-" << waves.WaveLaneCountMax << ", total lanes: " << waves.TotalLaneCount << '\n'
+              << "UMA: " << architecture.UMA << ", cache-coherent UMA: " << architecture.CacheCoherentUMA
+              << ", isolated MMU: " << architecture.IsolatedMMU << '\n';
+
+    // The encoded SM 6.10 query also works with headers predating the enum name.
+    D3D12_FEATURE_DATA_SHADER_MODEL model{static_cast<D3D_SHADER_MODEL>(0x6a)};
+    const HRESULT status = device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof(model));
+    if (status == E_INVALIDARG)
+        std::cout << "SM 6.10 query not recognized by active runtime\n";
+    else {
+        check(status, "D3D12_FEATURE_SHADER_MODEL");
+        const auto value = static_cast<unsigned>(model.HighestShaderModel);
+        std::cout << "Shader model (capped at 6.10): " << (value >> 4) << "." << (value & 15) << '\n';
+    }
+    std::cout << "LinAlg matrix operation support requires a separate operation query; not probed\n";
+}
+
 device::device(unsigned index) {
     const auto dxgi = factory();
     ComPtr<IDXGIAdapter1> adapter;

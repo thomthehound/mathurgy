@@ -39,7 +39,7 @@ void gemm_activation(Device& device, Pipeline& pipeline, dimensions d, activatio
         throw std::invalid_argument("invalid contraction epilogue");
     Buffer* reads[]{&a, &b, &bias};
     Buffer* writes[]{&output};
-    device.dispatch(pipeline, {(d.cols + 15) / 16, (d.rows + 15) / 16}, reads, writes,
+    device.dispatch(pipeline, {(d.cols + 31) / 32, (d.rows + 31) / 32}, reads, writes,
                     {d.rows, d.cols, d.inner, static_cast<std::uint32_t>(op)});
 }
 
@@ -51,7 +51,7 @@ void gemm_residual(Device& device, Pipeline& pipeline, dimensions d, Buffer& a, 
         throw std::invalid_argument("invalid contraction residual");
     Buffer* reads[]{&a, &b, &bias, &residual};
     Buffer* writes[]{&output};
-    device.dispatch(pipeline, {(d.cols + 15) / 16, (d.rows + 15) / 16}, reads, writes,
+    device.dispatch(pipeline, {(d.cols + 31) / 32, (d.rows + 31) / 32}, reads, writes,
                     {d.rows, d.cols, d.inner, 0});
 }
 
