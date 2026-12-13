@@ -192,7 +192,9 @@ The full-range conversion implementation uses integer encoding operations with r
 
 The shared scan and compaction qualification covers 1, 255, 256, 257, 65536, 65537 and 1000003 elements. Independent host prefix sums check modulo-2^32 addition and the final total. Stable compaction checks every selected payload and the untouched output tail for empty, full and irregular predicates, reusing scratch across submissions. Cases cross both hierarchy boundaries. Both physical APIs passed all seven sizes and all three selection patterns.
 
-The integer reduction and histogram qualification checks 1, 257, 4097, 65537 and 1000003 elements. Global sums use modulo-2^32 arithmetic; offset-defined segments include empty, short, uneven and long ranges. Histograms use 1, 17 and 256 bins with concentrated, distributed and wholly out-of-range keys. Counts feed an exclusive scan in the same batch; every count, prefix and final total is checked against the host reference across repeated submissions. Physical qualification of these new operations is outstanding.
+The integer reduction and histogram qualification checks 1, 257, 4097, 65537 and 1000003 elements. Global sums use modulo-2^32 arithmetic; offset-defined segments include empty, short, uneven and long ranges. Histograms use 1, 17 and 256 bins with concentrated, distributed and wholly out-of-range keys. Counts feed an exclusive scan in the same batch; every count, prefix and final total is checked against the host reference across repeated submissions. Both physical APIs passed all five sizes, including repeated histogram-to-scan sequences.
+
+The stable uint32 key/payload ordering qualification checks 1, 31, 255, 256, 257, 4097, 65537 and 1000003 elements against a host stable sort. Both algorithms are tested on small extents; radix is also tested across tile and scan hierarchy boundaries. Equal maximal keys, reversed keys, ordered duplicates and irregular full-width keys exercise stability, padding and payload association across repeated submissions. Physical qualification is outstanding.
 
 ## Shader inspection
 

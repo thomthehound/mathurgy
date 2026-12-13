@@ -7,6 +7,7 @@
 #include "conversion_cases.hpp"
 #include "scan_cases.hpp"
 #include "reduction_cases.hpp"
+#include "sort_cases.hpp"
 #include "matrix_cases.hpp"
 #include "integer_matrix_cases.hpp"
 #include "packed_matrix_cases.hpp"
@@ -40,7 +41,10 @@ int main(int argc, char** argv) {
         if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vulkan <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --list | --capabilities <adapter-index> | --matrix/--matrix-bounded/--matrix-int8/--matrix-packed <shader-directory> <adapter-index>");
         const std::filesystem::path shaders(argv[1]);
         using model = gpu::graph_optimizer<vulkan::device, vulkan::pipeline>;
-        vulkan::device device(adapter_index(argv[2]), model::dispatch_count, model::storage_binding_count);
+        using radix = gpu::radix_sort_uint<vulkan::device>;
+        vulkan::device device(adapter_index(argv[2]),
+            std::max(model::dispatch_count, radix::dispatch_capacity),
+            std::max(model::storage_binding_count, radix::storage_binding_capacity));
         auto pack_fp16 = device.create_pipeline(read_shader(shaders / "pack_fp16.spv"), {1, 1});
         auto unpack_fp16 = device.create_pipeline(read_shader(shaders / "unpack_fp16.spv"), {1, 1});
         auto pack_bf16 = device.create_pipeline(read_shader(shaders / "pack_bf16.spv"), {1, 1});
@@ -55,6 +59,10 @@ int main(int argc, char** argv) {
         auto segmented = device.create_pipeline(read_shader(shaders / "segmented_sum_uint.spv"), {2, 1});
         auto histogram = device.create_pipeline(read_shader(shaders / "histogram_uint.spv"), {1, 1});
         qualify_reduction(device, reduce, segmented, histogram, scan, scan_add);
+        auto network = device.create_pipeline(read_shader(shaders / "sort_network_uint.spv"), {0, 2});
+        auto rank = device.create_pipeline(read_shader(shaders / "radix_rank_uint.spv"), {1, 2});
+        auto scatter = device.create_pipeline(read_shader(shaders / "radix_scatter_uint.spv"), {4, 2});
+        qualify_sort(device, network, rank, scan, scan_add, scatter);
         auto contraction = device.create_pipeline(read_shader(shaders / "gemm.spv"), {2, 1});
         auto norm = device.create_pipeline(read_shader(shaders / "layer_norm.spv"), {1, 1});
         auto affine = device.create_pipeline(read_shader(shaders / "affine_norm.spv"), {3, 1});

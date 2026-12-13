@@ -7,6 +7,7 @@
 #include "conversion_cases.hpp"
 #include "scan_cases.hpp"
 #include "reduction_cases.hpp"
+#include "sort_cases.hpp"
 
 int main(int argc, char** argv) {
     using namespace mathurgy;
@@ -37,6 +38,10 @@ int main(int argc, char** argv) {
         auto segmented = device.create_pipeline(read_shader(shaders / "segmented_sum_uint.dxil"), {2, 1});
         auto histogram = device.create_pipeline(read_shader(shaders / "histogram_uint.dxil"), {1, 1});
         qualify_reduction(device, reduce, segmented, histogram, scan, scan_add);
+        auto network = device.create_pipeline(read_shader(shaders / "sort_network_uint.dxil"), {0, 2});
+        auto rank = device.create_pipeline(read_shader(shaders / "radix_rank_uint.dxil"), {1, 2});
+        auto scatter = device.create_pipeline(read_shader(shaders / "radix_scatter_uint.dxil"), {4, 2});
+        qualify_sort(device, network, rank, scan, scan_add, scatter);
         auto contraction = device.create_pipeline(read_shader(shaders / "gemm.dxil"), {2, 1});
         auto norm = device.create_pipeline(read_shader(shaders / "layer_norm.dxil"), {1, 1});
         auto affine = device.create_pipeline(read_shader(shaders / "affine_norm.dxil"), {3, 1});
