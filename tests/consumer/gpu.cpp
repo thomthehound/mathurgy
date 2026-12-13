@@ -25,7 +25,8 @@ int main(int argc, char** argv) {
 #ifdef MATHURGY_TEST_D3D12
         d3d12::device device(adapter);
 #else
-        vulkan::device device(adapter, 3, 7);
+        // The largest batch is CG initialization, three steps and a residual norm.
+        vulkan::device device(adapter, 36, 129);
 #endif
         auto gemm = device.create_pipeline(gpu::kernel::gemm, argv[1]);
         auto cg = gpu::make_cg_pipelines(device, argv[1]);
