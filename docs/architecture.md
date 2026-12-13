@@ -37,6 +37,10 @@ The runtime accepts one explicit 12-byte indirect argument allocation containing
 
 Device-resident coordinate construction initializes an ordinal permutation, stably orders row IDs with that permutation, computes row offsets by lower bounds, and gathers opaque 32-bit columns and coefficients. Row-grouped CSR retains duplicates in original row order; column ordering and duplicate coalescing are not required. Empty rows have equal consecutive offsets. CSR SpMV accumulates FP32 products with a workgroup tree; it does not claim correctly rounded dot products. The producer owns index validity. The initial path supports positive entry counts and up to 65535 rows, with explicit caller-owned buffers. Sorting algorithm selection remains explicit.
 
+## Indexed energy and gradient evaluation
+
+The initial physical operator evaluates Hookean edge energies and analytic endpoint gradients. Immutable incidence is built by stably sorting flattened endpoint IDs and their ordinals into vertex ranges. Evaluation writes one energy and one signed gradient per edge; the opposite endpoint contribution is its negation. Vertex aggregation consumes the retained incidence without sorting, floating-point atomics or intermediate host transfers. The energy sum reuses the hierarchical FP32 reduction. Coincident endpoints use the zero generalized gradient; duplicate and self edges retain their multiplicity. Finite normal or zero arithmetic is required.
+
 ## Library boundaries
 
 | Facility | Responsibility |

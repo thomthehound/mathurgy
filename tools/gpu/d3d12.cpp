@@ -12,6 +12,7 @@
 #include "run_cases.hpp"
 #include "indirect_cases.hpp"
 #include "reduce_by_key_cases.hpp"
+#include "energy_cases.hpp"
 
 int main(int argc, char** argv) {
     using namespace mathurgy;
@@ -68,6 +69,10 @@ int main(int argc, char** argv) {
         qualify_fp32_reduction(device, fp32_reduce, fp32_dot, fp32_segmented);
         qualify_reduce_by_key(device, network, rank, scan, scan_add, scatter, run_heads, run_encode,
                               groups, fp32_dynamic, true);
+        auto spring = device.create_pipeline(read_shader(shaders / "spring_energy.dxil"), {3, 2});
+        auto gradient_sum = device.create_pipeline(read_shader(shaders / "edge_gradient_sum.dxil"), {3, 1});
+        qualify_springs(device, iota, network, rank, scan, scan_add, scatter, offsets_kernel,
+                        spring, gradient_sum, fp32_reduce);
         auto contraction = device.create_pipeline(read_shader(shaders / "gemm.dxil"), {2, 1});
         auto norm = device.create_pipeline(read_shader(shaders / "layer_norm.dxil"), {1, 1});
         auto affine = device.create_pipeline(read_shader(shaders / "affine_norm.dxil"), {3, 1});
