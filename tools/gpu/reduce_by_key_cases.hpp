@@ -3,6 +3,8 @@
 #include <mathurgy/gpu/runs.hpp>
 #include <mathurgy/gpu/sort.hpp>
 #include "gemm_cases.hpp"
+#include "fp32_reduction_cases.hpp"
+#include <bit>
 #include <map>
 #include <algorithm>
 
@@ -11,7 +13,7 @@ namespace mathurgy::qualification {
 template<class Device, class Pipeline>
 void qualify_reduce_by_key(Device& device, Pipeline& network, Pipeline& rank, Pipeline& scan,
                            Pipeline& add, Pipeline& scatter, Pipeline& mark, Pipeline& encode,
-                           Pipeline& groups, Pipeline& reduce) {
+                           Pipeline& groups, Pipeline& reduce, bool floating) {
     using gpu::memory;
     const auto stage = [&](const auto& values) {
         auto bytes = std::as_bytes(std::span(values));
@@ -38,12 +40,22 @@ void qualify_reduce_by_key(Device& device, Pipeline& network, Pipeline& rank, Pi
         std::vector<std::uint32_t> host_keys(n), host_values(n), actual_keys(n), actual_sums(n);
         auto seed = stage(std::vector<std::uint32_t>(n, poison));
         for (unsigned pattern = 0; pattern < 3; ++pattern) {
-            std::map<std::uint32_t, std::uint32_t> expected;
+            struct reference { std::uint32_t integer = 0; double sum = 0, magnitude = 0; unsigned terms = 0; };
+            std::map<std::uint32_t, reference> expected;
             for (unsigned i = 0; i < n; ++i) {
                 host_keys[i] = pattern == 0 ? 0xffffffffu : pattern == 1 ? (n - i) * 0x9e3779b9u :
                     i % 13 == 0 ? 0xffffffffu : ((i * 73u) ^ (i / 17u)) % 1031;
-                host_values[i] = (i + 1) * 0xf1234567u;
-                expected[host_keys[i]] += host_values[i];
+                auto& r = expected[host_keys[i]];
+                if (floating) {
+                    constexpr float cancellation[]{16777216.0f, 1.0f, -16777216.0f, -0.25f};
+                    const float v = pattern == 0 ? cancellation[i % 4] :
+                        float(int(i % 17) - 8) / (pattern == 1 ? 8.0f : 13.0f);
+                    host_values[i] = std::bit_cast<std::uint32_t>(v);
+                    r.sum += v; r.magnitude += std::abs(double(v)); ++r.terms;
+                } else {
+                    host_values[i] = (i + 1) * 0xf1234567u;
+                    r.integer += host_values[i];
+                }
             }
             auto hk = stage(host_keys), hv = stage(host_values);
             device.begin();
@@ -52,7 +64,7 @@ void qualify_reduce_by_key(Device& device, Pipeline& network, Pipeline& rank, Pi
             if (n <= 256) gpu::sort_network_uint(device, network, n, keys, values);
             else radix.record(rank, scan, add, scatter, keys, values);
             runs.record(mark, scan, add, encode, keys, unique_keys, offsets, count);
-            gpu::segmented_sum_uint_dynamic(device, groups, reduce, n, values, offsets, count, args, sums);
+            gpu::segmented_sum_32_dynamic(device, groups, reduce, n, values, offsets, count, args, sums);
             device.copy(unique_keys, rk); device.copy(sums, rs);
             device.copy(count, rc); device.copy(args, ra);
             device.submit();
@@ -67,16 +79,32 @@ void qualify_reduce_by_key(Device& device, Pipeline& network, Pipeline& rank, Pi
                 packet != std::array<std::uint32_t, 3>{std::min(k, 256u), (k + 255) / 256, 1})
                 throw std::runtime_error("reduce-by-key count or grid mismatch");
             unsigned i = 0;
-            for (const auto& [key, sum] : expected) {
-                if (actual_keys[i] != key || actual_sums[i] != sum)
-                    throw std::runtime_error("reduce-by-key result mismatch at " + std::to_string(i));
+            double maximum = 0, max_fraction = 0;
+            for (const auto& [key, r] : expected) {
+                if (actual_keys[i] != key)
+                    throw std::runtime_error("reduce-by-key key mismatch");
+                if (floating) {
+                    const double error = std::abs(double(std::bit_cast<float>(actual_sums[i])) - r.sum);
+                    const double bound = pattern == 1 ? 0 :
+                        fp32_reduction_bound((r.terms + 127) / 128 + 7, r.terms, r.magnitude);
+                    if (!std::isfinite(error) || error > bound)
+                        throw std::runtime_error("FP32 reduce-by-key contract violated");
+                    maximum = std::max(maximum, error);
+                    if (bound > 0) max_fraction = std::max(max_fraction, error / bound);
+                } else if (actual_sums[i] != r.integer)
+                    throw std::runtime_error("uint32 reduce-by-key result mismatch");
                 ++i;
             }
             if (!std::all_of(actual_keys.begin() + k, actual_keys.end(), [](auto x) { return x == poison; }) ||
                 !std::all_of(actual_sums.begin() + k, actual_sums.end(), [](auto x) { return x == poison; }))
                 throw std::runtime_error("reduce-by-key capacity tail modified");
-            std::cout << "Resident uint32 reduce by key: " << n << " entries, " << k
-                      << " distinct keys, exact\n";
+            std::cout << "Resident " << (floating ? "FP32" : "uint32") << " reduce by key: "
+                      << n << " entries, " << k << " distinct keys";
+            if (floating) std::cout << (pattern == 1 ? ", exact" : ", bounded")
+                                    << ", maximum absolute error " << maximum
+                                    << ", maximum bound fraction " << max_fraction;
+            else std::cout << ", exact";
+            std::cout << '\n';
         }
 
         // Empty logical range with allocated capacity must launch no work.
@@ -84,7 +112,7 @@ void qualify_reduce_by_key(Device& device, Pipeline& network, Pipeline& rank, Pi
         auto hz = stage(zero);
         device.begin();
         device.copy(hz, count); device.copy(seed, sums);
-        gpu::segmented_sum_uint_dynamic(device, groups, reduce, n, values, offsets, count, args, sums);
+        gpu::segmented_sum_32_dynamic(device, groups, reduce, n, values, offsets, count, args, sums);
         device.copy(sums, rs); device.copy(args, ra);
         device.submit();
         std::array<std::uint32_t, 3> packet{};

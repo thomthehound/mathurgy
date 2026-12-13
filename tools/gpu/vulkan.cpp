@@ -81,7 +81,14 @@ int main(int argc, char** argv) {
         qualify_indirect(device, scan, scan_add, compact, groups, consume);
         auto dynamic_reduce = device.create_pipeline(read_shader(shaders / "dynamic_segmented_sum_uint.spv"), {3, 1});
         qualify_reduce_by_key(device, network, rank, scan, scan_add, scatter, run_heads, run_encode,
-                              groups, dynamic_reduce);
+                              groups, dynamic_reduce, false);
+        auto fp32_reduce = device.create_pipeline(read_shader(shaders / "reduce_fp32.spv"), {1, 1});
+        auto fp32_dot = device.create_pipeline(read_shader(shaders / "dot_fp32.spv"), {2, 1});
+        auto fp32_segmented = device.create_pipeline(read_shader(shaders / "segmented_sum_fp32.spv"), {2, 1});
+        auto fp32_dynamic = device.create_pipeline(read_shader(shaders / "dynamic_segmented_sum_fp32.spv"), {3, 1});
+        qualify_fp32_reduction(device, fp32_reduce, fp32_dot, fp32_segmented);
+        qualify_reduce_by_key(device, network, rank, scan, scan_add, scatter, run_heads, run_encode,
+                              groups, fp32_dynamic, true);
         auto contraction = device.create_pipeline(read_shader(shaders / "gemm.spv"), {2, 1});
         auto norm = device.create_pipeline(read_shader(shaders / "layer_norm.spv"), {1, 1});
         auto affine = device.create_pipeline(read_shader(shaders / "affine_norm.spv"), {3, 1});

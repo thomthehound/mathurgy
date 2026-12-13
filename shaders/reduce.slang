@@ -1,22 +1,32 @@
-[[vk::binding(0, 0)]] StructuredBuffer<uint> input_values : register(t0);
+#ifdef MATHURGY_FP32
+typealias Value = float;
+#else
+typealias Value = uint;
+#endif
+
+[[vk::binding(0, 0)]] StructuredBuffer<Value> input_values : register(t0);
 #ifdef MATHURGY_DYNAMIC_SEGMENTS
 [[vk::binding(1, 0)]] StructuredBuffer<uint> offsets : register(t1);
 [[vk::binding(2, 0)]] StructuredBuffer<uint> segment_count : register(t2);
-[[vk::binding(3, 0)]] RWStructuredBuffer<uint> output_values : register(u0);
+[[vk::binding(3, 0)]] RWStructuredBuffer<Value> output_values : register(u0);
 [[vk::binding(4, 0)]] cbuffer Dimensions : register(b0)
+#elif defined(MATHURGY_DOT)
+[[vk::binding(1, 0)]] StructuredBuffer<float> rhs : register(t1);
+[[vk::binding(2, 0)]] RWStructuredBuffer<Value> output_values : register(u0);
+[[vk::binding(3, 0)]] cbuffer Dimensions : register(b0)
 #elif defined(MATHURGY_SEGMENTED)
 [[vk::binding(1, 0)]] StructuredBuffer<uint> offsets : register(t1);
-[[vk::binding(2, 0)]] RWStructuredBuffer<uint> output_values : register(u0);
+[[vk::binding(2, 0)]] RWStructuredBuffer<Value> output_values : register(u0);
 [[vk::binding(3, 0)]] cbuffer Dimensions : register(b0)
 #else
-[[vk::binding(1, 0)]] RWStructuredBuffer<uint> output_values : register(u0);
+[[vk::binding(1, 0)]] RWStructuredBuffer<Value> output_values : register(u0);
 [[vk::binding(2, 0)]] cbuffer Dimensions : register(b0)
 #endif
 {
     uint count, width, padding0, padding1;
 };
 
-groupshared uint partial[128];
+groupshared Value partial[128];
 
 [shader("compute")]
 [numthreads(128, 1, 1)]
@@ -32,9 +42,13 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 #else
     uint first = segment * width, last = min(first + width, count);
 #endif
-    uint sum = 0;
+    Value sum = 0;
     for (uint i = first + lane.x; i < last; i += 128)
+#ifdef MATHURGY_DOT
+        sum += input_values[i] * rhs[i];
+#else
         sum += input_values[i];
+#endif
     partial[lane.x] = sum;
     GroupMemoryBarrierWithGroupSync();
     for (uint stride = 64; stride > 0; stride >>= 1)

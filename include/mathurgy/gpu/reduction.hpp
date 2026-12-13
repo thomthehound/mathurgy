@@ -8,10 +8,12 @@
 namespace mathurgy::gpu {
 
 // Fixed-width contiguous blocks; the final block may be shorter.
-// Integer addition is modulo 2^32.
+// The supplied pipeline selects uint32 modulo addition or ordinary FP32 addition.
+// FP32 covers finite normal or zero inputs without overflow or nonzero subnormal intermediates;
+// it is not a correctly rounded or order-independent reduction.
 template<class Device, class Pipeline, class Buffer>
-void reduce_blocks_uint(Device& device, Pipeline& pipeline, std::uint32_t count,
-                        std::uint32_t width, Buffer& input, Buffer& output) {
+void reduce_blocks_32(Device& device, Pipeline& pipeline, std::uint32_t count,
+                      std::uint32_t width, Buffer& input, Buffer& output) {
     if (!count || count > 65535u * 256 || !width || width > 65535u * 256)
         throw std::invalid_argument("invalid reduction extent");
     const auto blocks = (count - 1) / width + 1;
@@ -24,14 +26,27 @@ void reduce_blocks_uint(Device& device, Pipeline& pipeline, std::uint32_t count,
 }
 
 template<class Device>
-class uint_sum {
+class sum32 {
     using buffer = decltype(std::declval<Device&>().allocate(4, memory::device));
     Device& device;
     std::uint32_t count;
     std::vector<buffer> levels;
 
+    template<class Pipeline>
+    void finish(Pipeline& reduce, buffer& input, std::uint32_t n,
+                std::size_t first_level, buffer& total) {
+        auto* source = &input;
+        for (std::size_t i = first_level; i < levels.size(); ++i) {
+            auto& level = levels[i];
+            reduce_blocks_32(device, reduce, n, 256, *source, level);
+            n = (n + 255) / 256;
+            source = &level;
+        }
+        reduce_blocks_32(device, reduce, n, 256, *source, total);
+    }
+
 public:
-    uint_sum(Device& d, std::uint32_t elements) : device(d), count(elements) {
+    sum32(Device& d, std::uint32_t elements) : device(d), count(elements) {
         if (!count || count > 65535u * 256)
             throw std::invalid_argument("invalid reduction extent");
         for (auto n = (count + 255) / 256; n > 1; n = (n + 255) / 256)
@@ -40,22 +55,29 @@ public:
 
     template<class Pipeline>
     void record(Pipeline& reduce, buffer& input, buffer& total) {
-        auto* source = &input;
-        auto n = count;
-        for (auto& level : levels) {
-            reduce_blocks_uint(device, reduce, n, 256, *source, level);
-            n = (n + 255) / 256;
-            source = &level;
-        }
-        reduce_blocks_uint(device, reduce, n, 256, *source, total);
+        finish(reduce, input, count, 0, total);
+    }
+
+    // FP32 dot products fuse the initial product with the first reduction level.
+    // Subsequent levels use the ordinary FP32 sum pipeline.
+    template<class Pipeline>
+    void record_dot(Pipeline& dot, Pipeline& reduce, buffer& a, buffer& b, buffer& total) {
+        if (a.size() != std::size_t(count) * 4 || b.size() != a.size() || total.size() != 4)
+            throw std::invalid_argument("invalid dot product buffers");
+        const auto tiles = (count + 255) / 256;
+        auto& destination = levels.empty() ? total : levels.front();
+        buffer* reads[]{&a, &b};
+        buffer* writes[]{&destination};
+        device.dispatch(dot, {tiles}, reads, writes, {count, 256, 0, 0});
+        if (!levels.empty()) finish(reduce, destination, tiles, 1, total);
     }
 };
 
 // Offsets are monotone, start at zero and end at count. The producer owns that
 // invariant. Empty segments return zero.
 template<class Device, class Pipeline, class Buffer>
-void segmented_sum_uint(Device& device, Pipeline& pipeline, std::uint32_t count,
-                        std::uint32_t segments, Buffer& input, Buffer& offsets, Buffer& output) {
+void segmented_sum_32(Device& device, Pipeline& pipeline, std::uint32_t count,
+                      std::uint32_t segments, Buffer& input, Buffer& offsets, Buffer& output) {
     if (!count || count > 65535u * 256 || !segments || segments > 65535 ||
         input.size() != std::size_t(count) * 4 ||
         offsets.size() != (std::size_t(segments) + 1) * 4 ||
@@ -70,9 +92,9 @@ void segmented_sum_uint(Device& device, Pipeline& pipeline, std::uint32_t count,
 // valid entries for the actual segment count; remaining capacity is untouched.
 // The producer guarantees monotone offsets within the input allocation.
 template<class Device, class Pipeline, class Buffer>
-void segmented_sum_uint_dynamic(Device& device, Pipeline& groups_kernel, Pipeline& reduce,
-                                std::uint32_t capacity, Buffer& input, Buffer& offsets,
-                                Buffer& segment_count, Buffer& arguments, Buffer& output) {
+void segmented_sum_32_dynamic(Device& device, Pipeline& groups_kernel, Pipeline& reduce,
+                              std::uint32_t capacity, Buffer& input, Buffer& offsets,
+                              Buffer& segment_count, Buffer& arguments, Buffer& output) {
     if (!capacity || capacity > 65535u * 256 || !input.size() || input.size() % 4 ||
         input.size() / 4 > 65535u * 256 ||
         offsets.size() != (std::size_t(capacity) + 1) * 4 ||
@@ -112,7 +134,7 @@ public:
         buffer* writes[]{&destination};
         device.dispatch(histogram, {tiles}, reads, writes, {count, bins, tiles, 0});
         if (partial)
-            reduce_blocks_uint(device, reduce, bins * tiles, tiles, *partial, output);
+            reduce_blocks_32(device, reduce, bins * tiles, tiles, *partial, output);
     }
 };
 }

@@ -24,7 +24,7 @@ void qualify_reduction(Device& device, Pipeline& reduce, Pipeline& segmented,
         auto input = device.allocate(bytes, memory::device);
         auto total = device.allocate(4, memory::device);
         auto read_total = device.allocate(4, memory::readback);
-        gpu::uint_sum sum(device, n);
+        gpu::sum32 sum(device, n);
 
         // Empty, very short and uneven segments, including a long final segment.
         std::vector<std::uint32_t> offsets{0, 0, std::min(n, 1u), std::min(n, 128u),
@@ -42,7 +42,7 @@ void qualify_reduction(Device& device, Pipeline& reduce, Pipeline& segmented,
         device.copy(hv, input); device.copy(ho, ranges);
         device.copy(ht, total); device.copy(seed, results);
         sum.record(reduce, input, total);
-        gpu::segmented_sum_uint(device, segmented, n, segments, input, ranges, results);
+        gpu::segmented_sum_32(device, segmented, n, segments, input, ranges, results);
         device.copy(total, read_total); device.copy(results, read_results);
         device.submit();
         std::uint32_t expected_total = 0;
