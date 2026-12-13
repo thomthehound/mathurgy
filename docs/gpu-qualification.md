@@ -194,7 +194,9 @@ The shared scan and compaction qualification covers 1, 255, 256, 257, 65536, 655
 
 The integer reduction and histogram qualification checks 1, 257, 4097, 65537 and 1000003 elements. Global sums use modulo-2^32 arithmetic; offset-defined segments include empty, short, uneven and long ranges. Histograms use 1, 17 and 256 bins with concentrated, distributed and wholly out-of-range keys. Counts feed an exclusive scan in the same batch; every count, prefix and final total is checked against the host reference across repeated submissions. Both physical APIs passed all five sizes, including repeated histogram-to-scan sequences.
 
-The stable uint32 key/payload ordering qualification checks 1, 31, 255, 256, 257, 4097, 65537 and 1000003 elements against a host stable sort. Both algorithms are tested on small extents; radix is also tested across tile and scan hierarchy boundaries. Equal maximal keys, reversed keys, ordered duplicates and irregular full-width keys exercise stability, padding and payload association across repeated submissions. Physical qualification is outstanding.
+The stable uint32 key/payload ordering qualification checks 1, 31, 255, 256, 257, 4097, 65537 and 1000003 elements against a host stable sort. Both algorithms are tested on small extents; radix is also tested across tile and scan hierarchy boundaries. Equal maximal keys, reversed keys, ordered duplicates and irregular full-width keys exercise stability, padding and payload association across repeated submissions. Both physical APIs passed every size and distribution.
+
+Resident sparse construction and SpMV qualification composes ordinal generation, stable row sorting, offset construction, column/value gather and multiplication in one batch. Independent host stable sorting and direct COO accumulation verify the permutation, offsets, columns, coefficients and result for 1-by-1, 17-by-33, 257-by-97 and 1025-by-513 matrices. Fixtures exercise duplicate entries, empty rows, skewed row lengths, exact dyadic products and non-dyadic FP32 products compared with a componentwise dot-product error envelope. Physical qualification is outstanding.
 
 ## Shader inspection
 

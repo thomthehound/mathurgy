@@ -8,6 +8,7 @@
 #include "scan_cases.hpp"
 #include "reduction_cases.hpp"
 #include "sort_cases.hpp"
+#include "sparse_cases.hpp"
 
 int main(int argc, char** argv) {
     using namespace mathurgy;
@@ -42,6 +43,11 @@ int main(int argc, char** argv) {
         auto rank = device.create_pipeline(read_shader(shaders / "radix_rank_uint.dxil"), {1, 2});
         auto scatter = device.create_pipeline(read_shader(shaders / "radix_scatter_uint.dxil"), {4, 2});
         qualify_sort(device, network, rank, scan, scan_add, scatter);
+        auto iota = device.create_pipeline(read_shader(shaders / "iota_uint.dxil"), {0, 1});
+        auto gather = device.create_pipeline(read_shader(shaders / "gather_uint.dxil"), {2, 1});
+        auto offsets_kernel = device.create_pipeline(read_shader(shaders / "csr_offsets.dxil"), {1, 1});
+        auto spmv = device.create_pipeline(read_shader(shaders / "csr_spmv.dxil"), {4, 1});
+        qualify_sparse(device, iota, network, rank, scan, scan_add, scatter, offsets_kernel, gather, spmv);
         auto contraction = device.create_pipeline(read_shader(shaders / "gemm.dxil"), {2, 1});
         auto norm = device.create_pipeline(read_shader(shaders / "layer_norm.dxil"), {1, 1});
         auto affine = device.create_pipeline(read_shader(shaders / "affine_norm.dxil"), {3, 1});

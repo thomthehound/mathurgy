@@ -1,5 +1,5 @@
 #pragma once
-#include <mathurgy/gpu/runtime.hpp>
+#include <mathurgy/gpu/scan.hpp>
 #include <mathurgy/gpu/matrix.hpp>
 #include <span>
 
@@ -33,5 +33,35 @@ void csr_mean(Device& device, Pipeline& pipeline, std::uint32_t rows, std::uint3
     Buffer* reads[]{&input, &offsets, &neighbors};
     Buffer* writes[]{&output};
     device.dispatch(pipeline, {(cols + 127) / 128, rows}, reads, writes, {rows, cols, 0, 0});
+}
+// Sorted row IDs are in [0, rows). The producer guarantees this invariant.
+// Lower bounds define the CSR offsets, including empty and trailing rows.
+template<class Device, class Pipeline, class Buffer>
+void csr_offsets(Device& device, Pipeline& pipeline, std::uint32_t rows,
+                 std::uint32_t entries, Buffer& sorted_rows, Buffer& offsets) {
+    if (!rows || rows > 65535 || !entries || entries > 65535u * 256 ||
+        sorted_rows.size() != std::size_t(entries) * 4 ||
+        offsets.size() != (std::size_t(rows) + 1) * 4)
+        throw std::invalid_argument("invalid CSR offset buffers");
+    Buffer* reads[]{&sorted_rows};
+    Buffer* writes[]{&offsets};
+    device.dispatch(pipeline, {scan_tiles(rows + 1)}, reads, writes, {rows, entries, 0, 0});
+}
+
+// Row-grouped CSR; columns need not be ordered and duplicates contribute separately.
+// Offsets and column indices are valid by construction. FP32 products and accumulation;
+// the workgroup reduction order is not a correctly rounded dot-product contract.
+template<class Device, class Pipeline, class Buffer>
+void csr_spmv(Device& device, Pipeline& pipeline, std::uint32_t rows,
+              std::uint32_t cols, std::uint32_t entries, Buffer& offsets,
+              Buffer& columns, Buffer& coefficients, Buffer& vector, Buffer& output) {
+    if (!rows || rows > 65535 || !cols || !entries || entries > 65535u * 256 ||
+        offsets.size() != (std::size_t(rows) + 1) * 4 ||
+        columns.size() != std::size_t(entries) * 4 || coefficients.size() != columns.size() ||
+        vector.size() != std::size_t(cols) * 4 || output.size() != std::size_t(rows) * 4)
+        throw std::invalid_argument("invalid CSR SpMV buffers");
+    Buffer* reads[]{&offsets, &columns, &coefficients, &vector};
+    Buffer* writes[]{&output};
+    device.dispatch(pipeline, {rows}, reads, writes, {rows, 0, 0, 0});
 }
 }

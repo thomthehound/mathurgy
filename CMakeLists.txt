@@ -34,7 +34,7 @@ if(MATHURGY_GPU_QUALIFICATION)
     foreach(shader gemm gemm_activation gemm_residual gemm_three gemv_activation layer_norm affine_norm bias_activation bias_residual csr_mean
                    masked_rms masked_rms_final history_features column_mean column_mean_final step_scale scale_direction
                    pack_fp16 unpack_fp16 pack_bf16 unpack_bf16 scan_uint scan_add_uint compact_uint reduce_uint segmented_sum_uint histogram_uint
-                   sort_network_uint radix_rank_uint radix_scatter_uint)
+                   sort_network_uint radix_rank_uint radix_scatter_uint iota_uint gather_uint csr_offsets csr_spmv)
         set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.slang")
         set(defines)
         if(shader STREQUAL "gemm_activation" OR shader STREQUAL "gemm_residual")
