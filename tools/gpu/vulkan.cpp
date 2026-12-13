@@ -4,6 +4,7 @@
 #include "layout_cases.hpp"
 #include "allocation_cases.hpp"
 #include "vector_cases.hpp"
+#include "cg_cases.hpp"
 #include "host_visible_cases.hpp"
 #include "async_cases.hpp"
 #include "workspace_cases.hpp"
@@ -141,6 +142,11 @@ int main(int argc, char** argv) {
         auto resident_combine = device.create_pipeline(gpu::kernel::vector_combine_resident_fp32, shaders);
         auto resident_update = device.create_pipeline(gpu::kernel::vector_update_resident_fp32, shaders);
         qualify_vector(device, combine, update, resident_combine, resident_update, fp32_dot, fp32_reduce);
+        auto cg_control = device.create_pipeline(gpu::kernel::cg_control, shaders);
+        auto cg_update = device.create_pipeline(gpu::kernel::cg_update, shaders);
+        auto cg_direction = device.create_pipeline(gpu::kernel::cg_direction, shaders);
+        qualify_cg(device, gpu::cg_pipelines{spmv, combine, fp32_dot, fp32_reduce,
+                                           cg_control, cg_update, cg_direction});
         qualify_graph(device, contraction, affine, activation, residual, mean);
         auto rms = device.create_pipeline(gpu::kernel::masked_rms, shaders);
         auto rms_final = device.create_pipeline(gpu::kernel::masked_rms_final, shaders);

@@ -244,7 +244,9 @@ Strided matrix qualification composes copy, tiled transpose and direct row sums 
 
 Grouped allocation qualification creates five nonoverlapping device buffers in one native allocation, moves the four used buffers out of the group, destroys the container and unused buffer, and composes GEMM and reduction across the remaining buffers. Exact output and preserved inputs are checked after submission completion. Both physical APIs passed the grouped allocation and preceding numerical suites.
 
-FP32 vector qualification composes immediate and device-produced coefficient linear combinations, in-place and out-of-place, over offset views in one submission. Dot and sum outputs supply the resident coefficients; intermediate and final vectors, input preservation and guard regions are verified. Sizes 1, 255, 256, 257 and 65537 exercise exact dyadic and bounded ordinary FP32 arithmetic. Empty views record no work. Physical qualification is outstanding.
+FP32 vector qualification composes immediate and device-produced coefficient linear combinations, in-place and out-of-place, over offset views in one submission. Dot and sum outputs supply the resident coefficients; intermediate and final vectors, input preservation and guard regions are verified. Sizes 1, 255, 256, 257 and 65537 exercise exact dyadic and bounded ordinary FP32 arithmetic. Empty views record no work. Both physical APIs passed all five vector lengths and preceding numerical suites.
+
+The initial resident FP32 conjugate-gradient qualification solves manufactured diagonally dominant SPD tridiagonal systems of 1, 17, 257 and 1025 rows with nonzero initial guesses. It records bounded batches without intermediate state readback, verifies recursive residual convergence against an independent FP64 true residual and known solution, and tests an initially solved system, negative and zero curvature, an exhausted iteration budget and terminal-state preservation. Physical qualification is outstanding.
 
 ## Shader inspection
 
