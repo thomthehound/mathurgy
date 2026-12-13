@@ -4,6 +4,7 @@
 #include <mathurgy/vulkan/runtime.hpp>
 #endif
 #include <mathurgy/gpu/gemm.hpp>
+#include <mathurgy/gpu/conjugate_gradient.hpp>
 #include <mathurgy/gpu/reduction.hpp>
 #include <array>
 #include <charconv>
@@ -27,7 +28,7 @@ int main(int argc, char** argv) {
         vulkan::device device(adapter, 3, 7);
 #endif
         auto gemm = device.create_pipeline(gpu::kernel::gemm, argv[1]);
-        auto reduce = device.create_pipeline(gpu::kernel::reduce_fp32, argv[1]);
+        auto cg = gpu::make_cg_pipelines(device, argv[1]);
         constexpr gpu::dimensions d{17, 33, 19};
         std::vector<float> a(d.rows * d.inner), b(d.inner * d.cols), expected(d.rows * d.cols),
             actual(expected.size());
@@ -61,7 +62,7 @@ int main(int argc, char** argv) {
         device.copy(ha, da);
         device.copy(hb, db);
         gpu::gemm(device, gemm, d, da, db, dc);
-        sum.record(reduce, dc, total);
+        sum.record(cg.reduce, dc, total);
         device.copy(dc, read_matrix);
         device.copy(total, read_total);
         device.submit();
@@ -72,6 +73,46 @@ int main(int argc, char** argv) {
         if (actual != expected || observed[0] != expected_sum)
             throw std::runtime_error("installed GPU contraction/reduction mismatch");
         std::cout << "Installed GPU consumer: exact dependent GEMM and reduction passed\n";
+
+        // Solve a diagonal system across a reduction tile boundary.
+        constexpr unsigned n = 257;
+        std::vector<std::uint32_t> offsets(n + 1), columns(n);
+        std::vector<float> values(n, 2.f), rhs(n), x(n, 0.f), solution(n);
+        for (unsigned i = 0; i < n; ++i) {
+            offsets[i] = columns[i] = i;
+            solution[i] = float(int(i % 7) - 3);
+            rhs[i] = 2.f * solution[i];
+        }
+        offsets[n] = n;
+        gpu::validate_csr(n, n, offsets, columns);
+        auto ho = upload(offsets), hc = upload(columns), hv = upload(values),
+             hr = upload(rhs), hx = upload(x);
+        auto o = device.allocate(ho.size(), memory::device);
+        auto c = device.allocate(hc.size(), memory::device);
+        auto v = device.allocate(hv.size(), memory::device);
+        auto r = device.allocate(hr.size(), memory::device);
+        auto dx = device.allocate(hx.size(), memory::device);
+        auto rx = device.allocate(hx.size(), memory::readback);
+        auto rs = device.allocate(sizeof(iteration_state), memory::readback);
+        gpu::conjugate_gradient solver(device, cg, n, n, 0.f, o, c, v, dx);
+        device.begin();
+        device.copy(ho, o); device.copy(hc, c); device.copy(hv, v);
+        device.copy(hr, r); device.copy(hx, dx);
+        solver.record_init(r);
+        for (unsigned i = 0; i < 3; ++i) solver.record_step();
+        solver.record_residual_sq(r, total);
+        device.copy(dx, rx);
+        device.copy(solver.status_buffer(), rs);
+        device.copy(total, read_total);
+        device.submit();
+        std::array<iteration_state, 1> state{};
+        rx.read(std::as_writable_bytes(std::span(x)));
+        rs.read(std::as_writable_bytes(std::span(state)));
+        read_total.read(std::as_writable_bytes(std::span(observed)));
+        if (x != solution || state[0].status != iteration_status::residual_converged ||
+            state[0].iterations != 1 || state[0].residual_squared != 0 || observed[0] != 0)
+            throw std::runtime_error("installed GPU CG mismatch");
+        std::cout << "Installed GPU consumer: exact resident CG passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

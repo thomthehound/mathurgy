@@ -85,7 +85,7 @@ target_link_libraries(my_application PRIVATE mathurgy::d3d12)
 
 Set `CMAKE_PREFIX_PATH` to the installation prefix. Request `vulkan` instead for that backend, or both when needed. The core and AIE interface targets are available independently; a core-only or D3D12-only consumer does not discover Vulkan, even when the package includes Vulkan. A Vulkan consumer needs the Vulkan loader development files for linking. The installation exposes `mathurgy_SHADER_DIR` when a GPU component is requested. It contains precompiled numerical artifacts, not qualification controls. Use this directory during development or deploy the required artifacts with the application and pass their directory when creating pipelines. No shader compiler is needed by the installed consumer.
 
-The independent consumer fixture builds against the installation rather than the source tree:
+The independent consumer fixture builds against the installation rather than the source tree and exercises dependent contraction/reduction and resident CG:
 
 ```powershell
 cmake -S tests/consumer -B build-consumer -A x64 `
@@ -96,6 +96,23 @@ ctest --test-dir build-consumer -C Release --output-on-failure
 ```
 
 Select `vulkan` or `core` with a separate consumer build directory to exercise those components. Contiguous typed views borrow existing allocations and expose logical subranges for GEMM, native dispatch and partial copies. Explicit `gpu::memory::host_visible` allocations support scoped native CPU mappings (`buffer.map<gpu::host_access::write>(offset, bytes)`, `read` or `read_write`). Complete host access before recording. After the last GPU write, call `device.publish_host(buffer)` and complete submission before mapping for CPU access. The allocation requires compatible native memory properties and fails if unavailable. Vulkan requires host-visible coherent memory; use its capability report and the buffer's `memory_type_index()` to inspect actual locality and CPU caching. Ordinary device memory remains independently selectable. Vulkan accepts an optional exact native memory-type index at allocation; unspecified readback placement prefers host-cached compatible memory. D3D12 exposes `allocate_host_visible(bytes, host_cache::write_back)` and `host_cache::write_combine` for explicit L0 cache selection. Unsupported requests fail at native allocation; no substitution occurs. Native submission supports explicit in-flight recording capacity. The default is one context; request more at device creation for overlapping CPU recording and GPU execution. `submit_async()` returns a queue-local submission number, `ready(number)` polls completion, and `wait(number)` waits explicitly. `try_begin()` returns false when all contexts are occupied; `begin()` reports exhaustion as an error, never a hidden wait. `submit()` remains the blocking convenience. Retain allocations and pipelines and avoid conflicting host access until the corresponding submissions complete. Optional `gpu::workspace_pool` constructs a fixed number of caller-defined workspaces (individual buffers or compound numerical scratch) once. `try_acquire()` borrows available storage without waiting or allocating; `retire(workspace, submission)` returns it for reuse after its last dependent submission. Supply zero only when there are no recorded or outstanding uses. Persistent allocations need no pool. The shared `row_major_layout` describes logical rows, columns and row pitch independently of the execution target. GPU matrix views use it for bit-preserving 32-bit strided copy and tiled transpose, and direct FP32 row reduction. Padding remains untouched; no contiguous temporary is required. Native `device.allocate_group(sizes)` creates independently bindable device buffers in one native allocation. Each buffer retains the shared heap lifetime; buffers occupy disjoint native-aligned ranges and use ordinary resource synchronization. No pool, aliasing or per-dispatch reference counting is involved. FP32 `gpu::axpby` and `gpu::axpby_inplace` accept typed vector views and either immediate coefficients or single-element device views. Resident dot products and reductions can feed vector updates directly; in-place updates need no temporary vector. The initial unpreconditioned FP32 CSR conjugate-gradient recurrence keeps solution, search direction, residual and coefficients resident. Callers record initialization and bounded iteration batches, then inspect the resident iteration state after completion. Terminal convergence or breakdown preserves the solution and disables subsequent numerical dispatches within the recorded iteration budget. Convergence refers to the recursive residual. An explicit resident recomputation of the squared FP32 residual is available without restarting the recurrence; this is a diagnostic, not residual certification. Additional strided operators and multiple native queues are subsequent integration work.
+
+For repeated sparse solves, create and retain the solver pipeline collection once. The solver borrows it and the resident CSR and solution allocations:
+
+```cpp
+auto kernels = mathurgy::gpu::make_cg_pipelines(device, shader_directory);
+mathurgy::gpu::conjugate_gradient solver(device, kernels, rows, nnz,
+    tolerance_squared, offsets, columns, values, x);
+
+device.begin();
+solver.record_init(b);
+for (unsigned i = 0; i < budget; ++i)
+    solver.record_step();
+solver.record_residual_sq(b, norm_squared);
+device.submit();
+```
+
+The collection owns its native pipelines; multiple solvers and other operations can share them. The caller retains the collection, buffers and solver through completion. See the installed consumer fixture for upload, readback and convergence checks.
 
 ## Physical GPU qualification
 

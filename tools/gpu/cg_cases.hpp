@@ -6,7 +6,7 @@
 namespace mathurgy::qualification {
 
 template<class Device, class Pipeline>
-void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline> kernels) {
+void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline>& kernels) {
     using gpu::memory;
     // Qualify the control shader's dispatch packets across terminal transitions.
     {

@@ -1,6 +1,8 @@
 #pragma once
 #include <mathurgy/core/convergence.hpp>
 #include <mathurgy/gpu/csr.hpp>
+#include <mathurgy/gpu/kernels.hpp>
+#include <filesystem>
 #include <mathurgy/gpu/reduction.hpp>
 #include <mathurgy/gpu/vector.hpp>
 #include <bit>
@@ -10,12 +12,28 @@ namespace mathurgy::gpu {
 
 template<class Pipeline>
 struct cg_pipelines {
-    Pipeline &spmv, &combine, &dot, &reduce, &control, &update, &direction, &combine_inplace;
+    Pipeline spmv, combine, dot, reduce, control, update, direction, combine_inplace;
 };
+
+// Create once per device; share the pipelines across solver instances and
+// other numerical operations. Retain the collection until all uses complete.
+template<class Device>
+auto make_cg_pipelines(Device& device, const std::filesystem::path& shaders) {
+    return cg_pipelines{
+        device.create_pipeline(kernel::csr_spmv, shaders),
+        device.create_pipeline(kernel::vector_combine_fp32, shaders),
+        device.create_pipeline(kernel::dot_fp32, shaders),
+        device.create_pipeline(kernel::reduce_fp32, shaders),
+        device.create_pipeline(kernel::cg_control, shaders),
+        device.create_pipeline(kernel::cg_update, shaders),
+        device.create_pipeline(kernel::cg_direction, shaders),
+        device.create_pipeline(kernel::vector_update_fp32, shaders)};
+}
 
 // Unpreconditioned FP32 conjugate gradient for a square SPD matrix.
 // CSR topology is valid at ingestion; matrix and solution storage remain
 // borrowed and unchanged by other operations during the recurrence.
+// The pipeline collection must outlive the solver and its recorded work.
 // The caller provides a squared absolute residual tolerance and records
 // initialization before iterations. Terminal states preserve the solution.
 // The caller owns the iteration budget (at most UINT32_MAX completed iterations)
@@ -25,7 +43,7 @@ template<class Device, class Pipeline>
 class conjugate_gradient {
     using buffer = decltype(std::declval<Device&>().allocate(4, memory::device));
     Device& device;
-    cg_pipelines<Pipeline> kernels;
+    cg_pipelines<Pipeline>& kernels;
     std::uint32_t rows, entries;
     float tolerance_squared;
     buffer &offsets, &columns, &values, &solution;
@@ -51,7 +69,7 @@ class conjugate_gradient {
     }
 
 public:
-    conjugate_gradient(Device& d, cg_pipelines<Pipeline> p, std::uint32_t n,
+    conjugate_gradient(Device& d, cg_pipelines<Pipeline>& p, std::uint32_t n,
                        std::uint32_t nnz, float tolerance, buffer& row_offsets,
                        buffer& column_indices, buffer& coefficients, buffer& x)
         : device(d), kernels(p), rows(extent(n, tolerance)), entries(nnz),
@@ -113,7 +131,7 @@ public:
 // Device and pipeline determine the solver type; buffer arguments need not
 // deduce the dependent allocation type.
 template<class Device, class Pipeline, class Buffer>
-conjugate_gradient(Device&, cg_pipelines<Pipeline>, std::uint32_t, std::uint32_t,
+conjugate_gradient(Device&, cg_pipelines<Pipeline>&, std::uint32_t, std::uint32_t,
                    float, Buffer&, Buffer&, Buffer&, Buffer&)
     -> conjugate_gradient<Device, Pipeline>;
 }

@@ -81,7 +81,8 @@ int main(int argc, char** argv) {
         auto iota = device.create_pipeline(gpu::kernel::iota_uint, shaders);
         auto gather = device.create_pipeline(gpu::kernel::gather_uint, shaders);
         auto offsets_kernel = device.create_pipeline(gpu::kernel::csr_offsets, shaders);
-        auto spmv = device.create_pipeline(gpu::kernel::csr_spmv, shaders);
+        auto cg = gpu::make_cg_pipelines(device, shaders);
+        auto& spmv = cg.spmv;
         qualify_sparse(device, iota, network, rank, scan, scan_add, scatter, offsets_kernel, gather, spmv);
         auto segmented_scan = device.create_pipeline(gpu::kernel::segmented_scan_uint, shaders);
         auto run_heads = device.create_pipeline(gpu::kernel::run_heads_uint, shaders);
@@ -93,8 +94,8 @@ int main(int argc, char** argv) {
         auto dynamic_reduce = device.create_pipeline(gpu::kernel::dynamic_segmented_sum_uint, shaders);
         qualify_reduce_by_key(device, network, rank, scan, scan_add, scatter, run_heads, run_encode,
                               groups, dynamic_reduce, false);
-        auto fp32_reduce = device.create_pipeline(gpu::kernel::reduce_fp32, shaders);
-        auto fp32_dot = device.create_pipeline(gpu::kernel::dot_fp32, shaders);
+        auto& fp32_reduce = cg.reduce;
+        auto& fp32_dot = cg.dot;
         auto fp32_segmented = device.create_pipeline(gpu::kernel::segmented_sum_fp32, shaders);
         auto fp32_dynamic = device.create_pipeline(gpu::kernel::dynamic_segmented_sum_fp32, shaders);
         qualify_fp32_reduction(device, fp32_reduce, fp32_dot, fp32_segmented);
@@ -117,16 +118,12 @@ int main(int argc, char** argv) {
         auto matrix_row_sum = device.create_pipeline(gpu::kernel::matrix_row_sum_fp32, shaders);
         qualify_layouts(device, matrix_copy, matrix_transpose, matrix_row_sum);
         qualify_allocation_group(device, contraction, fp32_reduce);
-        auto combine = device.create_pipeline(gpu::kernel::vector_combine_fp32, shaders);
-        auto update = device.create_pipeline(gpu::kernel::vector_update_fp32, shaders);
+        auto& combine = cg.combine;
+        auto& update = cg.combine_inplace;
         auto resident_combine = device.create_pipeline(gpu::kernel::vector_combine_resident_fp32, shaders);
         auto resident_update = device.create_pipeline(gpu::kernel::vector_update_resident_fp32, shaders);
         qualify_vector(device, combine, update, resident_combine, resident_update, fp32_dot, fp32_reduce);
-        auto cg_control = device.create_pipeline(gpu::kernel::cg_control, shaders);
-        auto cg_update = device.create_pipeline(gpu::kernel::cg_update, shaders);
-        auto cg_direction = device.create_pipeline(gpu::kernel::cg_direction, shaders);
-        qualify_cg(device, gpu::cg_pipelines{spmv, combine, fp32_dot, fp32_reduce,
-                                           cg_control, cg_update, cg_direction, update});
+        qualify_cg(device, cg);
         qualify_graph(device, contraction, affine, activation, residual, mean);
         auto rms = device.create_pipeline(gpu::kernel::masked_rms, shaders);
         auto rms_final = device.create_pipeline(gpu::kernel::masked_rms_final, shaders);
