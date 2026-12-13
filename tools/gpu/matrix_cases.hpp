@@ -15,6 +15,7 @@ inline void qualify_cooperative_fp16(unsigned adapter, const std::filesystem::pa
     auto ordinary = device.create_pipeline(read_shader(shaders / "gemm.spv"), {2, 1});
     auto matrix = device.create_pipeline(read_shader(shaders / "cooperative_fp16.spv"), {2, 1}, 32);
     auto reference = device.create_pipeline(read_shader(shaders / "cooperative_fp16_reference.spv"), {2, 1}, 32);
+    auto blocked = device.create_pipeline(read_shader(shaders / "cooperative_fp16_blocked.spv"), {2, 1}, 32);
     // Exact half encodings with corresponding FP32 values, including both signs and zero.
     constexpr std::array<std::uint16_t, 9> half{0xc000, 0xbe00, 0xbc00, 0xb800, 0,
                                                 0x3800, 0x3c00, 0x3e00, 0x4000};
@@ -91,12 +92,12 @@ inline void qualify_cooperative_fp16(unsigned adapter, const std::filesystem::pa
         device.copy(ha, da); device.copy(hb, db); device.copy(hha, dha); device.copy(hhb, dhb);
         device.submit();
 
-        const auto run = [&](const char* label, vulkan::pipeline* cooperative) {
+        const auto run = [&](const char* label, vulkan::pipeline* cooperative, unsigned tile = 16) {
             const auto record = [&] {
                 if (cooperative) {
                     vulkan::buffer* reads[]{&dha, &dhb};
                     vulkan::buffer* writes[]{&output};
-                    device.dispatch(*cooperative, {d.cols / 16, d.rows / 16}, reads, writes,
+                    device.dispatch(*cooperative, {(d.cols + tile - 1) / tile, (d.rows + tile - 1) / tile}, reads, writes,
                                     {d.rows, d.cols, d.inner, 0});
                 } else {
                     gpu::gemm(device, ordinary, d, da, db, output);
@@ -170,13 +171,19 @@ inline void qualify_cooperative_fp16(unsigned adapter, const std::filesystem::pa
         run("Scalar FP32", nullptr);
         run("Cooperative Slang FP16/FP32", &matrix);
         run("Cooperative GLSL FP16/FP32", &reference);
+        // The blocked experiment accepts complete 32x32 subgroup tiles only.
+        if (d.rows % 32 == 0 && d.cols % 32 == 0)
+            run("Cooperative blocked FP16/FP32", &blocked, 64);
     };
     test({16, 16, 16}, pattern::zero, false);
     test({16, 16, 16}, pattern::left_identity, false);
     test({16, 16, 16}, pattern::right_identity, false);
     test({16, 16, 16}, pattern::general, false);
     test({16, 16, 32}, pattern::general, false);
+    test({32, 32, 32}, pattern::left_identity, false);
     test({32, 48, 32}, pattern::general, false);
+    test({32, 32, 32}, pattern::right_identity, false);
+    test({96, 96, 48}, pattern::general, false);
     test({64, 96, 128}, pattern::general, false);
     if (!passed) throw std::runtime_error("cooperative matrix correctness qualification failed");
     for (const auto d : {gpu::dimensions{64, 96, 128}, gpu::dimensions{1024, 384, 96},

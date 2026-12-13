@@ -155,10 +155,20 @@ These results establish bounded execution for the tested inputs, not a general F
 
 ## Integer matrix experiment
 
-Signed INT8 operands and non-saturating INT32 accumulation are requested independently of FP16 features. Scalar tiled integer arithmetic and cooperative matrix arithmetic consume identical packed INT8 buffers. The exact INT64 host reference checks every INT32 output. Complete 16-element tiles and K <= 131071 ensure every partial sum fits signed INT32 for any signed INT8 operands. The near-limit fixtures use K = 131056, with maximal positive products, maximal negative products and cancellation. Timing requires exact outputs before and after replay. Physical qualification is outstanding.
+Signed INT8 operands and non-saturating INT32 accumulation are requested independently of FP16 features. Scalar tiled integer arithmetic and cooperative matrix arithmetic consume identical packed INT8 buffers. The exact INT64 host reference checks every INT32 output. Complete 16-element tiles and K <= 131071 ensure every partial sum fits signed INT32 for any signed INT8 operands. The near-limit fixtures use K = 131056, with maximal positive products, maximal negative products and cancellation. Timing requires exact outputs before and after replay. The scalar and cooperative integer implementations passed every exact fixture on the physical adapter, including K = 131056 positive, negative and cancellation products.
+
+| M, K, N | Scalar INT8/INT32 median (ms) | Cooperative INT8/INT32 median (ms) |
+| --- | ---: | ---: |
+| 64, 128, 96 | 0.004 | 0.0026 |
+| 1024, 96, 384 | 0.03144 | 0.00584 |
+| 4096, 384, 96 | 0.11444 | 0.02116 |
+
+## Matrix register blocking
+
+The 16-by-16 cooperative kernel loads one A and one B fragment per matrix instruction and launches one subgroup per workgroup. A separate blocked variant uses four 32-lane subgroups per workgroup, each retaining a 2-by-2 array of accumulator tiles. The workgroup covers 64-by-64 outputs, with complete 32-by-32 subgroup tiles at partial workgroup boundaries. Each subgroup loads two A and two B fragments for four matrix instructions, halving logical operand loads per matrix instruction. Identical exact integer and bounded floating-point contracts apply; both variants are measured on the same operands. The blocked variant remains to be physically qualified.
 
 ## Shader inspection
 
 The initial 16-by-16 output-tile intermediate representations specify 16-by-16 workgroups, two 256-element FP32 shared-memory tiles (2048 bytes total), two workgroup barriers per outer tile iteration, and matching 16-byte dimension layouts. DXIL expands the inner loop into 16 multiply/add pairs with fast-math flags; SPIR-V retains an inner loop with an explicit unroll hint and separate floating-point multiply and add operations.
 
-These observations concern intermediate representations, not final machine instructions. No contraction throughput, register allocation, occupancy or memory bandwidth has been qualified.
+These observations concern intermediate representations, not final machine instructions. Final register allocation, occupancy and memory bandwidth remain unmeasured.

@@ -12,6 +12,7 @@ inline void qualify_cooperative_int8(unsigned adapter, const std::filesystem::pa
     vulkan::device device(adapter, 1, 3, vulkan::matrix_arithmetic::int8);
     auto scalar = device.create_pipeline(read_shader(shaders / "gemm_int8.spv"), {2, 1});
     auto cooperative = device.create_pipeline(read_shader(shaders / "cooperative_int8.spv"), {2, 1}, 32);
+    auto blocked = device.create_pipeline(read_shader(shaders / "cooperative_int8_blocked.spv"), {2, 1}, 32);
     const auto stage = [&](const auto& values) {
         auto bytes = std::as_bytes(std::span(values));
         auto result = device.allocate(bytes.size(), memory::upload);
@@ -78,11 +79,11 @@ inline void qualify_cooperative_int8(unsigned adapter, const std::filesystem::pa
         device.copy(ha, da); device.copy(hb, db);
         device.submit();
 
-        const auto run = [&](const char* label, vulkan::pipeline& kernel) {
+        const auto run = [&](const char* label, vulkan::pipeline& kernel, unsigned tile = 16) {
             const auto record = [&] {
                 vulkan::buffer* reads[]{&da, &db};
                 vulkan::buffer* writes[]{&output};
-                device.dispatch(kernel, {d.cols / 16, d.rows / 16}, reads, writes,
+                device.dispatch(kernel, {(d.cols + tile - 1) / tile, (d.rows + tile - 1) / tile}, reads, writes,
                                 {d.rows, d.cols, d.inner, 0});
             };
             const auto verify = [&] {
@@ -125,14 +126,19 @@ inline void qualify_cooperative_int8(unsigned adapter, const std::filesystem::pa
         };
         run("Scalar INT8/INT32", scalar);
         run("Cooperative INT8/INT32", cooperative);
+        if (d.rows % 32 == 0 && d.cols % 32 == 0)
+            run("Cooperative blocked INT8/INT32", blocked, 64);
     };
     test({16, 16, 16}, pattern::zero, false);
     test({16, 16, 16}, pattern::left_identity, false);
     test({16, 16, 16}, pattern::right_identity, false);
+    test({32, 32, 32}, pattern::left_identity, false);
+    test({32, 32, 32}, pattern::right_identity, false);
     test({32, 48, 32}, pattern::general, false);
-    test({16, 16, 131056}, pattern::positive_limit, false);
-    test({16, 16, 131056}, pattern::negative_limit, false);
-    test({16, 16, 131056}, pattern::cancellation, false);
+    test({96, 96, 48}, pattern::general, false);
+    test({32, 32, 131056}, pattern::positive_limit, false);
+    test({32, 32, 131056}, pattern::negative_limit, false);
+    test({32, 32, 131056}, pattern::cancellation, false);
     for (const auto d : {gpu::dimensions{64, 96, 128}, gpu::dimensions{1024, 384, 96},
                          gpu::dimensions{4096, 96, 384}})
         test(d, pattern::general, true);
