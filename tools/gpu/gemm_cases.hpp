@@ -1,5 +1,6 @@
 #pragma once
-#include <mathurgy/gpu/gemm.hpp>
+#include <mathurgy/gpu/layer_norm.hpp>
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -87,8 +88,8 @@ void qualify_gemm(Execute&& execute) {
     }
 }
 
-template<class Device>
-void qualify_device(Device& device) {
+template<class Device, class Pipeline>
+void qualify_device(Device& device, Pipeline& contraction, Pipeline& norm) {
     using gpu::memory;
     qualify_gemm([&](dimensions d, auto a, auto b, auto c) {
         auto ha = device.allocate(a.size_bytes(), memory::upload);
@@ -98,13 +99,13 @@ void qualify_device(Device& device) {
         auto db = device.allocate(b.size_bytes(), memory::device);
         auto dc = device.allocate(c.size_bytes(), memory::device);
         auto out = device.allocate(c.size_bytes(), memory::readback);
-        ha.write(a); hb.write(b); hc.write(c);
+        ha.write(std::as_bytes(std::span(a))); hb.write(std::as_bytes(std::span(b))); hc.write(std::as_bytes(std::span(c)));
         device.begin();
         device.copy(ha, da); device.copy(hb, db); device.copy(hc, dc);
-        device.dispatch(d, da, db, dc);
+        gpu::gemm(device, contraction, d, da, db, dc);
         device.copy(dc, out);
         device.submit();
-        out.read(c);
+        out.read(std::as_writable_bytes(std::span(c)));
     });
 
     constexpr dimensions first{17, 33, 19}, second{17, 11, 33};
@@ -124,23 +125,23 @@ void qualify_device(Device& device) {
     auto out = device.allocate(result.size() * sizeof(float), memory::readback);
     for (std::size_t i = 0; i < b.size(); ++i) b[i] = float(int(i % 13) - 6) / 16.f;
     for (std::size_t i = 0; i < w.size(); ++i) w[i] = float(int(i % 11) - 5) / 16.f;
-    hb.write(b); hw.write(w); hm.write(seed_mid); hz.write(result);
+    hb.write(std::as_bytes(std::span(b))); hw.write(std::as_bytes(std::span(w))); hm.write(std::as_bytes(std::span(seed_mid))); hz.write(std::as_bytes(std::span(result)));
 
     for (int iteration = 0; iteration < 3; ++iteration) {
         for (std::size_t i = 0; i < a.size(); ++i)
             a[i] = float(int((i + 3 * iteration) % 17) - 8) / 16.f;
-        ha.write(a);
+        ha.write(std::as_bytes(std::span(a)));
         device.begin();
         device.copy(ha, da);
         if (iteration == 0) {
             device.copy(hb, db); device.copy(hw, dw);
         }
         device.copy(hm, mid); device.copy(hz, final);
-        device.dispatch(first, da, db, mid);
-        device.dispatch(second, mid, dw, final);
+        gpu::gemm(device, contraction, first, da, db, mid);
+        gpu::gemm(device, contraction, second, mid, dw, final);
         device.copy(final, out);
         device.submit();
-        out.read(result);
+        out.read(std::as_writable_bytes(std::span(result)));
         for (unsigned r = 0; r < 17; ++r) {
             for (unsigned n = 0; n < 11; ++n) {
                 double expected = 0;
@@ -153,6 +154,55 @@ void qualify_device(Device& device) {
         }
     }
     std::cout << "Resident dependent contractions: 3 submissions passed\n";
+
+    // The normalization consumes a GPU-produced matrix, with no host access between operators.
+    for (const unsigned cols : {1u, 33u, 96u, 257u, 384u}) {
+        constexpr unsigned rows = 17, inner = 19;
+        constexpr float epsilon = 1e-5f;
+        std::vector<float> weights(inner * cols);
+        std::vector<float> normalized(rows * cols, std::numeric_limits<float>::quiet_NaN());
+        for (unsigned i = 0; i < weights.size(); ++i)
+            weights[i] = float(int(i % 23) - 11) / 16.f;
+        auto hweights = device.allocate(weights.size() * sizeof(float), memory::upload);
+        auto dweights = device.allocate(weights.size() * sizeof(float), memory::device);
+        auto product = device.allocate(normalized.size() * sizeof(float), memory::device);
+        auto output = device.allocate(normalized.size() * sizeof(float), memory::device);
+        auto seed = device.allocate(normalized.size() * sizeof(float), memory::upload);
+        auto readback = device.allocate(normalized.size() * sizeof(float), memory::readback);
+        hweights.write(std::as_bytes(std::span(weights)));
+        seed.write(std::as_bytes(std::span(normalized)));
+        device.begin();
+        device.copy(hweights, dweights);
+        device.copy(seed, product); device.copy(seed, output);
+        gpu::gemm(device, contraction, {rows, cols, inner}, da, dweights, product);
+        gpu::layer_norm(device, norm, rows, cols, epsilon, product, output);
+        device.copy(output, readback);
+        device.submit();
+        readback.read(std::as_writable_bytes(std::span(normalized)));
+        double max_error = 0;
+        for (unsigned row = 0; row < rows; ++row) {
+            std::vector<double> ref(cols);
+            double mean = 0;
+            for (unsigned col = 0; col < cols; ++col) {
+                for (unsigned k = 0; k < inner; ++k)
+                    ref[col] += double(a[row * inner + k]) * weights[k * cols + col];
+                mean += ref[col];
+            }
+            mean /= cols;
+            double variance = 0;
+            for (auto& value : ref) { value -= mean; variance += value * value; }
+            const double scale = 1 / std::sqrt(variance / cols + epsilon);
+            for (unsigned col = 0; col < cols; ++col) {
+                const double actual = normalized[row * cols + col];
+                const double error = std::abs(actual - ref[col] * scale);
+                if (!std::isfinite(actual) || error > 2e-5)
+                    throw std::runtime_error("resident layer normalization mismatch");
+                max_error = std::max(max_error, error);
+            }
+        }
+        std::cout << "GEMM + layer normalization: " << rows << 'x' << cols
+                  << ", maximum absolute error " << max_error << '\n';
+    }
 }
 
 } // namespace mathurgy::qualification

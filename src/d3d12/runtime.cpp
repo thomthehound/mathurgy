@@ -5,11 +5,13 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 #include <cstring>
+#include <algorithm>
+#include <vector>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 #include <utility>
-#include <mathurgy/d3d12/gemm.hpp>
+#include <mathurgy/d3d12/runtime.hpp>
 
 using Microsoft::WRL::ComPtr;
 namespace mathurgy::d3d12 {
@@ -44,7 +46,7 @@ ComPtr<ID3D12Resource> make_resource(ID3D12Device* device, UINT64 bytes, D3D12_H
     return result;
 }
 
-void write_resource(ID3D12Resource* resource, std::span<const float> data) {
+void write_resource(ID3D12Resource* resource, std::span<const std::byte> data) {
     const D3D12_RANGE empty{0, 0};
     void* mapped{};
     check(resource->Map(0, &empty, &mapped), "Map upload");
@@ -83,12 +85,12 @@ buffer::~buffer() = default;
 buffer::buffer(buffer&&) noexcept = default;
 buffer& buffer::operator=(buffer&&) noexcept = default;
 
-void buffer::write(std::span<const float> data) {
+void buffer::write(std::span<const std::byte> data) {
     if (impl->kind != gpu::memory::upload || data.size_bytes() != impl->bytes)
         throw std::invalid_argument("upload size or memory kind");
     write_resource(impl->resource.Get(), data);
 }
-void buffer::read(std::span<float> data) const {
+void buffer::read(std::span<std::byte> data) const {
     if (impl->kind != gpu::memory::readback || data.size_bytes() != impl->bytes)
         throw std::invalid_argument("readback size or memory kind");
     const D3D12_RANGE range{0, data.size_bytes()}, empty{0, 0};
@@ -98,47 +100,37 @@ void buffer::read(std::span<float> data) const {
     impl->resource->Unmap(0, &empty);
 }
 
-struct gemm_device::implementation {
+std::size_t buffer::size() const noexcept { return impl->bytes; }
+
+struct pipeline::implementation {
+    ID3D12Device* owner;
+    gpu::bindings layout;
+    ComPtr<ID3D12RootSignature> root;
+    ComPtr<ID3D12PipelineState> state;
+};
+pipeline::pipeline(std::unique_ptr<implementation> value) : impl(std::move(value)) {}
+pipeline::~pipeline() = default;
+pipeline::pipeline(pipeline&&) noexcept = default;
+pipeline& pipeline::operator=(pipeline&&) noexcept = default;
+
+struct device::implementation {
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
-    ComPtr<ID3D12RootSignature> root;
-    ComPtr<ID3D12PipelineState> pipeline;
     ComPtr<ID3D12Fence> fence;
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> commands;
     UINT64 fence_value = 0;
     bool recording = false;
 
-    implementation(IDXGIAdapter1* adapter, std::span<const char> shader) {
+    implementation(IDXGIAdapter1* adapter) {
         check(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)), "D3D12CreateDevice");
         D3D12_COMMAND_QUEUE_DESC queue_desc{};
         queue_desc.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
         check(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)), "CreateCommandQueue");
-        D3D12_ROOT_PARAMETER parameters[4]{};
-        for (unsigned i = 0; i < 2; ++i) {
-            parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-            parameters[i].Descriptor.ShaderRegister = i;
-        }
-        parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-        parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        parameters[3].Constants.Num32BitValues = 4;
-        D3D12_ROOT_SIGNATURE_DESC root_desc{};
-        root_desc.NumParameters = 4;
-        root_desc.pParameters = parameters;
-        ComPtr<ID3DBlob> serialized, errors;
-        check(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1,
-                                          &serialized, &errors), "D3D12SerializeRootSignature");
-        check(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
-                                          IID_PPV_ARGS(&root)), "CreateRootSignature");
-        D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc{};
-        pipeline_desc.pRootSignature = root.Get();
-        pipeline_desc.CS = {shader.data(), shader.size()};
-        check(device->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&pipeline)),
-              "CreateComputePipelineState");
         check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "CreateFence");
         check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE, IID_PPV_ARGS(&allocator)),
               "CreateCommandAllocator");
-        check(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, allocator.Get(), pipeline.Get(),
+        check(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, allocator.Get(), nullptr,
                                         IID_PPV_ARGS(&commands)), "CreateCommandList");
         check(commands->Close(), "Close initial command list");
     }
@@ -161,7 +153,7 @@ void list_adapters() {
     }
 }
 
-gemm_device::gemm_device(unsigned index, std::span<const char> shader) {
+device::device(unsigned index) {
     const auto dxgi = factory();
     ComPtr<IDXGIAdapter1> adapter;
     check(dxgi->EnumAdapters1(index, &adapter), "EnumAdapters1");
@@ -170,12 +162,12 @@ gemm_device::gemm_device(unsigned index, std::span<const char> shader) {
     if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) throw std::runtime_error("physical adapter required");
     std::cout << "D3D12 adapter " << index << ", vendor " << desc.VendorId
               << ", device " << desc.DeviceId << '\n';
-    impl = std::make_unique<implementation>(adapter.Get(), shader);
+    impl = std::make_unique<implementation>(adapter.Get());
 }
-gemm_device::~gemm_device() = default;
+device::~device() = default;
 
-buffer gemm_device::allocate(std::size_t bytes, gpu::memory kind) {
-    if (!bytes || bytes % sizeof(float)) throw std::invalid_argument("invalid FP32 buffer size");
+buffer device::allocate(std::size_t bytes, gpu::memory kind) {
+    if (!bytes || bytes % 4) throw std::invalid_argument("invalid buffer size");
     auto heap = D3D12_HEAP_TYPE_DEFAULT;
     auto state = D3D12_RESOURCE_STATE_COMMON;
     auto flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -192,15 +184,48 @@ buffer gemm_device::allocate(std::size_t bytes, gpu::memory kind) {
         impl->device.Get(), make_resource(impl->device.Get(), bytes, heap, state, flags), bytes, kind, state}));
 }
 
-void gemm_device::begin() {
+pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings layout) {
+    if (!layout.writes || layout.reads > 30 || layout.writes > 30 - layout.reads)
+        throw std::invalid_argument("root signature binding count exceeds limit");
+    auto result = std::make_unique<pipeline::implementation>();
+    result->owner = impl->device.Get();
+    result->layout = layout;
+    std::vector<D3D12_ROOT_PARAMETER> parameters(layout.reads + layout.writes + 1);
+    for (unsigned i = 0; i < layout.reads; ++i) {
+        parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        parameters[i].Descriptor.ShaderRegister = i;
+    }
+    for (unsigned i = 0; i < layout.writes; ++i) {
+        auto& parameter = parameters[layout.reads + i];
+        parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+        parameter.Descriptor.ShaderRegister = i;
+    }
+    parameters.back().ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    parameters.back().Constants.Num32BitValues = 4;
+    D3D12_ROOT_SIGNATURE_DESC root_desc{};
+    root_desc.NumParameters = static_cast<UINT>(parameters.size());
+    root_desc.pParameters = parameters.data();
+    ComPtr<ID3DBlob> serialized, errors;
+    check(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1,
+                                      &serialized, &errors), "D3D12SerializeRootSignature");
+    check(impl->device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
+                                          IID_PPV_ARGS(&result->root)), "CreateRootSignature");
+    D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+    desc.pRootSignature = result->root.Get();
+    desc.CS = {shader.data(), shader.size()};
+    check(impl->device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&result->state)),
+          "CreateComputePipelineState");
+    return pipeline(std::move(result));
+}
+
+void device::begin() {
     if (impl->recording) throw std::logic_error("recording already active");
     check(impl->allocator->Reset(), "Reset command allocator");
-    check(impl->commands->Reset(impl->allocator.Get(), impl->pipeline.Get()), "Reset command list");
-    impl->commands->SetComputeRootSignature(impl->root.Get());
+    check(impl->commands->Reset(impl->allocator.Get(), nullptr), "Reset command list");
     impl->recording = true;
 }
 
-void gemm_device::copy(buffer& source, buffer& destination) {
+void device::copy(buffer& source, buffer& destination) {
     impl->require_recording();
     auto& s = *source.impl;
     auto& d = *destination.impl;
@@ -212,35 +237,50 @@ void gemm_device::copy(buffer& source, buffer& destination) {
     impl->commands->CopyBufferRegion(d.resource.Get(), 0, s.resource.Get(), 0, s.bytes);
 }
 
-void gemm_device::dispatch(gpu::dimensions d, buffer& a, buffer& b, buffer& c) {
+void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,
+                      std::span<buffer* const> writes, const gpu::constants& constants) {
     impl->require_recording();
-    auto& x = *a.impl;
-    auto& y = *b.impl;
-    auto& z = *c.impl;
-    if (!gpu::valid_dispatch(d) || &x == &z || &y == &z ||
-        x.owner != impl->device.Get() || y.owner != x.owner || z.owner != x.owner ||
-        x.kind != gpu::memory::device || y.kind != x.kind || z.kind != x.kind ||
-        x.bytes != gpu::matrix_bytes(d.rows, d.inner) || y.bytes != gpu::matrix_bytes(d.inner, d.cols) ||
-        z.bytes != gpu::matrix_bytes(d.rows, d.cols))
-        throw std::invalid_argument("invalid contraction buffers");
-    auto* cmd = impl->commands.Get();
-    x.transition(cmd, impl->fence_value + 1, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    y.transition(cmd, impl->fence_value + 1, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    if (z.epoch == impl->fence_value + 1 && z.state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
-        D3D12_RESOURCE_BARRIER barrier{};
-        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        barrier.UAV.pResource = z.resource.Get();
-        cmd->ResourceBarrier(1, &barrier);
+    if (kernel.impl->owner != impl->device.Get() ||
+        reads.size() != kernel.impl->layout.reads || writes.size() != kernel.impl->layout.writes)
+        throw std::invalid_argument("pipeline binding mismatch");
+    if (!groups.x || !groups.y || !groups.z || groups.x > 65535 || groups.y > 65535 || groups.z > 65535)
+        throw std::invalid_argument("invalid dispatch groups");
+    const auto validate = [&](buffer* b) {
+        if (!b || b->impl->owner != impl->device.Get() || b->impl->kind != gpu::memory::device)
+            throw std::invalid_argument("invalid dispatch buffer");
+    };
+    for (auto* b : reads) validate(b);
+    for (std::size_t i = 0; i < writes.size(); ++i) {
+        validate(writes[i]);
+        if (std::find(reads.begin(), reads.end(), writes[i]) != reads.end() ||
+            std::find(writes.begin(), writes.begin() + i, writes[i]) != writes.begin() + i)
+            throw std::invalid_argument("aliased writable binding");
     }
-    z.transition(cmd, impl->fence_value + 1, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    cmd->SetComputeRootShaderResourceView(0, x.resource->GetGPUVirtualAddress());
-    cmd->SetComputeRootShaderResourceView(1, y.resource->GetGPUVirtualAddress());
-    cmd->SetComputeRootUnorderedAccessView(2, z.resource->GetGPUVirtualAddress());
-    cmd->SetComputeRoot32BitConstants(3, 4, &d, 0);
-    cmd->Dispatch((d.cols + 15) / 16, (d.rows + 15) / 16, 1);
+    auto* cmd = impl->commands.Get();
+    cmd->SetPipelineState(kernel.impl->state.Get());
+    cmd->SetComputeRootSignature(kernel.impl->root.Get());
+    unsigned slot = 0;
+    for (auto* b : reads) {
+        auto& x = *b->impl;
+        x.transition(cmd, impl->fence_value + 1, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        cmd->SetComputeRootShaderResourceView(slot++, x.resource->GetGPUVirtualAddress());
+    }
+    for (auto* b : writes) {
+        auto& x = *b->impl;
+        if (x.epoch == impl->fence_value + 1 && x.state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
+            D3D12_RESOURCE_BARRIER barrier{};
+            barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            barrier.UAV.pResource = x.resource.Get();
+            cmd->ResourceBarrier(1, &barrier);
+        }
+        x.transition(cmd, impl->fence_value + 1, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        cmd->SetComputeRootUnorderedAccessView(slot++, x.resource->GetGPUVirtualAddress());
+    }
+    cmd->SetComputeRoot32BitConstants(slot, 4, constants.data(), 0);
+    cmd->Dispatch(groups.x, groups.y, groups.z);
 }
 
-void gemm_device::submit() {
+void device::submit() {
     impl->require_recording();
     check(impl->commands->Close(), "Close command list");
     ID3D12CommandList* lists[]{impl->commands.Get()};

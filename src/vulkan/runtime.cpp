@@ -1,11 +1,12 @@
 #include <vulkan/vulkan.h>
 #include <cstring>
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
-#include <mathurgy/vulkan/gemm.hpp>
+#include <mathurgy/vulkan/runtime.hpp>
 
 namespace mathurgy::vulkan {
 namespace {
@@ -84,10 +85,8 @@ struct buffer::implementation {
     allocation storage;
     std::size_t bytes;
     gpu::memory kind;
-    VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-    VkAccessFlags access = 0;
-    VkPipelineStageFlags writer_stage = 0;
-    VkAccessFlags writer_access = 0;
+    VkPipelineStageFlags writer_stage = 0, reader_stages = 0;
+    VkAccessFlags writer_access = 0, reader_access = 0;
 
     implementation(VkDevice device, std::size_t size, gpu::memory type)
         : storage(device), bytes(size), kind(type) {}
@@ -95,11 +94,12 @@ struct buffer::implementation {
     void use(VkCommandBuffer cmd, VkPipelineStageFlags next_stage, VkAccessFlags next_access) {
         constexpr VkAccessFlags writes = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
         const bool writing = (next_access & writes) != 0;
-        // Retain the last writer until each distinct reader scope has visibility.
-        if (!writing && (access & next_access) == next_access && (stage & next_stage) == next_stage)
+        // A read/write binding does not itself make its writes visible to later readers.
+        if (!writing && (reader_access & next_access) == next_access &&
+            (reader_stages & next_stage) == next_stage)
             return;
-        const auto source_access = writing ? access : writer_access;
-        const auto source_stage = writing ? stage : writer_stage;
+        const auto source_access = writing ? writer_access | reader_access : writer_access;
+        const auto source_stage = writing ? writer_stage | reader_stages : writer_stage;
         if (source_access) {
             VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
             barrier.srcAccessMask = source_access;
@@ -110,11 +110,13 @@ struct buffer::implementation {
             vkCmdPipelineBarrier(cmd, source_stage, next_stage, 0, 0, nullptr, 1, &barrier, 0, nullptr);
         }
         if (writing) {
-            stage = writer_stage = next_stage;
-            access = writer_access = next_access;
+            writer_stage = next_stage;
+            writer_access = next_access;
+            reader_stages = 0;
+            reader_access = 0;
         } else {
-            stage |= next_stage;
-            access |= next_access;
+            reader_stages |= next_stage;
+            reader_access |= next_access;
         }
     }
 };
@@ -124,26 +126,45 @@ buffer::~buffer() = default;
 buffer::buffer(buffer&&) noexcept = default;
 buffer& buffer::operator=(buffer&&) noexcept = default;
 
-void buffer::write(std::span<const float> data) {
+void buffer::write(std::span<const std::byte> data) {
     if (impl->kind != gpu::memory::upload || data.size_bytes() != impl->bytes)
         throw std::invalid_argument("upload size or memory kind");
     std::memcpy(impl->storage.mapped, data.data(), data.size_bytes());
 }
-void buffer::read(std::span<float> data) const {
+void buffer::read(std::span<std::byte> data) const {
     if (impl->kind != gpu::memory::readback || data.size_bytes() != impl->bytes)
         throw std::invalid_argument("readback size or memory kind");
     std::memcpy(data.data(), impl->storage.mapped, data.size_bytes());
 }
 
-struct gemm_device::implementation {
+std::size_t buffer::size() const noexcept { return impl->bytes; }
+
+struct pipeline::implementation {
+    VkDevice owner{};
+    gpu::bindings layout{};
+    VkDescriptorSetLayout descriptors{};
+    VkPipelineLayout pipeline_layout{};
+    VkShaderModule module{};
+    VkPipeline state{};
+    std::vector<VkDescriptorBufferInfo> buffers;
+    std::vector<VkWriteDescriptorSet> writes;
+    ~implementation() {
+        if (state) vkDestroyPipeline(owner, state, nullptr);
+        if (module) vkDestroyShaderModule(owner, module, nullptr);
+        if (pipeline_layout) vkDestroyPipelineLayout(owner, pipeline_layout, nullptr);
+        if (descriptors) vkDestroyDescriptorSetLayout(owner, descriptors, nullptr);
+    }
+};
+pipeline::pipeline(std::unique_ptr<implementation> value) : impl(std::move(value)) {}
+pipeline::~pipeline() = default;
+pipeline::pipeline(pipeline&&) noexcept = default;
+pipeline& pipeline::operator=(pipeline&&) noexcept = default;
+
+struct device::implementation {
     instance api;
     VkDevice device{};
     VkQueue queue{};
     VkPhysicalDeviceMemoryProperties memory_properties{};
-    VkDescriptorSetLayout layout{};
-    VkPipelineLayout pipeline_layout{};
-    VkShaderModule module{};
-    VkPipeline pipeline{};
     VkDescriptorPool descriptor_pool{};
     VkCommandPool command_pool{};
     VkCommandBuffer commands{};
@@ -151,7 +172,8 @@ struct gemm_device::implementation {
     std::unique_ptr<allocation> parameters;
     VkDeviceSize uniform_stride{};
     VkDeviceSize storage_limit{};
-    unsigned capacity{}, used{};
+    unsigned capacity{}, used{}, descriptor_capacity{}, descriptors_used{};
+    unsigned binding_limit{};
     bool recording = false;
 
     ~implementation() {
@@ -160,17 +182,14 @@ struct gemm_device::implementation {
         if (fence) vkDestroyFence(device, fence, nullptr);
         if (command_pool) vkDestroyCommandPool(device, command_pool, nullptr);
         if (descriptor_pool) vkDestroyDescriptorPool(device, descriptor_pool, nullptr);
-        if (pipeline) vkDestroyPipeline(device, pipeline, nullptr);
-        if (module) vkDestroyShaderModule(device, module, nullptr);
-        if (pipeline_layout) vkDestroyPipelineLayout(device, pipeline_layout, nullptr);
-        if (layout) vkDestroyDescriptorSetLayout(device, layout, nullptr);
         vkDestroyDevice(device, nullptr);
     }
 
-    void initialize(unsigned index, std::span<const char> shader, unsigned dispatch_capacity) {
-        if (!dispatch_capacity || dispatch_capacity > UINT32_MAX / 3)
+    void initialize(unsigned index, unsigned dispatch_capacity, unsigned storage_descriptor_capacity) {
+        if (!dispatch_capacity || !storage_descriptor_capacity)
             throw std::invalid_argument("invalid dispatch capacity");
         capacity = dispatch_capacity;
+        descriptor_capacity = storage_descriptor_capacity;
         const auto adapter = api.adapters().at(index);
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(adapter, &props);
@@ -180,7 +199,10 @@ struct gemm_device::implementation {
                   << ", device " << props.deviceID << ", driver " << props.driverVersion << '\n';
         vkGetPhysicalDeviceMemoryProperties(adapter, &memory_properties);
         storage_limit = props.limits.maxStorageBufferRange;
-        uniform_stride = (sizeof(gpu::dimensions) + props.limits.minUniformBufferOffsetAlignment - 1) /
+        binding_limit = std::min({props.limits.maxPerStageDescriptorStorageBuffers,
+                                  props.limits.maxDescriptorSetStorageBuffers,
+                                  props.limits.maxPerStageResources - 1});
+        uniform_stride = (sizeof(gpu::constants) + props.limits.minUniformBufferOffsetAlignment - 1) /
                          props.limits.minUniformBufferOffsetAlignment * props.limits.minUniformBufferOffsetAlignment;
         uint32_t count{};
         vkGetPhysicalDeviceQueueFamilyProperties(adapter, &count, nullptr);
@@ -201,40 +223,7 @@ struct gemm_device::implementation {
         check(vkCreateDevice(adapter, &info, nullptr, &device), "vkCreateDevice");
         vkGetDeviceQueue(device, family, 0, &queue);
 
-        VkDescriptorSetLayoutBinding bindings[4]{};
-        for (uint32_t i = 0; i < 4; ++i) {
-            bindings[i].binding = i;
-            bindings[i].descriptorType = i == 3 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            bindings[i].descriptorCount = 1;
-            bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-        }
-        VkDescriptorSetLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        layout_info.bindingCount = 4;
-        layout_info.pBindings = bindings;
-        check(vkCreateDescriptorSetLayout(device, &layout_info, nullptr, &layout), "vkCreateDescriptorSetLayout");
-        VkPipelineLayoutCreateInfo pipeline_layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pipeline_layout_info.setLayoutCount = 1;
-        pipeline_layout_info.pSetLayouts = &layout;
-        check(vkCreatePipelineLayout(device, &pipeline_layout_info, nullptr, &pipeline_layout), "vkCreatePipelineLayout");
-        if (shader.size() % sizeof(uint32_t) != 0) throw std::runtime_error("invalid SPIR-V size");
-        std::vector<uint32_t> words(shader.size() / sizeof(uint32_t));
-        std::memcpy(words.data(), shader.data(), shader.size());
-        VkShaderModuleCreateInfo shader_info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        shader_info.codeSize = shader.size();
-        shader_info.pCode = words.data();
-        check(vkCreateShaderModule(device, &shader_info, nullptr, &module), "vkCreateShaderModule");
-        VkComputePipelineCreateInfo pipeline_info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        pipeline_info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-        pipeline_info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        pipeline_info.stage.module = module;
-        pipeline_info.stage.pName = "main";
-        pipeline_info.layout = pipeline_layout;
-        check(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline_info, nullptr, &pipeline), "vkCreateComputePipelines");
-
-
-        vkDestroyShaderModule(device, module, nullptr);
-        module = VK_NULL_HANDLE;
-        const VkDescriptorPoolSize sizes[]{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 * capacity},
+        const VkDescriptorPoolSize sizes[]{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptor_capacity},
                                            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, capacity}};
         VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pool_info.maxSets = capacity;
@@ -271,14 +260,14 @@ void list_adapters() {
     }
 }
 
-gemm_device::gemm_device(unsigned adapter, std::span<const char> shader, unsigned dispatch_capacity)
+device::device(unsigned adapter, unsigned dispatch_capacity, unsigned storage_descriptor_capacity)
     : impl(std::make_unique<implementation>()) {
-    impl->initialize(adapter, shader, dispatch_capacity);
+    impl->initialize(adapter, dispatch_capacity, storage_descriptor_capacity);
 }
-gemm_device::~gemm_device() = default;
+device::~device() = default;
 
-buffer gemm_device::allocate(std::size_t bytes, gpu::memory kind) {
-    if (!bytes || bytes % sizeof(float)) throw std::invalid_argument("invalid FP32 buffer size");
+buffer device::allocate(std::size_t bytes, gpu::memory kind) {
+    if (!bytes || bytes % 4) throw std::invalid_argument("invalid buffer size");
     auto result = std::make_unique<buffer::implementation>(impl->device, bytes, kind);
     VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -294,19 +283,71 @@ buffer gemm_device::allocate(std::size_t bytes, gpu::memory kind) {
     return buffer(std::move(result));
 }
 
-void gemm_device::begin() {
+pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings layout) {
+    if (!layout.writes || layout.reads > impl->binding_limit ||
+        layout.writes > impl->binding_limit - layout.reads)
+        throw std::invalid_argument("storage binding count exceeds limit");
+    auto result = std::make_unique<pipeline::implementation>();
+    result->owner = impl->device;
+    result->layout = layout;
+    const unsigned count = layout.reads + layout.writes + 1;
+    std::vector<VkDescriptorSetLayoutBinding> bindings(count);
+    for (unsigned i = 0; i < count; ++i) {
+        bindings[i].binding = i;
+        bindings[i].descriptorType = i + 1 == count ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[i].descriptorCount = 1;
+        bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    layout_info.bindingCount = count;
+    layout_info.pBindings = bindings.data();
+    check(vkCreateDescriptorSetLayout(impl->device, &layout_info, nullptr, &result->descriptors), "vkCreateDescriptorSetLayout");
+    VkPipelineLayoutCreateInfo pipeline_layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pipeline_layout_info.setLayoutCount = 1;
+    pipeline_layout_info.pSetLayouts = &result->descriptors;
+    check(vkCreatePipelineLayout(impl->device, &pipeline_layout_info, nullptr, &result->pipeline_layout), "vkCreatePipelineLayout");
+    if (shader.empty() || shader.size() % sizeof(uint32_t) != 0) throw std::runtime_error("invalid SPIR-V size");
+    std::vector<uint32_t> words(shader.size() / sizeof(uint32_t));
+    std::memcpy(words.data(), shader.data(), shader.size());
+    VkShaderModuleCreateInfo shader_info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    shader_info.codeSize = shader.size();
+    shader_info.pCode = words.data();
+    check(vkCreateShaderModule(impl->device, &shader_info, nullptr, &result->module), "vkCreateShaderModule");
+    VkComputePipelineCreateInfo pipeline_info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    pipeline_info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    pipeline_info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    pipeline_info.stage.module = result->module;
+    pipeline_info.stage.pName = "main";
+    pipeline_info.layout = result->pipeline_layout;
+    check(vkCreateComputePipelines(impl->device, VK_NULL_HANDLE, 1, &pipeline_info, nullptr, &result->state),
+          "vkCreateComputePipelines");
+    vkDestroyShaderModule(impl->device, result->module, nullptr);
+    result->module = VK_NULL_HANDLE;
+    result->buffers.resize(count);
+    result->writes.resize(count);
+    for (unsigned i = 0; i < count; ++i) {
+        auto& write = result->writes[i];
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstBinding = i;
+        write.descriptorCount = 1;
+        write.descriptorType = bindings[i].descriptorType;
+        write.pBufferInfo = &result->buffers[i];
+    }
+    return pipeline(std::move(result));
+}
+
+void device::begin() {
     if (impl->recording) throw std::logic_error("recording already active");
     check(vkResetCommandPool(impl->device, impl->command_pool, 0), "vkResetCommandPool");
     check(vkResetDescriptorPool(impl->device, impl->descriptor_pool, 0), "vkResetDescriptorPool");
-    impl->used = 0;
+    impl->used = impl->descriptors_used = 0;
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     check(vkBeginCommandBuffer(impl->commands, &begin), "vkBeginCommandBuffer");
-    vkCmdBindPipeline(impl->commands, VK_PIPELINE_BIND_POINT_COMPUTE, impl->pipeline);
     impl->recording = true;
 }
 
-void gemm_device::copy(buffer& source, buffer& destination) {
+void device::copy(buffer& source, buffer& destination) {
     impl->require_recording();
     auto& s = *source.impl;
     auto& d = *destination.impl;
@@ -321,51 +362,56 @@ void gemm_device::copy(buffer& source, buffer& destination) {
         d.use(impl->commands, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
 }
 
-void gemm_device::dispatch(gpu::dimensions d, buffer& a, buffer& b, buffer& c) {
+void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,
+                      std::span<buffer* const> writes, const gpu::constants& constants) {
     impl->require_recording();
-    auto& x = *a.impl;
-    auto& y = *b.impl;
-    auto& z = *c.impl;
-    if (!gpu::valid_dispatch(d) || &x == &z || &y == &z ||
-        x.storage.device != impl->device || y.storage.device != x.storage.device ||
-        z.storage.device != x.storage.device || x.kind != gpu::memory::device || y.kind != x.kind ||
-        z.kind != x.kind || x.bytes != gpu::matrix_bytes(d.rows, d.inner) ||
-        y.bytes != gpu::matrix_bytes(d.inner, d.cols) || z.bytes != gpu::matrix_bytes(d.rows, d.cols))
-        throw std::invalid_argument("invalid contraction buffers");
-    if (x.bytes > impl->storage_limit || y.bytes > impl->storage_limit || z.bytes > impl->storage_limit)
-        throw std::length_error("storage buffer range exceeded");
-    if (impl->used == impl->capacity) throw std::length_error("dispatch capacity exceeded");
+    if (kernel.impl->owner != impl->device ||
+        reads.size() != kernel.impl->layout.reads || writes.size() != kernel.impl->layout.writes)
+        throw std::invalid_argument("pipeline binding mismatch");
+    if (!groups.x || !groups.y || !groups.z || groups.x > 65535 || groups.y > 65535 || groups.z > 65535)
+        throw std::invalid_argument("invalid dispatch groups");
+    const auto validate = [&](buffer* b) {
+        if (!b || b->impl->storage.device != impl->device || b->impl->kind != gpu::memory::device)
+            throw std::invalid_argument("invalid dispatch buffer");
+    };
+    for (auto* b : reads) validate(b);
+    for (std::size_t i = 0; i < writes.size(); ++i) {
+        validate(writes[i]);
+        if (std::find(reads.begin(), reads.end(), writes[i]) != reads.end() ||
+            std::find(writes.begin(), writes.begin() + i, writes[i]) != writes.begin() + i)
+            throw std::invalid_argument("aliased writable binding");
+    }
+    const auto count = kernel.impl->layout.reads + kernel.impl->layout.writes;
+    if (impl->used == impl->capacity || count > impl->descriptor_capacity - impl->descriptors_used)
+        throw std::length_error("recording descriptor capacity exceeded");
+    auto& p = *kernel.impl;
     VkDescriptorSet set{};
     VkDescriptorSetAllocateInfo set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     set_info.descriptorPool = impl->descriptor_pool;
     set_info.descriptorSetCount = 1;
-    set_info.pSetLayouts = &impl->layout;
+    set_info.pSetLayouts = &p.descriptors;
     check(vkAllocateDescriptorSets(impl->device, &set_info, &set), "vkAllocateDescriptorSets");
     const VkDeviceSize offset = impl->uniform_stride * impl->used++;
-    std::memcpy(static_cast<char*>(impl->parameters->mapped) + offset, &d, sizeof(d));
-    VkDescriptorBufferInfo buffers[]{{x.storage.handle, 0, x.bytes},
-                                     {y.storage.handle, 0, y.bytes},
-                                     {z.storage.handle, 0, z.bytes},
-                                     {impl->parameters->handle, offset, sizeof(d)}};
-    VkWriteDescriptorSet writes[4]{};
-    for (uint32_t i = 0; i < 4; ++i) {
-        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[i].dstSet = set;
-        writes[i].dstBinding = i;
-        writes[i].descriptorCount = 1;
-        writes[i].descriptorType = i == 3 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        writes[i].pBufferInfo = &buffers[i];
-    }
-    vkUpdateDescriptorSets(impl->device, 4, writes, 0, nullptr);
-    auto cmd = impl->commands;
-    x.use(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-    y.use(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-    z.use(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, impl->pipeline_layout, 0, 1, &set, 0, nullptr);
-    vkCmdDispatch(cmd, (d.cols + 15) / 16, (d.rows + 15) / 16, 1);
+    impl->descriptors_used += count;
+    std::memcpy(static_cast<char*>(impl->parameters->mapped) + offset, constants.data(), sizeof(constants));
+    unsigned slot = 0;
+    const auto bind = [&](buffer* b, VkAccessFlags access) {
+        auto& x = *b->impl;
+        if (x.bytes > impl->storage_limit) throw std::length_error("storage buffer range exceeded");
+        x.use(impl->commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, access);
+        p.buffers[slot++] = {x.storage.handle, 0, x.bytes};
+    };
+    for (auto* b : reads) bind(b, VK_ACCESS_SHADER_READ_BIT);
+    for (auto* b : writes) bind(b, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    p.buffers[slot] = {impl->parameters->handle, offset, sizeof(constants)};
+    for (auto& write : p.writes) write.dstSet = set;
+    vkUpdateDescriptorSets(impl->device, static_cast<uint32_t>(p.writes.size()), p.writes.data(), 0, nullptr);
+    vkCmdBindPipeline(impl->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.state);
+    vkCmdBindDescriptorSets(impl->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline_layout, 0, 1, &set, 0, nullptr);
+    vkCmdDispatch(impl->commands, groups.x, groups.y, groups.z);
 }
 
-void gemm_device::submit() {
+void device::submit() {
     impl->require_recording();
     check(vkEndCommandBuffer(impl->commands), "vkEndCommandBuffer");
     check(vkResetFences(impl->device, 1, &impl->fence), "vkResetFences");

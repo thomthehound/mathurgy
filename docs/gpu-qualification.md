@@ -27,6 +27,8 @@ Release builds of both qualification executables and the shader targets succeede
 
 All six cases passed on each API against the independent host reference. Matching reported maxima do not establish elementwise bitwise equality.
 
+The subsequent persistent-resource qualification repeated all six cases and passed three dependent-contraction submissions with changing inputs and retained device-local weights on both APIs. No intermediate host readback was performed.
+
 ## Shader inspection
 
 Both intermediate representations specify 16-by-16 workgroups, two 256-element FP32 shared-memory tiles (2048 bytes total), two workgroup barriers per outer tile iteration, and matching 16-byte dimension layouts. DXIL expands the inner loop into 16 multiply/add pairs with fast-math flags; SPIR-V retains an inner loop with an explicit unroll hint and separate floating-point multiply and add operations.

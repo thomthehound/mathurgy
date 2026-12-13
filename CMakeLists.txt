@@ -30,21 +30,27 @@ if(MATHURGY_GPU_QUALIFICATION)
     find_package(Vulkan 1.4 REQUIRED)
     find_program(SLANGC_EXECUTABLE NAMES slangc REQUIRED)
     set(shader_dir "${CMAKE_CURRENT_BINARY_DIR}/shaders")
-    set(gemm_source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/gemm.slang")
-    add_custom_command(
-        OUTPUT "${shader_dir}/gemm.dxil" "${shader_dir}/gemm.spv"
-        COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
-        COMMAND "${SLANGC_EXECUTABLE}" "${gemm_source}" -entry main -stage compute
-                -target dxil -profile sm_6_6 -o "${shader_dir}/gemm.dxil"
-        COMMAND "${SLANGC_EXECUTABLE}" "${gemm_source}" -entry main -stage compute
-                -target spirv -profile spirv_1_5 -o "${shader_dir}/gemm.spv"
-        DEPENDS "${gemm_source}"
-        VERBATIM)
-    add_custom_target(mathurgy-gpu-shaders DEPENDS "${shader_dir}/gemm.dxil" "${shader_dir}/gemm.spv")
+    set(shader_outputs)
+    foreach(shader gemm layer_norm)
+        set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.slang")
+        set(dxil "${shader_dir}/${shader}.dxil")
+        set(spirv "${shader_dir}/${shader}.spv")
+        add_custom_command(
+            OUTPUT "${dxil}" "${spirv}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
+            COMMAND "${SLANGC_EXECUTABLE}" "${source}" -entry main -stage compute
+                    -target dxil -profile sm_6_6 -o "${dxil}"
+            COMMAND "${SLANGC_EXECUTABLE}" "${source}" -entry main -stage compute
+                    -target spirv -profile spirv_1_5 -o "${spirv}"
+            DEPENDS "${source}"
+            VERBATIM)
+        list(APPEND shader_outputs "${dxil}" "${spirv}")
+    endforeach()
+    add_custom_target(mathurgy-gpu-shaders DEPENDS ${shader_outputs})
     add_executable(mathurgy-qualify-d3d12 tools/gpu/d3d12.cpp)
     add_executable(mathurgy-qualify-vulkan tools/gpu/vulkan.cpp)
-    add_library(mathurgy-d3d12 STATIC src/d3d12/gemm.cpp)
-    add_library(mathurgy-vulkan STATIC src/vulkan/gemm.cpp)
+    add_library(mathurgy-d3d12 STATIC src/d3d12/runtime.cpp)
+    add_library(mathurgy-vulkan STATIC src/vulkan/runtime.cpp)
     target_link_libraries(mathurgy-d3d12 PRIVATE d3d12 dxgi)
     target_link_libraries(mathurgy-vulkan PRIVATE Vulkan::Vulkan)
     foreach(target mathurgy-d3d12 mathurgy-vulkan)
