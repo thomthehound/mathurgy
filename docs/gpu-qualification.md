@@ -177,7 +177,16 @@ These measurements establish a baseline for future optimization, not a hardware 
 
 ## Resident representation conversion
 
-The packed FP16 experiment composes FP32-to-FP16 packing with explicit zero padding, a cooperative contraction, and FP32 cropping in one native batch. Exact packed encodings are compared with the numerical core, including normal halfway cases and zero padding. The bounded contraction is compared with the independently rounded operands; input-conversion error is reported separately against the original FP32 inputs. No intermediate host transfer is required for execution. Physical qualification is outstanding.
+The packed FP16 experiment composes FP32-to-FP16 packing with explicit zero padding, a cooperative contraction, and FP32 cropping in one native batch. Exact packed encodings are compared with the numerical core, including normal halfway cases and zero padding. The bounded contraction is compared with the independently rounded operands; input-conversion error is reported separately against the original FP32 inputs. No intermediate host transfer is required for execution. The four resident cases passed on the physical Vulkan adapter with exact packed encodings and zero padding.
+
+| M, K, N | Maximum contraction error | Maximum input-conversion error |
+| --- | ---: | ---: |
+| 1, 1, 1 | 0 | 0.00193906 |
+| 17, 19, 33 | 4.76837e-7 | 0.00674319 |
+| 65, 31, 97 | 3.33786e-6 | 0.0108802 |
+| 257, 96, 384 | 1.19209e-5 | 0.0123143 |
+
+The full-range conversion implementation uses integer encoding operations with round-to-nearest-even, gradual underflow, signed zeros, infinities and canonical quiet NaNs. Both GPU targets qualify FP16 and BF16 independently of native narrow arithmetic support. Qualification expands every 16-bit encoding and tests narrowing at representable values, finite rounding boundaries and adjacent FP32 encodings, with explicit padding. Conversion returns encodings rather than exception flags. Physical qualification of the full-range implementation is outstanding.
 
 ## Shader inspection
 

@@ -4,6 +4,7 @@
 #include "optimizer_cases.hpp"
 #include "model_cases.hpp"
 #include "checkpoint_cases.hpp"
+#include "conversion_cases.hpp"
 
 int main(int argc, char** argv) {
     using namespace mathurgy;
@@ -20,6 +21,12 @@ int main(int argc, char** argv) {
         if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-d3d12 <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --list | --capabilities <adapter-index>");
         const std::filesystem::path shaders(argv[1]);
         d3d12::device device(adapter_index(argv[2]));
+        auto pack_fp16 = device.create_pipeline(read_shader(shaders / "pack_fp16.dxil"), {1, 1});
+        auto unpack_fp16 = device.create_pipeline(read_shader(shaders / "unpack_fp16.dxil"), {1, 1});
+        auto pack_bf16 = device.create_pipeline(read_shader(shaders / "pack_bf16.dxil"), {1, 1});
+        auto unpack_bf16 = device.create_pipeline(read_shader(shaders / "unpack_bf16.dxil"), {1, 1});
+        qualify_conversion(device, pack_fp16, unpack_fp16, format::fp16);
+        qualify_conversion(device, pack_bf16, unpack_bf16, format::bf16);
         auto contraction = device.create_pipeline(read_shader(shaders / "gemm.dxil"), {2, 1});
         auto norm = device.create_pipeline(read_shader(shaders / "layer_norm.dxil"), {1, 1});
         auto affine = device.create_pipeline(read_shader(shaders / "affine_norm.dxil"), {3, 1});

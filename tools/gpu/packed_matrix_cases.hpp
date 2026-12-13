@@ -79,8 +79,8 @@ inline void qualify_packed_matrix(unsigned adapter, const std::filesystem::path&
         device.begin();
         device.copy(ha, da); device.copy(hb, db);
         device.copy(sa, pa); device.copy(sb, pb); device.copy(sc, dc); device.copy(sp, pc);
-        gpu::pack_fp16(device, pack, d.rows, d.inner, p.rows, p.inner, da, pa);
-        gpu::pack_fp16(device, pack, d.inner, d.cols, p.inner, p.cols, db, pb);
+        gpu::pack_narrow(device, pack, d.rows, d.inner, p.rows, p.inner, da, pa);
+        gpu::pack_narrow(device, pack, d.inner, d.cols, p.inner, p.cols, db, pb);
         auto& kernel = geometry == cooperative_geometry::blocked ? blocked : single;
         gpu::cooperative_fp16(device, kernel, p, geometry, pa, pb, pc);
         gpu::crop_fp32(device, crop, d.rows, d.cols, p.rows, p.cols, pc, dc);

@@ -5,20 +5,34 @@ namespace mathurgy::gpu {
 
 enum class cooperative_geometry { single, blocked };
 
-// Packed matrices have row-major storage, with explicit zero-padded extents.
-// The current conversion contract covers finite values rounding to normal FP16 or zero;
-// full exceptional-value and subnormal semantics require separate qualification.
+// The selected conversion pipeline specifies binary16 or bfloat16.
+// Packed rows contain two encodings per uint, with explicit zero padding.
+// Conversion returns encodings, not per-element exception flags.
 template<class Device, class Pipeline, class Buffer>
-void pack_fp16(Device& device, Pipeline& pipeline, unsigned rows, unsigned cols,
+void pack_narrow(Device& device, Pipeline& pipeline, unsigned rows, unsigned cols,
                unsigned padded_rows, unsigned padded_cols, Buffer& input, Buffer& output) {
     if (!rows || !cols || padded_rows < rows || padded_cols < cols ||
-        padded_rows % 16 || padded_cols % 16 || padded_rows > 65535u * 4 ||
+        padded_cols % 2 || padded_rows > 65535u * 4 ||
         padded_cols > 65535u * 64 || input.size() != matrix_bytes(rows, cols) ||
         output.size() != matrix_bytes(padded_rows, padded_cols) / 2)
-        throw std::invalid_argument("invalid FP16 packing dimensions");
+        throw std::invalid_argument("invalid narrow packing dimensions");
     Buffer* reads[]{&input};
     Buffer* writes[]{&output};
     device.dispatch(pipeline, {(padded_cols + 63) / 64, (padded_rows + 3) / 4}, reads, writes,
+                    {rows, cols, padded_rows, padded_cols});
+}
+
+template<class Device, class Pipeline, class Buffer>
+void unpack_narrow(Device& device, Pipeline& pipeline, unsigned rows, unsigned cols,
+                   unsigned padded_rows, unsigned padded_cols, Buffer& input, Buffer& output) {
+    if (!rows || !cols || rows > padded_rows || cols > padded_cols || padded_cols % 2 ||
+        rows > 65535u * 4 || cols > 65535u * 64 ||
+        input.size() != matrix_bytes(padded_rows, padded_cols) / 2 ||
+        output.size() != matrix_bytes(rows, cols))
+        throw std::invalid_argument("invalid narrow unpacking dimensions");
+    Buffer* reads[]{&input};
+    Buffer* writes[]{&output};
+    device.dispatch(pipeline, {(cols + 63) / 64, (rows + 3) / 4}, reads, writes,
                     {rows, cols, padded_rows, padded_cols});
 }
 

@@ -58,7 +58,7 @@ For the optional Vulkan cooperative-matrix experiment:
 cmake -S . -B build-gpu -DMATHURGY_COOPERATIVE_MATRIX_QUALIFICATION=ON
 cmake --build build-gpu --config Release --parallel
 if ($LASTEXITCODE -ne 0) { throw "GPU build failed" }
-foreach ($shader in @("cooperative_fp16", "cooperative_fp16_reference", "cooperative_int8", "cooperative_fp16_blocked", "cooperative_int8_blocked", "gemm_int8", "pack_fp16", "crop_fp32")) {
+foreach ($shader in @("cooperative_fp16", "cooperative_fp16_reference", "cooperative_int8", "cooperative_fp16_blocked", "cooperative_int8_blocked", "gemm_int8", "pack_fp16", "unpack_fp16", "pack_bf16", "unpack_bf16", "crop_fp32")) {
     spirv-val --target-env vulkan1.4 "build-gpu/shaders/$shader.spv"
     if ($LASTEXITCODE -ne 0) { throw "SPIR-V validation failed" }
 }
@@ -67,7 +67,7 @@ foreach ($shader in @("cooperative_fp16", "cooperative_fp16_reference", "coopera
 .\build-gpu\Release\mathurgy-qualify-vulkan.exe --matrix-packed build-gpu/shaders 0
 ```
 
-This experiment requires the detected FP16/FP32 cooperative matrix configuration and explicitly enables its device features. It compares exact contractions of representable FP16 values with equivalent FP32 contractions, including resident execution timings. It excludes input conversion and upload, and does not change the optimizer precision contract. The experiment uses Slang and an independent GLSL control compiled with glslang from the Vulkan SDK. The exact diagnostic contract failed on the physical adapter. Use `--matrix-bounded` in place of `--matrix` to explicitly test a separate FP32-style componentwise error envelope before timing. Exact discrepancies are still reported; the exact contract remains unchanged. Bounded cooperative execution passed on the physical adapter; exact floating-point execution remains unqualified. The separate signed INT8/INT32 experiment passed exact integer qualification. Both matrix experiments also compare a register-blocked variant on compatible dimensions; both variants passed on the physical adapter. The resident packing and cropping experiment exercises arbitrary logical extents with explicit FP16 conversion; its physical qualification is outstanding.
+This experiment requires the detected FP16/FP32 cooperative matrix configuration and explicitly enables its device features. It compares exact contractions of representable FP16 values with equivalent FP32 contractions, including resident execution timings. It excludes input conversion and upload, and does not change the optimizer precision contract. The experiment uses Slang and an independent GLSL control compiled with glslang from the Vulkan SDK. The exact diagnostic contract failed on the physical adapter. Use `--matrix-bounded` in place of `--matrix` to explicitly test a separate FP32-style componentwise error envelope before timing. Exact discrepancies are still reported; the exact contract remains unchanged. Bounded cooperative execution passed on the physical adapter; exact floating-point execution remains unqualified. The separate signed INT8/INT32 experiment passed exact integer qualification. Both matrix experiments also compare a register-blocked variant on compatible dimensions; both variants passed on the physical adapter. The resident packing and cropping experiment exercises arbitrary logical extents with explicit FP16 conversion; the initial FP16 resident conversion path passed on Vulkan. Full-range FP16/BF16 packing and unpacking use integer encodings on both APIs and await physical qualification.
 
 ## Physical AIE qualification
 
