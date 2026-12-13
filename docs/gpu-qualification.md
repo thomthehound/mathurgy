@@ -1,0 +1,34 @@
+# GPU qualification
+
+## FP32 tiled contraction — 2026-12-13
+
+Physical device: AMD Radeon 8060S integrated GPU (PCI 1002:1586), driver 26.11.2 (LLPC), Vulkan device API 1.4.359.
+
+| Tool | Version |
+| --- | --- |
+| MSVC x64 | 19.51.36263 |
+| Windows SDK | 10.0.28000.0 |
+| CMake | 4.5.1 |
+| Vulkan SDK | 1.4.363.1 |
+| Slang | 2026.17-25-gc7954ebd1 |
+| SPIR-V Tools | 2026.4 |
+| DXC | 1.9 (1.8.2505.32) |
+
+Release builds of both qualification executables and the shader targets succeeded. The host numerical test passed; SPIR-V validation for Vulkan 1.4 passed. Both native executables selected the physical Radeon adapter.
+
+| M | K | N | D3D12 maximum absolute error | Vulkan maximum absolute error |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 1 | 0 | 0 |
+| 17 | 19 | 33 | 0 | 0 |
+| 33 | 96 | 17 | 0 | 0 |
+| 37 | 384 | 96 | 8.04475e-6 | 8.04475e-6 |
+| 29 | 96 | 384 | 2.97184e-6 | 2.97184e-6 |
+| 23 | 9 | 96 | 4.28695e-7 | 4.28695e-7 |
+
+All six cases passed on each API against the independent host reference. Matching reported maxima do not establish elementwise bitwise equality.
+
+## Shader inspection
+
+Both intermediate representations specify 16-by-16 workgroups, two 256-element FP32 shared-memory tiles (2048 bytes total), two workgroup barriers per outer tile iteration, and matching 16-byte dimension layouts. DXIL expands the inner loop into 16 multiply/add pairs with fast-math flags; SPIR-V retains an inner loop with an explicit unroll hint and separate floating-point multiply and add operations.
+
+These observations concern intermediate representations, not final machine instructions. No throughput, register allocation, occupancy, memory bandwidth or dispatch latency has been qualified.

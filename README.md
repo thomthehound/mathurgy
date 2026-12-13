@@ -12,7 +12,7 @@ Mathurgy separates numerical semantics from execution representation and physica
 - AIE architecture capability selection for block-floating-point execution.
 - Native Direct3D 12 and Vulkan FP32 matrix-multiplication qualification instruments with a shared tiled Slang kernel and an independent host reference.
 
-The reference implementation runs on the host. Physical GPU qualification remains outstanding. The host reference and device kernels are qualified separately. General numerical compiler lowering is not implemented.
+The reference implementation runs on the host. The host reference and device kernels are qualified separately. Initial FP32 contraction qualification passed on the Radeon 8060S using both GPU APIs; see [GPU qualification results](docs/gpu-qualification.md). General numerical compiler lowering is not implemented.
 
 ## Build and qualify
 
