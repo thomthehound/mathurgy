@@ -119,6 +119,10 @@ struct device::implementation {
     ComPtr<ID3D12Fence> fence;
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> commands;
+    ComPtr<ID3D12QueryHeap> timestamps;
+    ComPtr<ID3D12Resource> timestamp_readback;
+    UINT64 timestamp_frequency = 0;
+    bool timed = false;
     UINT64 fence_value = 0;
     bool recording = false;
 
@@ -218,11 +222,34 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
     return pipeline(std::move(result));
 }
 
-void device::begin() {
+void device::begin(bool timed) {
     if (impl->recording) throw std::logic_error("recording already active");
+    if (timed && !impl->timestamps) {
+        check(impl->queue->GetTimestampFrequency(&impl->timestamp_frequency), "GetTimestampFrequency");
+        if (!impl->timestamp_frequency) throw std::runtime_error("queue timestamps unavailable");
+        D3D12_QUERY_HEAP_DESC desc{};
+        desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+        desc.Count = 2;
+        check(impl->device->CreateQueryHeap(&desc, IID_PPV_ARGS(&impl->timestamps)), "CreateQueryHeap");
+        impl->timestamp_readback = make_resource(impl->device.Get(), 2 * sizeof(UINT64),
+                                                D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    }
     check(impl->allocator->Reset(), "Reset command allocator");
     check(impl->commands->Reset(impl->allocator.Get(), nullptr), "Reset command list");
     impl->recording = true;
+    impl->timed = timed;
+    if (timed) impl->commands->EndQuery(impl->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+}
+
+double device::elapsed_ms() const {
+    if (impl->recording || !impl->timed) throw std::logic_error("no completed timed batch");
+    const D3D12_RANGE range{0, 2 * sizeof(UINT64)}, empty{0, 0};
+    void* mapped{};
+    check(impl->timestamp_readback->Map(0, &range, &mapped), "Map timestamps");
+    UINT64 values[2];
+    std::memcpy(values, mapped, sizeof(values));
+    impl->timestamp_readback->Unmap(0, &empty);
+    return double(values[1] - values[0]) * 1000.0 / double(impl->timestamp_frequency);
 }
 
 void device::copy(buffer& source, buffer& destination) {
@@ -282,6 +309,11 @@ void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* co
 
 void device::submit() {
     impl->require_recording();
+    if (impl->timed) {
+        impl->commands->EndQuery(impl->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+        impl->commands->ResolveQueryData(impl->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
+                                         0, 2, impl->timestamp_readback.Get(), 0);
+    }
     check(impl->commands->Close(), "Close command list");
     ID3D12CommandList* lists[]{impl->commands.Get()};
     impl->queue->ExecuteCommandLists(1, lists);

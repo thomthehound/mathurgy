@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -15,7 +16,7 @@ namespace mathurgy::qualification {
 
 template<class Device, class Pipeline>
 void qualify_checkpoint(Device& device, gpu::optimizer_pipelines<Pipeline> kernels,
-                        const std::filesystem::path& path) {
+                        const std::filesystem::path& path, bool benchmark) {
     using gpu::memory;
     using host = std::span<const float>;
     using linear = gpu::linear_parameters<host>;
@@ -103,21 +104,64 @@ void qualify_checkpoint(Device& device, gpu::optimizer_pipelines<Pipeline> kerne
         rg.read(std::as_writable_bytes(std::span(actual_raw)));
         ru.read(std::as_writable_bytes(std::span(actual_update)));
         rl.read(std::as_writable_bytes(std::span(actual_log)));
-        double maximum = 0, log_error = 0;
-        for (unsigned c = 0; c < 3; ++c) {
-            const double error = std::abs(double(actual_log[c]) - expected_log[c]);
-            if (!std::isfinite(error) || error > 1e-4)
-                throw std::runtime_error("checkpoint log scale mismatch");
-            log_error = std::max(log_error, error);
-        }
-        for (std::size_t j = 0; j < actual_raw.size(); ++j) {
-            if (actual_raw[j] != expected_raw[j])
-                throw std::runtime_error("checkpoint raw gradient mismatch");
-            const double error = std::abs(double(actual_update[j]) - expected_update[j]) /
-                                 std::exp(double(expected_log[j % 3]));
-            if (!std::isfinite(error) || error > 2e-4)
-                throw std::runtime_error("checkpoint proposal mismatch");
-            maximum = std::max(maximum, error);
+        const auto verify = [&] {
+            double maximum = 0, log_error = 0;
+            for (unsigned c = 0; c < 3; ++c) {
+                const double error = std::abs(double(actual_log[c]) - expected_log[c]);
+                if (!std::isfinite(error) || error > 1e-4)
+                    throw std::runtime_error("checkpoint log scale mismatch");
+                log_error = std::max(log_error, error);
+            }
+            for (std::size_t j = 0; j < actual_raw.size(); ++j) {
+                if (actual_raw[j] != expected_raw[j])
+                    throw std::runtime_error("checkpoint raw gradient mismatch");
+                const double error = std::abs(double(actual_update[j]) - expected_update[j]) /
+                                     std::exp(double(expected_log[j % 3]));
+                if (!std::isfinite(error) || error > 2e-4)
+                    throw std::runtime_error("checkpoint proposal mismatch");
+                maximum = std::max(maximum, error);
+            }
+            return std::pair{maximum, log_error};
+        };
+        const auto [maximum, log_error] = verify();
+        if (benchmark && i + 1 == steps) {
+            // Replay the final qualified input with fixed history and resident parameters.
+            // No gradient upload or result readback is included in the measured interval.
+            using clock = std::chrono::steady_clock;
+            constexpr unsigned warmups = 3, samples = 21;
+            std::array<double, samples> gpu_ms{}, host_ms{};
+            for (unsigned sample = 0; sample < warmups + samples; ++sample) {
+                const auto start = clock::now();
+                device.begin(true);
+                model.record(dg, pg, pu, dp, log, next_pg, next_log, next_pu);
+                device.submit();
+                const auto end = clock::now();
+                const auto elapsed = device.elapsed_ms();
+                if (!std::isfinite(elapsed) || elapsed <= 0)
+                    throw std::runtime_error("invalid GPU timestamp interval");
+                if (sample >= warmups) {
+                    gpu_ms[sample - warmups] = elapsed;
+                    host_ms[sample - warmups] = std::chrono::duration<double, std::milli>(end - start).count();
+                }
+            }
+            device.begin();
+            device.copy(next_pg, rg); device.copy(next_pu, ru); device.copy(next_log, rl);
+            device.submit();
+            rg.read(std::as_writable_bytes(std::span(actual_raw)));
+            ru.read(std::as_writable_bytes(std::span(actual_update)));
+            rl.read(std::as_writable_bytes(std::span(actual_log)));
+            verify();
+            std::sort(gpu_ms.begin(), gpu_ms.end());
+            std::sort(host_ms.begin(), host_ms.end());
+            const auto report = [](const char* label, const auto& values) {
+                std::cout << label << " ms: min " << values.front()
+                          << ", median " << values[values.size() / 2]
+                          << ", max " << values.back() << '\n';
+            };
+            std::cout << "Resident optimizer replay: " << rows << " rows, width " << width
+                      << ", " << warmups << " warmups, " << samples << " samples\n";
+            report("GPU queue interval", gpu_ms);
+            report("Host record + submit + wait", host_ms);
         }
         std::swap(pg, next_pg); std::swap(pu, next_pu); std::swap(log, next_log);
         std::cout << "Checkpoint optimizer step " << i + 1

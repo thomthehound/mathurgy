@@ -45,7 +45,9 @@ public:
     device& operator=(const device&) = delete;
     buffer allocate(std::size_t bytes, gpu::memory kind);
     pipeline create_pipeline(std::span<const char> shader, gpu::bindings layout);
-    void begin();
+    // Timed batches measure the native queue interval; results are valid after submit.
+    void begin(bool timed = false);
+    double elapsed_ms() const;
     void copy(buffer& source, buffer& destination);
     // Read-only buffers may repeat; writable buffers may not alias other bindings.
     void dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,

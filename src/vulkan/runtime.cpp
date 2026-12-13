@@ -169,6 +169,10 @@ struct device::implementation {
     VkCommandPool command_pool{};
     VkCommandBuffer commands{};
     VkFence fence{};
+    VkQueryPool timestamps{};
+    uint32_t timestamp_bits{};
+    float timestamp_period{};
+    bool timed = false;
     std::unique_ptr<allocation> parameters;
     VkDeviceSize uniform_stride{};
     VkDeviceSize storage_limit{};
@@ -179,6 +183,7 @@ struct device::implementation {
     ~implementation() {
         if (!device) return;
         parameters.reset();
+        if (timestamps) vkDestroyQueryPool(device, timestamps, nullptr);
         if (fence) vkDestroyFence(device, fence, nullptr);
         if (command_pool) vkDestroyCommandPool(device, command_pool, nullptr);
         if (descriptor_pool) vkDestroyDescriptorPool(device, descriptor_pool, nullptr);
@@ -212,6 +217,8 @@ struct device::implementation {
         while (family < count && (!(families[family].queueFlags & VK_QUEUE_COMPUTE_BIT) ||
                                   families[family].queueCount == 0)) ++family;
         if (family == count) throw std::runtime_error("compute queue unavailable");
+        timestamp_bits = families[family].timestampValidBits;
+        timestamp_period = props.limits.timestampPeriod;
         const float priority = 1.f;
         VkDeviceQueueCreateInfo queue_info{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
         queue_info.queueFamilyIndex = family;
@@ -336,8 +343,16 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
     return pipeline(std::move(result));
 }
 
-void device::begin() {
+void device::begin(bool timed) {
     if (impl->recording) throw std::logic_error("recording already active");
+    if (timed && !impl->timestamps) {
+        if (!impl->timestamp_bits || !(impl->timestamp_period > 0))
+            throw std::runtime_error("queue timestamps unavailable");
+        VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        info.queryCount = 2;
+        check(vkCreateQueryPool(impl->device, &info, nullptr, &impl->timestamps), "vkCreateQueryPool");
+    }
     check(vkResetCommandPool(impl->device, impl->command_pool, 0), "vkResetCommandPool");
     check(vkResetDescriptorPool(impl->device, impl->descriptor_pool, 0), "vkResetDescriptorPool");
     impl->used = impl->descriptors_used = 0;
@@ -345,6 +360,22 @@ void device::begin() {
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     check(vkBeginCommandBuffer(impl->commands, &begin), "vkBeginCommandBuffer");
     impl->recording = true;
+    impl->timed = timed;
+    if (timed) {
+        vkCmdResetQueryPool(impl->commands, impl->timestamps, 0, 2);
+        vkCmdWriteTimestamp(impl->commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, impl->timestamps, 0);
+    }
+}
+
+double device::elapsed_ms() const {
+    if (impl->recording || !impl->timed) throw std::logic_error("no completed timed batch");
+    uint64_t values[2]{};
+    check(vkGetQueryPoolResults(impl->device, impl->timestamps, 0, 2, sizeof(values), values,
+                                sizeof(uint64_t), VK_QUERY_RESULT_64_BIT), "vkGetQueryPoolResults");
+    uint64_t ticks = values[1] - values[0];
+    if (impl->timestamp_bits < 64)
+        ticks &= (uint64_t{1} << impl->timestamp_bits) - 1;
+    return double(ticks) * impl->timestamp_period / 1e6;
 }
 
 void device::copy(buffer& source, buffer& destination) {
@@ -413,6 +444,8 @@ void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* co
 
 void device::submit() {
     impl->require_recording();
+    if (impl->timed)
+        vkCmdWriteTimestamp(impl->commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, impl->timestamps, 1);
     check(vkEndCommandBuffer(impl->commands), "vkEndCommandBuffer");
     check(vkResetFences(impl->device, 1, &impl->fence), "vkResetFences");
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};

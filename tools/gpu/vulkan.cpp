@@ -13,7 +13,7 @@ int main(int argc, char** argv) {
             vulkan::list_adapters();
             return 0;
         }
-        if (argc != 3 && argc != 4) throw std::invalid_argument("usage: mathurgy-qualify-vulkan <shader-directory> <adapter-index> [optimizer-fixture] | --list");
+        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vulkan <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --list");
         const std::filesystem::path shaders(argv[1]);
         using model = gpu::graph_optimizer<vulkan::device, vulkan::pipeline>;
         vulkan::device device(adapter_index(argv[2]), model::dispatch_count, model::storage_binding_count);
@@ -37,7 +37,7 @@ int main(int argc, char** argv) {
         const gpu::optimizer_pipelines kernels{contraction, affine, activation, residual, mean,
                       rms, rms_final, features, pool, pool_final, step, apply};
         qualify_model(device, kernels);
-        if (argc == 4) qualify_checkpoint(device, kernels, argv[3]);
+        if (argc >= 4) qualify_checkpoint(device, kernels, argv[3], argc == 5);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

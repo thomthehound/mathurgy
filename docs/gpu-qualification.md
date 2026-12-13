@@ -69,7 +69,17 @@ Three consecutive inferences with 257 vertices, width 96 and deterministic param
 | 2 | 8.50242e-7 | 1.04635e-6 |
 | 3 | 1.18069e-6 | 1.61030e-6 |
 
-Checkpoint-based qualification is separate from this deterministic fixture.
+## Pretrained graph optimizer
+
+A trained width-96 single-block FP32 checkpoint exported on CPU passed three successive inferences over 257 vertices on both physical APIs. The raw masked gradient matched exactly.
+
+| Step | D3D12 maximum scale-normalized proposal error | Vulkan maximum scale-normalized proposal error | Maximum log scale error (both APIs) |
+| ---: | ---: | ---: | ---: |
+| 1 | 2.40772e-6 | 3.89623e-6 | 0 |
+| 2 | 5.14808e-6 | 4.03163e-6 | 1.90735e-6 |
+| 3 | 7.00877e-6 | 4.05859e-6 | 1.90735e-6 |
+
+The qualification limits are 2e-4 for scale-normalized proposal error and 1e-4 for absolute log scale error. This establishes model inference equivalence within those bounds, not physical solver equivalence.
 
 ## Shader inspection
 
