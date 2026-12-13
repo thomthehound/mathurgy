@@ -246,7 +246,16 @@ Grouped allocation qualification creates five nonoverlapping device buffers in o
 
 FP32 vector qualification composes immediate and device-produced coefficient linear combinations, in-place and out-of-place, over offset views in one submission. Dot and sum outputs supply the resident coefficients; intermediate and final vectors, input preservation and guard regions are verified. Sizes 1, 255, 256, 257 and 65537 exercise exact dyadic and bounded ordinary FP32 arithmetic. Empty views record no work. Both physical APIs passed all five vector lengths and preceding numerical suites.
 
-The initial resident FP32 conjugate-gradient qualification solves manufactured diagonally dominant SPD tridiagonal systems of 1, 17, 257 and 1025 rows with nonzero initial guesses. It records bounded batches without intermediate state readback, verifies recursive residual convergence against an independent FP64 true residual and known solution, and tests an initially solved system, negative and zero curvature, an exhausted iteration budget and terminal-state preservation. It also checks resident FP32 residual recomputation against the independent FP64 residual, including continued recurrence after recomputation and initially solved systems. Physical qualification is outstanding.
+The initial resident FP32 conjugate-gradient qualification solves manufactured diagonally dominant SPD tridiagonal systems of 1, 17, 257 and 1025 rows with nonzero initial guesses. It records bounded batches without intermediate state readback, verifies recursive residual convergence against an independent FP64 true residual and known solution, and tests an initially solved system, negative and zero curvature, an exhausted iteration budget and terminal-state preservation. It also checks resident FP32 residual recomputation against the independent FP64 residual, including continued recurrence after recomputation and initially solved systems. Both native APIs passed all eight cases on the Radeon 8060S, with identical reported results and all preceding numerical suites passing.
+
+| Rows | Iterations | Recursive residual squared | Recomputed FP32 residual squared | Independent FP64 residual squared | Maximum solution error |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 0 | 0 | 0 | 0 |
+| 17 | 9 | 4.23710e-11 | 3.66876e-11 | 3.68231e-11 | 8.04663e-7 |
+| 257 | 11 | 2.82924e-11 | 4.19215e-11 | 4.36863e-11 | 8.94070e-7 |
+| 1025 | 11 | 2.51463e-11 | 7.27561e-11 | 7.56681e-11 | 8.34465e-7 |
+
+These manufactured systems qualify the recurrence and diagnostic under ordinary FP32 arithmetic; they do not establish general convergence guarantees or performance.
 
 ## Shader inspection
 
