@@ -54,4 +54,32 @@ void gemm_residual(Device& device, Pipeline& pipeline, dimensions d, Buffer& a, 
     device.dispatch(pipeline, {(d.cols + 15) / 16, (d.rows + 15) / 16}, reads, writes,
                     {d.rows, d.cols, d.inner, 0});
 }
+
+template<class Device, class Pipeline, class Buffer>
+void gemm_three(Device& device, Pipeline& pipeline, std::uint32_t rows, std::uint32_t inner,
+                activation op, Buffer& a, Buffer& b, Buffer& bias, Buffer& output) {
+    if (!rows || rows > 65535u * 4 || !inner || inner > UINT32_MAX - 31 ||
+        op > activation::tanh || a.size() != matrix_bytes(rows, inner) ||
+        b.size() != matrix_bytes(inner, 3) || bias.size() != matrix_bytes(1, 3) ||
+        output.size() != matrix_bytes(rows, 3))
+        throw std::invalid_argument("invalid three-column contraction");
+    Buffer* reads[]{&a, &b, &bias};
+    Buffer* writes[]{&output};
+    device.dispatch(pipeline, {(rows + 3) / 4}, reads, writes,
+                    {rows, 3, inner, static_cast<std::uint32_t>(op)});
+}
+
+template<class Device, class Pipeline, class Buffer>
+void gemv_activation(Device& device, Pipeline& pipeline, std::uint32_t inner, std::uint32_t cols,
+                     activation op, Buffer& a, Buffer& b, Buffer& bias, Buffer& output) {
+    if (!inner || inner > UINT32_MAX - 7 || !cols || cols > 65535u * 32 ||
+        op > activation::tanh || a.size() != matrix_bytes(1, inner) ||
+        b.size() != matrix_bytes(inner, cols) || bias.size() != matrix_bytes(1, cols) ||
+        output.size() != bias.size())
+        throw std::invalid_argument("invalid vector contraction");
+    Buffer* reads[]{&a, &b, &bias};
+    Buffer* writes[]{&output};
+    device.dispatch(pipeline, {(cols + 31) / 32}, reads, writes,
+                    {1, cols, inner, static_cast<std::uint32_t>(op)});
+}
 }

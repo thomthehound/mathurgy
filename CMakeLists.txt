@@ -31,7 +31,7 @@ if(MATHURGY_GPU_QUALIFICATION)
     find_program(SLANGC_EXECUTABLE NAMES slangc REQUIRED)
     set(shader_dir "${CMAKE_CURRENT_BINARY_DIR}/shaders")
     set(shader_outputs)
-    foreach(shader gemm gemm_activation gemm_residual layer_norm affine_norm bias_activation bias_residual csr_mean
+    foreach(shader gemm gemm_activation gemm_residual gemm_three gemv_activation layer_norm affine_norm bias_activation bias_residual csr_mean
                    masked_rms masked_rms_final history_features column_mean column_mean_final step_scale scale_direction)
         set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.slang")
         set(defines)
@@ -53,7 +53,8 @@ if(MATHURGY_GPU_QUALIFICATION)
             set(defines -DMATHURGY_MEAN_FINAL=1)
         endif()
         set(shader_dependencies "${source}")
-        if(shader STREQUAL "gemm_activation" OR shader STREQUAL "bias_activation")
+        if(shader STREQUAL "gemm_activation" OR shader STREQUAL "bias_activation" OR
+           shader STREQUAL "gemm_three" OR shader STREQUAL "gemv_activation")
             list(APPEND shader_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/shaders/activation.slangh")
         endif()
         set(dxil "${shader_dir}/${shader}.dxil")

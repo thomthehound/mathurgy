@@ -23,7 +23,7 @@ struct graph_optimizer_parameters {
 
 template<class Pipeline>
 struct optimizer_pipelines {
-    Pipeline &dense, &affine, &residual, &neighbor_mean;
+    Pipeline &dense, &affine, &residual, &neighbor_mean, &three, &vector;
     Pipeline &rms_partial, &rms_final, &features, &pool_partial, &pool_final, &step, &apply;
 };
 
@@ -168,10 +168,13 @@ public:
         normalize(c, weights.output_norm, a);
         // Preserve normalized features for global pooling.
         linear(rows, width, width, a, weights.direction_in, b, activation::silu);
-        linear(rows, width, 3, b, weights.direction_out, direction, activation::tanh);
+        gemm_three(device, kernels.three, rows, width, activation::tanh,
+                   b, weights.direction_out.weight, weights.direction_out.bias, direction);
         column_mean(device, kernels.pool_partial, kernels.pool_final, rows, width, a, pooled_workspace, pooled);
-        linear(1, width, width, pooled, weights.scale_in, pooled_hidden, activation::silu);
-        linear(1, width, 3, pooled_hidden, weights.scale_out, scale_logits, activation::identity);
+        gemv_activation(device, kernels.vector, width, width, activation::silu,
+                        pooled, weights.scale_in.weight, weights.scale_in.bias, pooled_hidden);
+        gemm_three(device, kernels.three, 1, width, activation::identity,
+                   pooled_hidden, weights.scale_out.weight, weights.scale_out.bias, scale_logits);
         step_scale(device, kernels.step, -20.f, scale_logits, old_log, next_log, scale);
         scale_direction(device, kernels.apply, rows, direction, scale, update);
     }

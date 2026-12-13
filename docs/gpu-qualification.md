@@ -90,6 +90,13 @@ Baseline: 29 dispatches, width 96, 257 rows, pretrained parameters, fixed final-
 | D3D12 | 0.0944 / 0.09576 / 0.09784 | 0.183 / 0.1903 / 0.2541 |
 | Vulkan | 0.08552 / 0.08672 / 0.08824 | 0.1524 / 0.154 / 0.1899 |
 
+Fused contraction epilogues reduce the sequence to 20 dispatches. Both APIs passed the complete numerical qualification and replay with unchanged reported errors.
+
+| API | GPU minimum / median / maximum (ms) | Host record + submit + wait minimum / median / maximum (ms) |
+| --- | --- | --- |
+| D3D12 | 0.08868 / 0.09028 / 0.12928 | 0.1695 / 0.1728 / 0.3493 |
+| Vulkan | 0.07792 / 0.0794 / 0.08124 | 0.1415 / 0.1446 / 0.1788 |
+
 The interval excludes input upload, output readback, pipeline creation and CPU reference evaluation. The host interval includes GPU execution and completion. These are single-graph latency measurements.
 
 ## Shader inspection

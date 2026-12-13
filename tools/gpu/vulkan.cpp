@@ -36,7 +36,10 @@ int main(int argc, char** argv) {
                           contraction, activation);
         auto dense = device.create_pipeline(read_shader(shaders / "gemm_activation.spv"), {3, 1});
         auto dense_residual = device.create_pipeline(read_shader(shaders / "gemm_residual.spv"), {4, 1});
-        const gpu::optimizer_pipelines kernels{dense, affine, dense_residual, mean,
+        auto three = device.create_pipeline(read_shader(shaders / "gemm_three.spv"), {3, 1});
+        auto vector = device.create_pipeline(read_shader(shaders / "gemv_activation.spv"), {3, 1});
+        qualify_narrow_contractions(device, three, vector);
+        const gpu::optimizer_pipelines kernels{dense, affine, dense_residual, mean, three, vector,
                       rms, rms_final, features, pool, pool_final, step, apply};
         qualify_model(device, kernels);
         if (argc >= 4) qualify_checkpoint(device, kernels, argv[3], argc == 5);

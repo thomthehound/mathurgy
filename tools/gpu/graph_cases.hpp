@@ -39,6 +39,55 @@ inline void compare_values(const char* label, std::span<const float> actual,
 }
 
 template<class Device, class Pipeline>
+void qualify_narrow_contractions(Device& device, Pipeline& three, Pipeline& vector) {
+    using gpu::memory;
+    using gpu::activation;
+    const auto test = [&](unsigned rows, unsigned inner, unsigned cols, activation op) {
+        std::vector<float> a(rows * inner), b(inner * cols), bias(cols);
+        for (unsigned i = 0; i < a.size(); ++i) a[i] = float(int(i % 23) - 11) / 16.f;
+        for (unsigned i = 0; i < b.size(); ++i) b[i] = float(int((i * 7 + i / 3) % 29) - 14) / 32.f;
+        for (unsigned i = 0; i < cols; ++i) bias[i] = float(int(i % 7) - 3) / 16.f;
+        std::vector<float> actual(rows * cols, std::numeric_limits<float>::quiet_NaN());
+        const auto stage = [&](const auto& values) {
+            auto bytes = std::as_bytes(std::span(values));
+            auto result = device.allocate(bytes.size(), memory::upload);
+            result.write(bytes);
+            return result;
+        };
+        auto ha = stage(a), hb = stage(b), hc = stage(bias), seed = stage(actual);
+        auto da = device.allocate(ha.size(), memory::device);
+        auto db = device.allocate(hb.size(), memory::device);
+        auto dc = device.allocate(hc.size(), memory::device);
+        auto out = device.allocate(seed.size(), memory::device);
+        auto readback = device.allocate(out.size(), memory::readback);
+        device.begin();
+        device.copy(ha, da); device.copy(hb, db); device.copy(hc, dc); device.copy(seed, out);
+        if (cols == 3)
+            gpu::gemm_three(device, three, rows, inner, op, da, db, dc, out);
+        else
+            gpu::gemv_activation(device, vector, inner, cols, op, da, db, dc, out);
+        device.copy(out, readback);
+        device.submit();
+        readback.read(std::as_writable_bytes(std::span(actual)));
+        std::vector<double> expected(actual.size());
+        for (unsigned r = 0; r < rows; ++r)
+            for (unsigned c = 0; c < cols; ++c) {
+                double sum = bias[c];
+                for (unsigned k = 0; k < inner; ++k)
+                    sum += double(a[r * inner + k]) * b[k * cols + c];
+                expected[r * cols + c] = reference_activation(sum, op);
+            }
+        const std::string label = std::to_string(rows) + "x" + std::to_string(inner) +
+            " * " + std::to_string(inner) + "x" + std::to_string(cols) + " specialized contraction";
+        compare_values(label.c_str(), actual, expected, 2e-5);
+    };
+    test(5, 97, 3, activation::tanh);
+    test(1, 7, 35, activation::silu);
+    test(1, 97, 65, activation::silu);
+    test(1, 7, 3, activation::identity);
+}
+
+template<class Device, class Pipeline>
 void qualify_graph(Device& device, Pipeline& gemm, Pipeline& norm, Pipeline& activate,
                    Pipeline& residual, Pipeline& mean) {
     using gpu::memory;
