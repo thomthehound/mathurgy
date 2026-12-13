@@ -1,5 +1,6 @@
 #pragma once
 #include <mathurgy/gpu/gemm.hpp>
+#include <mathurgy/gpu/kernels.hpp>
 
 namespace mathurgy::gpu {
 
@@ -41,7 +42,8 @@ template<class Device, class Pipeline, class Buffer>
 void cooperative_fp16(Device& device, Pipeline& pipeline, dimensions d,
                       cooperative_geometry geometry, Buffer& a, Buffer& b, Buffer& c) {
     const unsigned alignment = geometry == cooperative_geometry::blocked ? 32 : 16;
-    const unsigned tile = geometry == cooperative_geometry::blocked ? 64 : 16;
+    const unsigned tile = specification(geometry == cooperative_geometry::blocked ?
+        kernel::cooperative_fp16_blocked : kernel::cooperative_fp16).spirv_tile;
     if (!valid_dispatch(d, tile) || d.rows % alignment || d.cols % alignment || d.inner % 16 ||
         a.size() != matrix_bytes(d.rows, d.inner) / 2 ||
         b.size() != matrix_bytes(d.inner, d.cols) / 2 ||

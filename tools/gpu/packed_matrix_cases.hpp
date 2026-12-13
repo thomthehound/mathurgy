@@ -14,10 +14,10 @@ inline void qualify_packed_matrix(unsigned adapter, const std::filesystem::path&
     using gpu::memory;
     using gpu::cooperative_geometry;
     vulkan::device device(adapter, 4, 9, vulkan::matrix_arithmetic::fp16);
-    auto pack = device.create_pipeline(read_shader(shaders / "pack_fp16.spv"), {1, 1});
-    auto crop = device.create_pipeline(read_shader(shaders / "crop_fp32.spv"), {1, 1});
-    auto single = device.create_pipeline(read_shader(shaders / "cooperative_fp16.spv"), {2, 1}, 32);
-    auto blocked = device.create_pipeline(read_shader(shaders / "cooperative_fp16_blocked.spv"), {2, 1}, 32);
+    auto pack = device.create_pipeline(gpu::kernel::pack_fp16, shaders);
+    auto crop = device.create_pipeline(gpu::kernel::crop_fp32, shaders);
+    auto single = device.create_pipeline(gpu::kernel::cooperative_fp16, shaders);
+    auto blocked = device.create_pipeline(gpu::kernel::cooperative_fp16_blocked, shaders);
     const auto stage = [&](const auto& values) {
         auto bytes = std::as_bytes(std::span(values));
         auto result = device.allocate(bytes.size(), memory::upload);

@@ -13,10 +13,10 @@ namespace mathurgy::qualification {
 inline void qualify_cooperative_fp16(unsigned adapter, const std::filesystem::path& shaders, bool bounded) {
     using gpu::memory;
     vulkan::device device(adapter, 1, 3, vulkan::matrix_arithmetic::fp16);
-    auto ordinary = device.create_pipeline(read_shader(shaders / "gemm.spv"), {2, 1});
-    auto matrix = device.create_pipeline(read_shader(shaders / "cooperative_fp16.spv"), {2, 1}, 32);
+    auto ordinary = device.create_pipeline(gpu::kernel::gemm, shaders);
+    auto matrix = device.create_pipeline(gpu::kernel::cooperative_fp16, shaders);
     auto reference = device.create_pipeline(read_shader(shaders / "cooperative_fp16_reference.spv"), {2, 1}, 32);
-    auto blocked = device.create_pipeline(read_shader(shaders / "cooperative_fp16_blocked.spv"), {2, 1}, 32);
+    auto blocked = device.create_pipeline(gpu::kernel::cooperative_fp16_blocked, shaders);
     // Exact half encodings with corresponding FP32 values, including both signs and zero.
     constexpr std::array<std::uint16_t, 9> half{0xc000, 0xbe00, 0xbc00, 0xb800, 0,
                                                 0x3800, 0x3c00, 0x3e00, 0x4000};

@@ -12,6 +12,7 @@
 #include <string>
 #include <utility>
 #include <mathurgy/d3d12/runtime.hpp>
+#include "../gpu/shader_file.hpp"
 
 using Microsoft::WRL::ComPtr;
 namespace mathurgy::d3d12 {
@@ -273,6 +274,14 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
     check(impl->device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&result->state)),
           "CreateComputePipelineState");
     return pipeline(std::move(result));
+}
+
+pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& shaders) {
+    const auto spec = gpu::specification(id);
+    if (spec.family != gpu::kernel_family::common)
+        throw std::invalid_argument("kernel unavailable on D3D12");
+    const auto code = gpu::detail::read_shader(shaders / (std::string(spec.name) + ".dxil"));
+    return create_pipeline(code, spec.layout);
 }
 
 void device::begin(bool timed) {

@@ -10,9 +10,9 @@ namespace mathurgy::qualification {
 inline void qualify_cooperative_int8(unsigned adapter, const std::filesystem::path& shaders) {
     using gpu::memory;
     vulkan::device device(adapter, 1, 3, vulkan::matrix_arithmetic::int8);
-    auto scalar = device.create_pipeline(read_shader(shaders / "gemm_int8.spv"), {2, 1});
-    auto cooperative = device.create_pipeline(read_shader(shaders / "cooperative_int8.spv"), {2, 1}, 32);
-    auto blocked = device.create_pipeline(read_shader(shaders / "cooperative_int8_blocked.spv"), {2, 1}, 32);
+    auto scalar = device.create_pipeline(gpu::kernel::gemm_int8, shaders);
+    auto cooperative = device.create_pipeline(gpu::kernel::cooperative_int8, shaders);
+    auto blocked = device.create_pipeline(gpu::kernel::cooperative_int8_blocked, shaders);
     const auto stage = [&](const auto& values) {
         auto bytes = std::as_bytes(std::span(values));
         auto result = device.allocate(bytes.size(), memory::upload);
@@ -79,7 +79,7 @@ inline void qualify_cooperative_int8(unsigned adapter, const std::filesystem::pa
         device.copy(ha, da); device.copy(hb, db);
         device.submit();
 
-        const auto run = [&](const char* label, vulkan::pipeline& kernel, unsigned tile = 16) {
+        const auto run = [&](const char* label, vulkan::pipeline& kernel, unsigned tile) {
             const auto record = [&] {
                 vulkan::buffer* reads[]{&da, &db};
                 vulkan::buffer* writes[]{&output};
@@ -124,10 +124,11 @@ inline void qualify_cooperative_int8(unsigned adapter, const std::filesystem::pa
             }
             std::cout << '\n';
         };
-        run("Scalar INT8/INT32", scalar);
-        run("Cooperative INT8/INT32", cooperative);
+        run("Scalar INT8/INT32", scalar, gpu::specification(gpu::kernel::gemm_int8).spirv_tile);
+        run("Cooperative INT8/INT32", cooperative, gpu::specification(gpu::kernel::cooperative_int8).spirv_tile);
         if (d.rows % 32 == 0 && d.cols % 32 == 0)
-            run("Cooperative blocked INT8/INT32", blocked, 64);
+            run("Cooperative blocked INT8/INT32", blocked,
+                gpu::specification(gpu::kernel::cooperative_int8_blocked).spirv_tile);
     };
     test({16, 16, 16}, pattern::zero, false);
     test({16, 16, 16}, pattern::left_identity, false);

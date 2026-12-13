@@ -2,6 +2,10 @@
 
 Mathurgy is a numerical computing and compilation library for heterogeneous systems. It provides reusable numerical algorithms without imposing a universal machine model. Its research mission is to extend the practical computational capabilities of hardware beyond its native numerical instructions, while preserving specified accuracy and minimizing end-to-end cost.
 
+## Goals and scope
+
+Mathurgy develops general numerical facilities, including methods that extend effective precision and computational capabilities beyond native instructions. Domain compositions test the facilities; they do not prescribe the core API. Independent consumers must be able to select numerical representations, operators and execution targets without adopting an unrelated application model. Build and optimize for selected and detected hardware; design contracts that accommodate other architectures without requiring their implementation or presence.
+
 ## Contracts
 
 - Separate mathematical semantics, numerical representation, storage layout and execution placement.
@@ -65,7 +69,7 @@ Application workloads qualify reusable operations and expose missing capabilitie
 
 The native GPU foundation supports dense and sparse contractions, representation conversion, parallel primitives, device-generated dispatch and indexed gradient assembly. The following priorities address its remaining library-level gaps:
 
-1. **Consumer integration.** Separate native library and shader builds from qualification executables. Allow independent target selection. Establish a single authoritative kernel specification for artifact, binding and dispatch geometry selection. Applications should not reproduce qualification-tool pipeline assembly or carry shader paths as part of mathematical operations. Retain direct access to native execution for specialized implementations.
+1. **Consumer integration.** Native library targets and shader builds are independently selectable; qualification executables are optional. The shared kernel catalog specifies artifact identity, binding counts, matrix tile geometry and subgroup requirements. Applications create and retain selected pipelines from a supplied artifact directory without reproducing binding layouts. Raw native shader creation remains available. Complete installed-package exports and artifact deployment contracts before declaring consumer integration complete.
 2. **Storage and execution composition.** Add non-owning typed views with explicit extents, offsets and supported strides; distinguish logical size from allocated capacity, including empty workloads. Extend native submission with explicit completion and resource lifetime, then overlap independent work and reuse recording resources where measured benefit warrants it. Do not make a general scheduler a prerequisite for invoking an operation.
 3. **General numerical operators.** Establish vector arithmetic, layout transformations, elementwise functions, indexed gather and reduction, dense and sparse algebra, and iterative solvers. Keep topology and immutable parameter preparation distinct from numerical evaluation. Generalize incidence-based accumulation where a second consumer establishes its requirements; retain specialized paths for symmetric contributions.
 4. **Numerical representation research.** Qualify accurate and exact accumulation, wide and complex arithmetic, mixed-precision refinement and representation-aware contractions using the host reference and native CPU, GPU and AIE facilities. Maintain separate storage, operation, accumulation and result contracts. Compare conversion and reconstruction costs as part of the workload.

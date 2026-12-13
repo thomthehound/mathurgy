@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 #include <mathurgy/vulkan/runtime.hpp>
+#include "../gpu/shader_file.hpp"
 
 namespace mathurgy::vulkan {
 namespace {
@@ -19,7 +20,7 @@ struct instance {
     VkInstance handle{};
     instance() {
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-        app.pApplicationName = "Mathurgy GPU qualification";
+        app.pApplicationName = "Mathurgy";
         app.apiVersion = VK_API_VERSION_1_4;
         VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         info.pApplicationInfo = &app;
@@ -516,6 +517,12 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
         write.pBufferInfo = &result->buffers[i];
     }
     return pipeline(std::move(result));
+}
+
+pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& shaders) {
+    const auto spec = gpu::specification(id);
+    const auto code = gpu::detail::read_shader(shaders / (std::string(spec.name) + ".spv"));
+    return create_pipeline(code, spec.layout, spec.subgroup_size);
 }
 
 void device::begin(bool timed) {

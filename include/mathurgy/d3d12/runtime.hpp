@@ -1,5 +1,6 @@
 #pragma once
-#include <mathurgy/gpu/runtime.hpp>
+#include <mathurgy/gpu/kernels.hpp>
+#include <filesystem>
 #include <memory>
 #include <span>
 
@@ -41,7 +42,7 @@ class device {
     void bind_dispatch(pipeline& kernel, std::span<buffer* const> reads,
                        std::span<buffer* const> writes, const gpu::constants& constants);
 public:
-    static constexpr unsigned gemm_tile = 32;
+    static constexpr unsigned gemm_tile = gpu::specification(gpu::kernel::gemm).dxil_tile;
     explicit device(unsigned adapter);
     ~device();
     device(const device&) = delete;
@@ -49,6 +50,8 @@ public:
     buffer allocate(std::size_t bytes, gpu::memory kind,
                     gpu::buffer_usage usage = gpu::buffer_usage::storage);
     pipeline create_pipeline(std::span<const char> shader, gpu::bindings layout);
+    // Load a library kernel from the selected backend's shader artifact directory.
+    pipeline create_pipeline(gpu::kernel id, const std::filesystem::path& shaders);
     // Timed batches measure the native queue interval; results are valid after submit.
     void begin(bool timed = false);
     double elapsed_ms() const;

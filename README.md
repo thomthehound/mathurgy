@@ -4,6 +4,13 @@ Numerical computing and compilation for heterogeneous architectures.
 
 Mathurgy separates numerical semantics from execution representation and physical placement for scientific computing, graphics, machine learning and numerical optimization. Direct3D 12, Vulkan, AIE2 (XDNA1), AIE2P (XDNA2) and CPU execution are first-class targets. Mathematical contracts are shared; execution strategies are native to each architecture. The research objective is to make numerical computations practical even on hardware without direct support for their required precision or operations, using representation transformations, mathematical reformulation and hardware-native execution. Mathurgy seeks to exploit the full set of available computational resources, including older instruction sets and specialized accelerators, wherever their measured contribution improves the chosen workload. See [architecture](docs/architecture.md) for library boundaries and implementation milestones.
 
+## Goals
+
+- General numerical operations and representations usable independently of application domains.
+- Native, independently selectable execution targets; no mandatory tensor framework or compiler.
+- Measured algorithm and resource selection under explicit numerical contracts, including methods that exceed native arithmetic capabilities.
+- Reusable library interfaces, with domain compositions serving as qualification workloads rather than defining the core.
+
 ## Implemented
 
 - Binary16, bfloat16, binary32, binary64 and binary80 format descriptors and canonical split encodings.
@@ -35,6 +42,29 @@ ctest --test-dir build --output-on-failure
 
 Continuous integration qualifies the numerical core on Windows and Linux.
 
+## Native library integration
+
+Select only the targets needed by the consumer. For example, from a Windows x64 developer shell with Slang available:
+
+```powershell
+cmake -S . -B build-d3d12 -A x64 -DBUILD_TESTING=OFF -DMATHURGY_D3D12=ON
+cmake --build build-d3d12 --config Release --target mathurgy-d3d12 --parallel
+```
+
+The D3D12 build does not require the Vulkan SDK. Select `MATHURGY_VULKAN=ON` instead for a Vulkan-only library build (Vulkan 1.4 SDK required). Both options may be enabled. With `MATHURGY_GPU_QUALIFICATION=ON`, the backend options default to ON on a fresh configuration; only selected backends build qualification executables.
+
+For a source-tree CMake consumer, set the desired options before `add_subdirectory` and link `mathurgy-d3d12` or `mathurgy-vulkan`. Each library builds its corresponding shader artifacts in its binary directory's `shaders` subdirectory. Deploy the required artifacts alongside the application and supply that directory at pipeline creation:
+
+```cpp
+#include <mathurgy/d3d12/runtime.hpp>
+#include <mathurgy/gpu/gemm.hpp>
+
+mathurgy::d3d12::device device(adapter_index);
+auto contraction = device.create_pipeline(mathurgy::gpu::kernel::gemm, shader_directory);
+```
+
+The kernel catalog supplies the native artifact name and binding layout, including the qualified dense contraction tile geometry. Pipelines are explicitly created and retained by the consumer. Custom shaders can still use the native bytecode interface. Installed-package exports, typed views and asynchronous submissions are subsequent integration work.
+
 ## Physical GPU qualification
 
 From a Windows x64 developer shell with Vulkan 1.4 SDK and Slang available:
@@ -49,7 +79,7 @@ if ($LASTEXITCODE -ne 0) { throw "GPU build failed" }
 .\build-gpu\Release\mathurgy-qualify-vulkan.exe build-gpu/shaders 0
 ```
 
-Select the adapter indices reported for the intended physical GPU; the indices are API-specific. Each executable checks all output elements against an independent double-precision reference with exact fixtures and bounded-error cases. Dependent contractions with persistent weights passed on both physical GPU backends. Mixed-pipeline contraction and row normalization also passed on both APIs. The residual graph block, activations and optimizer-specific operators also passed. Three successive complete graph optimizer inferences passed on both physical APIs using deterministic weights. Checkpoint-backed inference passed on both physical APIs with fused epilogues. Specialized three-column and single-row contractions passed physical qualification through 16385 vertices. Both dense contraction geometries passed physical qualification; D3D12 uses register blocking and Vulkan uses the smaller tile. Use either executable with `--capabilities <adapter-index>` to inspect native arithmetic and matrix capability exposure. Optional native timestamp profiling measures resident inference separately from host recording and completion. The GPU build requires both backends; the reference-only build has no GPU SDK dependency.
+Select the adapter indices reported for the intended physical GPU; the indices are API-specific. Each executable checks all output elements against an independent double-precision reference with exact fixtures and bounded-error cases. Dependent contractions with persistent weights passed on both physical GPU backends. Mixed-pipeline contraction and row normalization also passed on both APIs. The residual graph block, activations and optimizer-specific operators also passed. Three successive complete graph optimizer inferences passed on both physical APIs using deterministic weights. Checkpoint-backed inference passed on both physical APIs with fused epilogues. Specialized three-column and single-row contractions passed physical qualification through 16385 vertices. Both dense contraction geometries passed physical qualification; D3D12 uses register blocking and Vulkan uses the smaller tile. Use either executable with `--capabilities <adapter-index>` to inspect native arithmetic and matrix capability exposure. Optional native timestamp profiling measures resident inference separately from host recording and completion. Qualification supports either selected GPU backend or both; the reference-only build has no GPU SDK dependency.
 
 To qualify checkpoint-backed inference, export a CPU reference trajectory with the optional PyTorch tool. See [checkpoint qualification](docs/checkpoint-qualification.md). Native execution does not require Python.
 
