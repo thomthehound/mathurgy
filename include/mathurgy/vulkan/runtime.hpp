@@ -47,8 +47,12 @@ public:
     pipeline& operator=(pipeline&&) noexcept;
 };
 
-// Single recording; submit waits for completion. Host writes precede begin,
-// reads follow submit. A failed recording or submission is not reusable.
+// One recording at a time, with independently reusable submission contexts.
+// Destruction drains the device's own outstanding command storage.
+// Keep resources alive until their last submission completes. Host access
+// requires completion of all conflicting uses and publication of device writes.
+// Recording and submission are externally serialized; failed recordings or
+// submissions are not reusable.
 class device {
     struct implementation;
     std::unique_ptr<implementation> impl;
@@ -58,7 +62,7 @@ class device {
 public:
     static constexpr unsigned gemm_tile = gpu::specification(gpu::kernel::gemm).spirv_tile;
     explicit device(unsigned adapter, unsigned dispatch_capacity, unsigned storage_descriptor_capacity,
-                    matrix_arithmetic matrix = matrix_arithmetic::none);
+                    matrix_arithmetic matrix = matrix_arithmetic::none, unsigned in_flight = 1);
     ~device();
     device(const device&) = delete;
     device& operator=(const device&) = delete;
@@ -67,7 +71,9 @@ public:
     pipeline create_pipeline(std::span<const char> shader, gpu::bindings layout, unsigned subgroup_size = 0);
     // Load a library kernel from the selected backend's shader artifact directory.
     pipeline create_pipeline(gpu::kernel id, const std::filesystem::path& shaders);
-    // Timed batches measure the native queue interval; results are valid after submit.
+    // Timed batches measure the native queue interval; results are valid after completion and before the next recording.
+    // Never waits for an occupied context. try_begin returns false if all are busy.
+    bool try_begin(bool timed = false);
     void begin(bool timed = false);
     double elapsed_ms() const;
     std::size_t storage_alignment() const noexcept;
@@ -87,8 +93,13 @@ public:
     void dispatch_indirect(pipeline& kernel, buffer& arguments, std::span<buffer* const> reads,
                            std::span<buffer* const> writes, const gpu::constants& constants);
     // Publish device writes to host-visible storage after its last recorded write.
-    // CPU access begins only after submit completes.
+    // CPU access begins only after the publishing submission completes.
     void publish_host(buffer& storage);
+    // Submission numbers belong to this device's queue and remain valid after
+    // a recording context is reused. ready never waits; wait is explicit.
+    std::uint64_t submit_async();
+    bool ready(std::uint64_t submission) const;
+    void wait(std::uint64_t submission);
     void submit();
 };
 

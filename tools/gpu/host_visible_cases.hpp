@@ -72,7 +72,8 @@ void qualify_host_visible(Device& device, const std::filesystem::path& shaders) 
             device.dispatch(reduce, {1}, reads, writes, {size_c, 256, 0, 0});
             device.publish_host(c);
             device.publish_host(total);
-            device.submit();
+            const auto submission = device.submit_async();
+            device.wait(submission);
             get(c, actual); get(total, observed);
             if (actual != expected || observed[0] != sum)
                 throw std::runtime_error("host-visible numerical composition mismatch");

@@ -144,27 +144,36 @@ struct device::implementation {
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12Fence> fence;
-    ComPtr<ID3D12CommandAllocator> allocator;
-    ComPtr<ID3D12GraphicsCommandList> commands;
+    struct context {
+        ComPtr<ID3D12CommandAllocator> allocator;
+        ComPtr<ID3D12GraphicsCommandList> commands;
+        ComPtr<ID3D12QueryHeap> timestamps;
+        ComPtr<ID3D12Resource> timestamp_readback;
+        UINT64 submission = 0;
+        bool timed = false;
+    };
+    std::vector<context> contexts;
+    context* active = nullptr;
     ComPtr<ID3D12CommandSignature> dispatch_signature;
-    ComPtr<ID3D12QueryHeap> timestamps;
-    ComPtr<ID3D12Resource> timestamp_readback;
     UINT64 timestamp_frequency = 0;
-    bool timed = false;
+    mutable UINT64 completed = 0;
     UINT64 fence_value = 0;
     bool recording = false;
 
-    implementation(IDXGIAdapter1* adapter) {
+    implementation(IDXGIAdapter1* adapter, unsigned in_flight) : contexts(in_flight) {
+        if (!in_flight) throw std::invalid_argument("zero recording contexts");
         check(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)), "D3D12CreateDevice");
         D3D12_COMMAND_QUEUE_DESC queue_desc{};
         queue_desc.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
         check(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)), "CreateCommandQueue");
         check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "CreateFence");
-        check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE, IID_PPV_ARGS(&allocator)),
-              "CreateCommandAllocator");
-        check(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, allocator.Get(), nullptr,
-                                        IID_PPV_ARGS(&commands)), "CreateCommandList");
-        check(commands->Close(), "Close initial command list");
+        for (auto& ctx : contexts) {
+            check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE, IID_PPV_ARGS(&ctx.allocator)),
+                  "CreateCommandAllocator");
+            check(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, ctx.allocator.Get(), nullptr,
+                                            IID_PPV_ARGS(&ctx.commands)), "CreateCommandList");
+            check(ctx.commands->Close(), "Close initial command list");
+        }
         static_assert(sizeof(D3D12_DISPATCH_ARGUMENTS) == sizeof(gpu::groups));
         D3D12_INDIRECT_ARGUMENT_DESC argument{};
         argument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
@@ -174,6 +183,10 @@ struct device::implementation {
         signature.pArgumentDescs = &argument;
         check(device->CreateCommandSignature(&signature, nullptr, IID_PPV_ARGS(&dispatch_signature)),
               "CreateCommandSignature");
+    }
+    ~implementation() {
+        if (fence_value > completed)
+            fence->SetEventOnCompletion(fence_value, nullptr);
     }
     void require_recording() const {
         if (!recording) throw std::logic_error("no active recording");
@@ -234,7 +247,7 @@ void report_capabilities(unsigned index) {
     std::cout << "LinAlg matrix operation support requires a separate operation query; not probed\n";
 }
 
-device::device(unsigned index) {
+device::device(unsigned index, unsigned in_flight) {
     const auto dxgi = factory();
     ComPtr<IDXGIAdapter1> adapter;
     check(dxgi->EnumAdapters1(index, &adapter), "EnumAdapters1");
@@ -243,7 +256,7 @@ device::device(unsigned index) {
     if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) throw std::runtime_error("physical adapter required");
     std::cout << "D3D12 adapter " << index << ", vendor " << desc.VendorId
               << ", device " << desc.DeviceId << '\n';
-    impl = std::make_unique<implementation>(adapter.Get());
+    impl = std::make_unique<implementation>(adapter.Get(), in_flight);
 }
 device::~device() = default;
 
@@ -315,33 +328,46 @@ pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& sh
     return create_pipeline(code, spec.layout);
 }
 
-void device::begin(bool timed) {
+bool device::try_begin(bool timed) {
     if (impl->recording) throw std::logic_error("recording already active");
-    if (timed && !impl->timestamps) {
-        check(impl->queue->GetTimestampFrequency(&impl->timestamp_frequency), "GetTimestampFrequency");
-        if (!impl->timestamp_frequency) throw std::runtime_error("queue timestamps unavailable");
+    // Queue completion is ordered; only the oldest context needs a fence query.
+    auto it = std::min_element(impl->contexts.begin(), impl->contexts.end(),
+        [](const auto& a, const auto& b) { return a.submission < b.submission; });
+    if ((*it).submission && !ready((*it).submission)) return false;
+    impl->active = &*it;
+    if (timed && !impl->active->timestamps) {
+        if (!impl->timestamp_frequency) {
+            check(impl->queue->GetTimestampFrequency(&impl->timestamp_frequency), "GetTimestampFrequency");
+            if (!impl->timestamp_frequency) throw std::runtime_error("queue timestamps unavailable");
+        }
         D3D12_QUERY_HEAP_DESC desc{};
         desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
         desc.Count = 2;
-        check(impl->device->CreateQueryHeap(&desc, IID_PPV_ARGS(&impl->timestamps)), "CreateQueryHeap");
-        impl->timestamp_readback = make_resource(impl->device.Get(), 2 * sizeof(UINT64),
+        check(impl->device->CreateQueryHeap(&desc, IID_PPV_ARGS(&impl->active->timestamps)), "CreateQueryHeap");
+        impl->active->timestamp_readback = make_resource(impl->device.Get(), 2 * sizeof(UINT64),
                                                 D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
     }
-    check(impl->allocator->Reset(), "Reset command allocator");
-    check(impl->commands->Reset(impl->allocator.Get(), nullptr), "Reset command list");
+    check(impl->active->allocator->Reset(), "Reset command allocator");
+    check(impl->active->commands->Reset(impl->active->allocator.Get(), nullptr), "Reset command list");
     impl->recording = true;
-    impl->timed = timed;
-    if (timed) impl->commands->EndQuery(impl->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+    impl->active->timed = timed;
+    if (timed) impl->active->commands->EndQuery(impl->active->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+    return true;
+}
+
+void device::begin(bool timed) {
+    if (!try_begin(timed)) throw std::logic_error("all recording contexts are in flight");
 }
 
 double device::elapsed_ms() const {
-    if (impl->recording || !impl->timed) throw std::logic_error("no completed timed batch");
+    if (impl->recording || !impl->active || !impl->active->timed || !ready(impl->active->submission))
+        throw std::logic_error("no completed timed batch");
     const D3D12_RANGE range{0, 2 * sizeof(UINT64)}, empty{0, 0};
     void* mapped{};
-    check(impl->timestamp_readback->Map(0, &range, &mapped), "Map timestamps");
+    check(impl->active->timestamp_readback->Map(0, &range, &mapped), "Map timestamps");
     UINT64 values[2];
     std::memcpy(values, mapped, sizeof(values));
-    impl->timestamp_readback->Unmap(0, &empty);
+    impl->active->timestamp_readback->Unmap(0, &empty);
     return double(values[1] - values[0]) * 1000.0 / double(impl->timestamp_frequency);
 }
 
@@ -363,9 +389,9 @@ void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> de
         s.host_mapped || d.host_mapped)
         throw std::invalid_argument("invalid copy");
     if (!source.size()) return;
-    if (s.kind != gpu::memory::upload) s.transition(impl->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    if (d.kind != gpu::memory::readback) d.transition(impl->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_DEST);
-    impl->commands->CopyBufferRegion(d.resource.Get(), destination.offset(), s.resource.Get(), source.offset(), source.size());
+    if (s.kind != gpu::memory::upload) s.transition(impl->active->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    if (d.kind != gpu::memory::readback) d.transition(impl->active->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_DEST);
+    impl->active->commands->CopyBufferRegion(d.resource.Get(), destination.offset(), s.resource.Get(), source.offset(), source.size());
 }
 
 template<class Binding>
@@ -403,7 +429,7 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
             std::any_of(writes.begin(), writes.begin() + i, aliases))
             throw std::invalid_argument("aliased writable allocation");
     }
-    auto* cmd = impl->commands.Get();
+    auto* cmd = impl->active->commands.Get();
     cmd->SetPipelineState(kernel.impl->state.Get());
     cmd->SetComputeRootSignature(kernel.impl->root.Get());
     unsigned slot = 0;
@@ -431,7 +457,7 @@ void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* co
     if (!groups.x || !groups.y || !groups.z || groups.x > 65535 || groups.y > 65535 || groups.z > 65535)
         throw std::invalid_argument("invalid dispatch groups");
     bind_dispatch(kernel, reads, writes, constants);
-    impl->commands->Dispatch(groups.x, groups.y, groups.z);
+    impl->active->commands->Dispatch(groups.x, groups.y, groups.z);
 }
 
 void device::dispatch(pipeline& kernel, gpu::groups groups,
@@ -440,7 +466,7 @@ void device::dispatch(pipeline& kernel, gpu::groups groups,
     if (!groups.x || !groups.y || !groups.z || groups.x > 65535 || groups.y > 65535 || groups.z > 65535)
         throw std::invalid_argument("invalid dispatch groups");
     bind_dispatch(kernel, reads, writes, constants);
-    impl->commands->Dispatch(groups.x, groups.y, groups.z);
+    impl->active->commands->Dispatch(groups.x, groups.y, groups.z);
 }
 
 void device::dispatch_indirect(pipeline& kernel, buffer& arguments, std::span<buffer* const> reads,
@@ -451,8 +477,8 @@ void device::dispatch_indirect(pipeline& kernel, buffer& arguments, std::span<bu
         std::find(writes.begin(), writes.end(), &arguments) != writes.end())
         throw std::invalid_argument("invalid indirect dispatch arguments");
     bind_dispatch(kernel, reads, writes, constants);
-    packet.transition(impl->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
-    impl->commands->ExecuteIndirect(impl->dispatch_signature.Get(), 1, packet.resource.Get(), 0, nullptr, 0);
+    packet.transition(impl->active->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+    impl->active->commands->ExecuteIndirect(impl->dispatch_signature.Get(), 1, packet.resource.Get(), 0, nullptr, 0);
 }
 
 void device::publish_host(buffer& storage) {
@@ -463,19 +489,41 @@ void device::publish_host(buffer& storage) {
     // Fence completion followed by Map establishes CPU access to the custom heap.
 }
 
-void device::submit() {
+std::uint64_t device::submit_async() {
     impl->require_recording();
-    if (impl->timed) {
-        impl->commands->EndQuery(impl->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
-        impl->commands->ResolveQueryData(impl->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
-                                         0, 2, impl->timestamp_readback.Get(), 0);
+    if (impl->active->timed) {
+        impl->active->commands->EndQuery(impl->active->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+        impl->active->commands->ResolveQueryData(impl->active->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
+                                         0, 2, impl->active->timestamp_readback.Get(), 0);
     }
-    check(impl->commands->Close(), "Close command list");
-    ID3D12CommandList* lists[]{impl->commands.Get()};
+    check(impl->active->commands->Close(), "Close command list");
+    ID3D12CommandList* lists[]{impl->active->commands.Get()};
     impl->queue->ExecuteCommandLists(1, lists);
     check(impl->queue->Signal(impl->fence.Get(), ++impl->fence_value), "Signal");
-    check(impl->fence->SetEventOnCompletion(impl->fence_value, nullptr), "Wait for fence");
-    check(impl->device->GetDeviceRemovedReason(), "Device status");
+    impl->active->submission = impl->fence_value;
     impl->recording = false;
+    return impl->fence_value;
 }
+
+bool device::ready(std::uint64_t submission) const {
+    if (!submission || submission > impl->fence_value)
+        throw std::invalid_argument("invalid submission number");
+    if (submission <= impl->completed) return true;
+    const auto value = impl->fence->GetCompletedValue();
+    if (value == UINT64_MAX) {
+        check(impl->device->GetDeviceRemovedReason(), "Device status");
+        throw std::runtime_error("invalid fence completion value");
+    }
+    impl->completed = value;
+    return submission <= value;
+}
+
+void device::wait(std::uint64_t submission) {
+    if (ready(submission)) return;
+    check(impl->fence->SetEventOnCompletion(submission, nullptr), "Wait for fence");
+    check(impl->device->GetDeviceRemovedReason(), "Device status");
+    impl->completed = submission;
+}
+
+void device::submit() { wait(submit_async()); }
 }

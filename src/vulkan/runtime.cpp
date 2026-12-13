@@ -210,35 +210,50 @@ struct device::implementation {
     VkDevice device{};
     VkQueue queue{};
     VkPhysicalDeviceMemoryProperties memory_properties{};
-    VkDescriptorPool descriptor_pool{};
-    VkCommandPool command_pool{};
-    VkCommandBuffer commands{};
-    VkFence fence{};
-    VkQueryPool timestamps{};
+    struct context {
+        VkDevice device;
+        VkDescriptorPool descriptor_pool{};
+        VkCommandPool command_pool{};
+        VkCommandBuffer commands{};
+        VkFence fence{};
+        VkQueryPool timestamps{};
+        std::unique_ptr<allocation> parameters;
+        std::uint64_t submission = 0;
+        unsigned used = 0, descriptors_used = 0;
+        bool timed = false;
+
+        explicit context(VkDevice d) : device(d) {}
+        ~context() {
+            if (timestamps) vkDestroyQueryPool(device, timestamps, nullptr);
+            if (fence) vkDestroyFence(device, fence, nullptr);
+            if (command_pool) vkDestroyCommandPool(device, command_pool, nullptr);
+            if (descriptor_pool) vkDestroyDescriptorPool(device, descriptor_pool, nullptr);
+        }
+    };
+    std::vector<std::unique_ptr<context>> contexts;
+    context* active = nullptr;
+    std::uint64_t submitted = 0;
+    mutable std::uint64_t completed = 0;
     uint32_t timestamp_bits{};
     float timestamp_period{};
-    bool timed = false;
-    std::unique_ptr<allocation> parameters;
     VkDeviceSize uniform_stride{};
     VkDeviceSize storage_limit{}, storage_offset_alignment{};
-    unsigned capacity{}, used{}, descriptor_capacity{}, descriptors_used{};
+    unsigned capacity{}, descriptor_capacity{};
     unsigned binding_limit{};
     bool recording = false;
     bool cooperative = false;
 
     ~implementation() {
         if (!device) return;
-        parameters.reset();
-        if (timestamps) vkDestroyQueryPool(device, timestamps, nullptr);
-        if (fence) vkDestroyFence(device, fence, nullptr);
-        if (command_pool) vkDestroyCommandPool(device, command_pool, nullptr);
-        if (descriptor_pool) vkDestroyDescriptorPool(device, descriptor_pool, nullptr);
+        if (submitted > completed) vkDeviceWaitIdle(device);
+        contexts.clear();
         vkDestroyDevice(device, nullptr);
     }
 
-    void initialize(unsigned index, unsigned dispatch_capacity, unsigned storage_descriptor_capacity, matrix_arithmetic matrix) {
+    void initialize(unsigned index, unsigned dispatch_capacity, unsigned storage_descriptor_capacity,
+                    matrix_arithmetic matrix, unsigned in_flight) {
         cooperative = matrix != matrix_arithmetic::none;
-        if (!dispatch_capacity || !storage_descriptor_capacity)
+        if (!dispatch_capacity || !storage_descriptor_capacity || !in_flight)
             throw std::invalid_argument("invalid dispatch capacity");
         capacity = dispatch_capacity;
         descriptor_capacity = storage_descriptor_capacity;
@@ -338,26 +353,36 @@ struct device::implementation {
         check(vkCreateDevice(adapter, &info, nullptr, &device), "vkCreateDevice");
         vkGetDeviceQueue(device, family, 0, &queue);
 
-        const VkDescriptorPoolSize sizes[]{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptor_capacity},
-                                           {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, capacity}};
-        VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pool_info.maxSets = capacity;
-        pool_info.poolSizeCount = 2;
-        pool_info.pPoolSizes = sizes;
-        check(vkCreateDescriptorPool(device, &pool_info, nullptr, &descriptor_pool), "vkCreateDescriptorPool");
-        VkCommandPoolCreateInfo commands_info{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-        commands_info.queueFamilyIndex = family;
-        check(vkCreateCommandPool(device, &commands_info, nullptr, &command_pool), "vkCreateCommandPool");
-        VkCommandBufferAllocateInfo alloc_info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        alloc_info.commandPool = command_pool;
-        alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        alloc_info.commandBufferCount = 1;
-        check(vkAllocateCommandBuffers(device, &alloc_info, &commands), "vkAllocateCommandBuffers");
-        VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        check(vkCreateFence(device, &fence_info, nullptr, &fence), "vkCreateFence");
-        parameters = std::make_unique<allocation>(device);
-        parameters->allocate(memory_properties, uniform_stride * capacity,
-                             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, staging_flags);
+        contexts.reserve(in_flight);
+        for (unsigned i = 0; i < in_flight; ++i) {
+            auto ctx = std::make_unique<context>(device);
+            const VkDescriptorPoolSize sizes[]{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptor_capacity},
+                                               {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, capacity}};
+            VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            pool_info.maxSets = capacity;
+            pool_info.poolSizeCount = 2;
+            pool_info.pPoolSizes = sizes;
+            check(vkCreateDescriptorPool(device, &pool_info, nullptr, &ctx->descriptor_pool), "vkCreateDescriptorPool");
+            VkCommandPoolCreateInfo commands_info{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+            commands_info.queueFamilyIndex = family;
+            check(vkCreateCommandPool(device, &commands_info, nullptr, &ctx->command_pool), "vkCreateCommandPool");
+            VkCommandBufferAllocateInfo alloc_info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+            alloc_info.commandPool = ctx->command_pool;
+            alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            alloc_info.commandBufferCount = 1;
+            check(vkAllocateCommandBuffers(device, &alloc_info, &ctx->commands), "vkAllocateCommandBuffers");
+            VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+            check(vkCreateFence(device, &fence_info, nullptr, &ctx->fence), "vkCreateFence");
+            ctx->parameters = std::make_unique<allocation>(device);
+            ctx->parameters->allocate(memory_properties, uniform_stride * capacity,
+                                 VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, staging_flags);
+            contexts.push_back(std::move(ctx));
+        }
+    }
+    context& pending(std::uint64_t submission) const {
+        for (const auto& ctx : contexts)
+            if (ctx->submission == submission) return *ctx;
+        throw std::logic_error("submission context unavailable");
     }
     void require_recording() const {
         if (!recording) throw std::logic_error("no active recording");
@@ -465,9 +490,10 @@ void report_capabilities(unsigned index) {
                   << ", saturating " << c.saturatingAccumulation << '\n';
 }
 
-device::device(unsigned adapter, unsigned dispatch_capacity, unsigned storage_descriptor_capacity, matrix_arithmetic matrix)
+device::device(unsigned adapter, unsigned dispatch_capacity, unsigned storage_descriptor_capacity,
+               matrix_arithmetic matrix, unsigned in_flight)
     : impl(std::make_unique<implementation>()) {
-    impl->initialize(adapter, dispatch_capacity, storage_descriptor_capacity, matrix);
+    impl->initialize(adapter, dispatch_capacity, storage_descriptor_capacity, matrix, in_flight);
 }
 device::~device() = default;
 
@@ -560,34 +586,45 @@ pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& sh
     return create_pipeline(code, spec.layout, spec.subgroup_size);
 }
 
-void device::begin(bool timed) {
+bool device::try_begin(bool timed) {
     if (impl->recording) throw std::logic_error("recording already active");
-    if (timed && !impl->timestamps) {
+    // Queue completion is ordered; only the oldest context needs a fence query.
+    auto it = std::min_element(impl->contexts.begin(), impl->contexts.end(),
+        [](const auto& a, const auto& b) { return a->submission < b->submission; });
+    if ((*it)->submission && !ready((*it)->submission)) return false;
+    impl->active = it->get();
+    if (timed && !impl->active->timestamps) {
         if (!impl->timestamp_bits || !(impl->timestamp_period > 0))
             throw std::runtime_error("queue timestamps unavailable");
         VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         info.queryType = VK_QUERY_TYPE_TIMESTAMP;
         info.queryCount = 2;
-        check(vkCreateQueryPool(impl->device, &info, nullptr, &impl->timestamps), "vkCreateQueryPool");
+        check(vkCreateQueryPool(impl->device, &info, nullptr, &impl->active->timestamps), "vkCreateQueryPool");
     }
-    check(vkResetCommandPool(impl->device, impl->command_pool, 0), "vkResetCommandPool");
-    check(vkResetDescriptorPool(impl->device, impl->descriptor_pool, 0), "vkResetDescriptorPool");
-    impl->used = impl->descriptors_used = 0;
+    check(vkResetCommandPool(impl->device, impl->active->command_pool, 0), "vkResetCommandPool");
+    check(vkResetDescriptorPool(impl->device, impl->active->descriptor_pool, 0), "vkResetDescriptorPool");
+    impl->active->used = impl->active->descriptors_used = 0;
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    check(vkBeginCommandBuffer(impl->commands, &begin), "vkBeginCommandBuffer");
+    check(vkBeginCommandBuffer(impl->active->commands, &begin), "vkBeginCommandBuffer");
     impl->recording = true;
-    impl->timed = timed;
+    impl->active->timed = timed;
     if (timed) {
-        vkCmdResetQueryPool(impl->commands, impl->timestamps, 0, 2);
-        vkCmdWriteTimestamp(impl->commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, impl->timestamps, 0);
+        vkCmdResetQueryPool(impl->active->commands, impl->active->timestamps, 0, 2);
+        vkCmdWriteTimestamp(impl->active->commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, impl->active->timestamps, 0);
     }
+    return true;
+}
+
+void device::begin(bool timed) {
+    if (!try_begin(timed)) throw std::logic_error("all recording contexts are in flight");
 }
 
 double device::elapsed_ms() const {
-    if (impl->recording || !impl->timed) throw std::logic_error("no completed timed batch");
+    if (impl->recording || !impl->active || !impl->active->timed || !ready(impl->active->submission))
+        throw std::logic_error("no completed timed batch");
     uint64_t values[2]{};
-    check(vkGetQueryPoolResults(impl->device, impl->timestamps, 0, 2, sizeof(values), values,
+    check(vkGetQueryPoolResults(impl->device, impl->active->timestamps, 0, 2, sizeof(values), values,
                                 sizeof(uint64_t), VK_QUERY_RESULT_64_BIT), "vkGetQueryPoolResults");
     uint64_t ticks = values[1] - values[0];
     if (impl->timestamp_bits < 64)
@@ -613,12 +650,12 @@ void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> de
         s.host_mapped || d.host_mapped)
         throw std::invalid_argument("invalid copy");
     if (!source.size()) return;
-    s.use(impl->commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-    d.use(impl->commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    s.use(impl->active->commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    d.use(impl->active->commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     const VkBufferCopy region{source.offset(), destination.offset(), source.size()};
-    vkCmdCopyBuffer(impl->commands, s.storage.handle, d.storage.handle, 1, &region);
+    vkCmdCopyBuffer(impl->active->commands, s.storage.handle, d.storage.handle, 1, &region);
     if (d.kind == gpu::memory::readback)
-        d.use(impl->commands, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+        d.use(impl->active->commands, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
 }
 
 template<class Binding>
@@ -657,18 +694,18 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
             throw std::invalid_argument("aliased writable allocation");
     }
     const auto count = kernel.impl->layout.reads + kernel.impl->layout.writes;
-    if (impl->used == impl->capacity || count > impl->descriptor_capacity - impl->descriptors_used)
+    if (impl->active->used == impl->capacity || count > impl->descriptor_capacity - impl->active->descriptors_used)
         throw std::length_error("recording descriptor capacity exceeded");
     auto& p = *kernel.impl;
     VkDescriptorSet set{};
     VkDescriptorSetAllocateInfo set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    set_info.descriptorPool = impl->descriptor_pool;
+    set_info.descriptorPool = impl->active->descriptor_pool;
     set_info.descriptorSetCount = 1;
     set_info.pSetLayouts = &p.descriptors;
     check(vkAllocateDescriptorSets(impl->device, &set_info, &set), "vkAllocateDescriptorSets");
-    const VkDeviceSize offset = impl->uniform_stride * impl->used++;
-    impl->descriptors_used += count;
-    std::memcpy(static_cast<char*>(impl->parameters->mapped) + offset, constants.data(), sizeof(constants));
+    const VkDeviceSize offset = impl->uniform_stride * impl->active->used++;
+    impl->active->descriptors_used += count;
+    std::memcpy(static_cast<char*>(impl->active->parameters->mapped) + offset, constants.data(), sizeof(constants));
     unsigned slot = 0;
     const auto bind = [&](const Binding& b, VkAccessFlags access) {
         auto& x = *allocation(b)->impl;
@@ -677,16 +714,16 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
             else return b.size();
         }();
         if (bytes > impl->storage_limit) throw std::length_error("storage buffer range exceeded");
-        x.use(impl->commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, access);
+        x.use(impl->active->commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, access);
         p.buffers[slot++] = {x.storage.handle, range_offset(b), bytes};
     };
     for (const auto& b : reads) bind(b, VK_ACCESS_SHADER_READ_BIT);
     for (const auto& b : writes) bind(b, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-    p.buffers[slot] = {impl->parameters->handle, offset, sizeof(constants)};
+    p.buffers[slot] = {impl->active->parameters->handle, offset, sizeof(constants)};
     for (auto& write : p.writes) write.dstSet = set;
     vkUpdateDescriptorSets(impl->device, static_cast<uint32_t>(p.writes.size()), p.writes.data(), 0, nullptr);
-    vkCmdBindPipeline(impl->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.state);
-    vkCmdBindDescriptorSets(impl->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline_layout, 0, 1, &set, 0, nullptr);
+    vkCmdBindPipeline(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.state);
+    vkCmdBindDescriptorSets(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline_layout, 0, 1, &set, 0, nullptr);
 }
 
 void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,
@@ -694,7 +731,7 @@ void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* co
     if (!groups.x || !groups.y || !groups.z || groups.x > 65535 || groups.y > 65535 || groups.z > 65535)
         throw std::invalid_argument("invalid dispatch groups");
     bind_dispatch(kernel, reads, writes, constants);
-    vkCmdDispatch(impl->commands, groups.x, groups.y, groups.z);
+    vkCmdDispatch(impl->active->commands, groups.x, groups.y, groups.z);
 }
 
 void device::dispatch(pipeline& kernel, gpu::groups groups,
@@ -703,7 +740,7 @@ void device::dispatch(pipeline& kernel, gpu::groups groups,
     if (!groups.x || !groups.y || !groups.z || groups.x > 65535 || groups.y > 65535 || groups.z > 65535)
         throw std::invalid_argument("invalid dispatch groups");
     bind_dispatch(kernel, reads, writes, constants);
-    vkCmdDispatch(impl->commands, groups.x, groups.y, groups.z);
+    vkCmdDispatch(impl->active->commands, groups.x, groups.y, groups.z);
 }
 
 void device::dispatch_indirect(pipeline& kernel, buffer& arguments, std::span<buffer* const> reads,
@@ -715,8 +752,8 @@ void device::dispatch_indirect(pipeline& kernel, buffer& arguments, std::span<bu
         throw std::invalid_argument("invalid indirect dispatch arguments");
     bind_dispatch(kernel, reads, writes, constants);
     static_assert(sizeof(VkDispatchIndirectCommand) == sizeof(gpu::groups));
-    packet.use(impl->commands, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
-    vkCmdDispatchIndirect(impl->commands, packet.storage.handle, 0);
+    packet.use(impl->active->commands, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+    vkCmdDispatchIndirect(impl->active->commands, packet.storage.handle, 0);
 }
 
 void device::publish_host(buffer& storage) {
@@ -724,20 +761,41 @@ void device::publish_host(buffer& storage) {
     auto& x = *storage.impl;
     if (x.storage.device != impl->device || x.kind != gpu::memory::host_visible || x.host_mapped)
         throw std::invalid_argument("invalid host publication");
-    x.use(impl->commands, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT);
+    x.use(impl->active->commands, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT);
 }
 
-void device::submit() {
+std::uint64_t device::submit_async() {
     impl->require_recording();
-    if (impl->timed)
-        vkCmdWriteTimestamp(impl->commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, impl->timestamps, 1);
-    check(vkEndCommandBuffer(impl->commands), "vkEndCommandBuffer");
-    check(vkResetFences(impl->device, 1, &impl->fence), "vkResetFences");
+    if (impl->active->timed)
+        vkCmdWriteTimestamp(impl->active->commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, impl->active->timestamps, 1);
+    check(vkEndCommandBuffer(impl->active->commands), "vkEndCommandBuffer");
+    check(vkResetFences(impl->device, 1, &impl->active->fence), "vkResetFences");
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &impl->commands;
-    check(vkQueueSubmit(impl->queue, 1, &submit, impl->fence), "vkQueueSubmit");
-    check(vkWaitForFences(impl->device, 1, &impl->fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+    submit.pCommandBuffers = &impl->active->commands;
+    check(vkQueueSubmit(impl->queue, 1, &submit, impl->active->fence), "vkQueueSubmit");
+    impl->active->submission = ++impl->submitted;
     impl->recording = false;
+    return impl->submitted;
 }
+
+bool device::ready(std::uint64_t submission) const {
+    if (!submission || submission > impl->submitted)
+        throw std::invalid_argument("invalid submission number");
+    if (submission <= impl->completed) return true;
+    const auto status = vkGetFenceStatus(impl->device, impl->pending(submission).fence);
+    if (status == VK_NOT_READY) return false;
+    check(status, "vkGetFenceStatus");
+    impl->completed = submission;
+    return true;
+}
+
+void device::wait(std::uint64_t submission) {
+    if (ready(submission)) return;
+    const auto fence = impl->pending(submission).fence;
+    check(vkWaitForFences(impl->device, 1, &fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+    impl->completed = submission;
+}
+
+void device::submit() { wait(submit_async()); }
 }
