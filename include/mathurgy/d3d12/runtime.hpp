@@ -38,13 +38,16 @@ public:
 class device {
     struct implementation;
     std::unique_ptr<implementation> impl;
+    void bind_dispatch(pipeline& kernel, std::span<buffer* const> reads,
+                       std::span<buffer* const> writes, const gpu::constants& constants);
 public:
     static constexpr unsigned gemm_tile = 32;
     explicit device(unsigned adapter);
     ~device();
     device(const device&) = delete;
     device& operator=(const device&) = delete;
-    buffer allocate(std::size_t bytes, gpu::memory kind);
+    buffer allocate(std::size_t bytes, gpu::memory kind,
+                    gpu::buffer_usage usage = gpu::buffer_usage::storage);
     pipeline create_pipeline(std::span<const char> shader, gpu::bindings layout);
     // Timed batches measure the native queue interval; results are valid after submit.
     void begin(bool timed = false);
@@ -53,6 +56,10 @@ public:
     // Read-only buffers may repeat; writable buffers may not alias other bindings.
     void dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,
                   std::span<buffer* const> writes, const gpu::constants& constants);
+    // A device-generated packet contains three uint32 group counts (zero is permitted).
+    // Its producer guarantees each count is <= 65535. The packet may not alias bindings.
+    void dispatch_indirect(pipeline& kernel, buffer& arguments, std::span<buffer* const> reads,
+                           std::span<buffer* const> writes, const gpu::constants& constants);
     void submit();
 };
 

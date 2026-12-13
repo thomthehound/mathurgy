@@ -62,6 +62,7 @@ struct buffer::implementation {
     ComPtr<ID3D12Resource> resource;
     std::size_t bytes;
     gpu::memory kind;
+    gpu::buffer_usage usage;
     D3D12_RESOURCE_STATES state;
     UINT64 epoch = 0;
 
@@ -119,6 +120,7 @@ struct device::implementation {
     ComPtr<ID3D12Fence> fence;
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> commands;
+    ComPtr<ID3D12CommandSignature> dispatch_signature;
     ComPtr<ID3D12QueryHeap> timestamps;
     ComPtr<ID3D12Resource> timestamp_readback;
     UINT64 timestamp_frequency = 0;
@@ -137,6 +139,15 @@ struct device::implementation {
         check(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, allocator.Get(), nullptr,
                                         IID_PPV_ARGS(&commands)), "CreateCommandList");
         check(commands->Close(), "Close initial command list");
+        static_assert(sizeof(D3D12_DISPATCH_ARGUMENTS) == sizeof(gpu::groups));
+        D3D12_INDIRECT_ARGUMENT_DESC argument{};
+        argument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
+        D3D12_COMMAND_SIGNATURE_DESC signature{};
+        signature.ByteStride = sizeof(D3D12_DISPATCH_ARGUMENTS);
+        signature.NumArgumentDescs = 1;
+        signature.pArgumentDescs = &argument;
+        check(device->CreateCommandSignature(&signature, nullptr, IID_PPV_ARGS(&dispatch_signature)),
+              "CreateCommandSignature");
     }
     void require_recording() const {
         if (!recording) throw std::logic_error("no active recording");
@@ -210,8 +221,10 @@ device::device(unsigned index) {
 }
 device::~device() = default;
 
-buffer device::allocate(std::size_t bytes, gpu::memory kind) {
+buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage usage) {
     if (!bytes || bytes % 4) throw std::invalid_argument("invalid buffer size");
+    if (usage == gpu::buffer_usage::indirect && (kind != gpu::memory::device || bytes != sizeof(gpu::groups)))
+        throw std::invalid_argument("invalid indirect argument allocation");
     auto heap = D3D12_HEAP_TYPE_DEFAULT;
     auto state = D3D12_RESOURCE_STATE_COMMON;
     auto flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -225,7 +238,7 @@ buffer device::allocate(std::size_t bytes, gpu::memory kind) {
         flags = D3D12_RESOURCE_FLAG_NONE;
     }
     return buffer(std::make_unique<buffer::implementation>(buffer::implementation{
-        impl->device.Get(), make_resource(impl->device.Get(), bytes, heap, state, flags), bytes, kind, state}));
+        impl->device.Get(), make_resource(impl->device.Get(), bytes, heap, state, flags), bytes, kind, usage, state}));
 }
 
 pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings layout) {
@@ -304,14 +317,12 @@ void device::copy(buffer& source, buffer& destination) {
     impl->commands->CopyBufferRegion(d.resource.Get(), 0, s.resource.Get(), 0, s.bytes);
 }
 
-void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,
-                      std::span<buffer* const> writes, const gpu::constants& constants) {
+void device::bind_dispatch(pipeline& kernel, std::span<buffer* const> reads,
+                           std::span<buffer* const> writes, const gpu::constants& constants) {
     impl->require_recording();
     if (kernel.impl->owner != impl->device.Get() ||
         reads.size() != kernel.impl->layout.reads || writes.size() != kernel.impl->layout.writes)
         throw std::invalid_argument("pipeline binding mismatch");
-    if (!groups.x || !groups.y || !groups.z || groups.x > 65535 || groups.y > 65535 || groups.z > 65535)
-        throw std::invalid_argument("invalid dispatch groups");
     const auto validate = [&](buffer* b) {
         if (!b || b->impl->owner != impl->device.Get() || b->impl->kind != gpu::memory::device)
             throw std::invalid_argument("invalid dispatch buffer");
@@ -344,7 +355,26 @@ void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* co
         cmd->SetComputeRootUnorderedAccessView(slot++, x.resource->GetGPUVirtualAddress());
     }
     cmd->SetComputeRoot32BitConstants(slot, 4, constants.data(), 0);
-    cmd->Dispatch(groups.x, groups.y, groups.z);
+}
+
+void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,
+                      std::span<buffer* const> writes, const gpu::constants& constants) {
+    if (!groups.x || !groups.y || !groups.z || groups.x > 65535 || groups.y > 65535 || groups.z > 65535)
+        throw std::invalid_argument("invalid dispatch groups");
+    bind_dispatch(kernel, reads, writes, constants);
+    impl->commands->Dispatch(groups.x, groups.y, groups.z);
+}
+
+void device::dispatch_indirect(pipeline& kernel, buffer& arguments, std::span<buffer* const> reads,
+                               std::span<buffer* const> writes, const gpu::constants& constants) {
+    auto& packet = *arguments.impl;
+    if (packet.owner != impl->device.Get() || packet.usage != gpu::buffer_usage::indirect ||
+        std::find(reads.begin(), reads.end(), &arguments) != reads.end() ||
+        std::find(writes.begin(), writes.end(), &arguments) != writes.end())
+        throw std::invalid_argument("invalid indirect dispatch arguments");
+    bind_dispatch(kernel, reads, writes, constants);
+    packet.transition(impl->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+    impl->commands->ExecuteIndirect(impl->dispatch_signature.Get(), 1, packet.resource.Get(), 0, nullptr, 0);
 }
 
 void device::submit() {

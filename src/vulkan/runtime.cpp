@@ -109,11 +109,12 @@ struct buffer::implementation {
     allocation storage;
     std::size_t bytes;
     gpu::memory kind;
+    gpu::buffer_usage usage;
     VkPipelineStageFlags writer_stage = 0, reader_stages = 0;
     VkAccessFlags writer_access = 0, reader_access = 0;
 
-    implementation(VkDevice device, std::size_t size, gpu::memory type)
-        : storage(device), bytes(size), kind(type) {}
+    implementation(VkDevice device, std::size_t size, gpu::memory type, gpu::buffer_usage purpose)
+        : storage(device), bytes(size), kind(type), usage(purpose) {}
 
     void use(VkCommandBuffer cmd, VkPipelineStageFlags next_stage, VkAccessFlags next_access) {
         constexpr VkAccessFlags writes = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -436,9 +437,11 @@ device::device(unsigned adapter, unsigned dispatch_capacity, unsigned storage_de
 }
 device::~device() = default;
 
-buffer device::allocate(std::size_t bytes, gpu::memory kind) {
+buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage purpose) {
     if (!bytes || bytes % 4) throw std::invalid_argument("invalid buffer size");
-    auto result = std::make_unique<buffer::implementation>(impl->device, bytes, kind);
+    if (purpose == gpu::buffer_usage::indirect && (kind != gpu::memory::device || bytes != sizeof(gpu::groups)))
+        throw std::invalid_argument("invalid indirect argument allocation");
+    auto result = std::make_unique<buffer::implementation>(impl->device, bytes, kind, purpose);
     VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     VkMemoryPropertyFlags flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
@@ -449,6 +452,7 @@ buffer device::allocate(std::size_t bytes, gpu::memory kind) {
         usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         flags = staging_flags;
     }
+    if (purpose == gpu::buffer_usage::indirect) usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     result->storage.allocate(impl->memory_properties, bytes, usage, flags);
     return buffer(std::move(result));
 }
@@ -564,14 +568,12 @@ void device::copy(buffer& source, buffer& destination) {
         d.use(impl->commands, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
 }
 
-void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,
-                      std::span<buffer* const> writes, const gpu::constants& constants) {
+void device::bind_dispatch(pipeline& kernel, std::span<buffer* const> reads,
+                           std::span<buffer* const> writes, const gpu::constants& constants) {
     impl->require_recording();
     if (kernel.impl->owner != impl->device ||
         reads.size() != kernel.impl->layout.reads || writes.size() != kernel.impl->layout.writes)
         throw std::invalid_argument("pipeline binding mismatch");
-    if (!groups.x || !groups.y || !groups.z || groups.x > 65535 || groups.y > 65535 || groups.z > 65535)
-        throw std::invalid_argument("invalid dispatch groups");
     const auto validate = [&](buffer* b) {
         if (!b || b->impl->storage.device != impl->device || b->impl->kind != gpu::memory::device)
             throw std::invalid_argument("invalid dispatch buffer");
@@ -610,7 +612,27 @@ void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* co
     vkUpdateDescriptorSets(impl->device, static_cast<uint32_t>(p.writes.size()), p.writes.data(), 0, nullptr);
     vkCmdBindPipeline(impl->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.state);
     vkCmdBindDescriptorSets(impl->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline_layout, 0, 1, &set, 0, nullptr);
+}
+
+void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,
+                      std::span<buffer* const> writes, const gpu::constants& constants) {
+    if (!groups.x || !groups.y || !groups.z || groups.x > 65535 || groups.y > 65535 || groups.z > 65535)
+        throw std::invalid_argument("invalid dispatch groups");
+    bind_dispatch(kernel, reads, writes, constants);
     vkCmdDispatch(impl->commands, groups.x, groups.y, groups.z);
+}
+
+void device::dispatch_indirect(pipeline& kernel, buffer& arguments, std::span<buffer* const> reads,
+                               std::span<buffer* const> writes, const gpu::constants& constants) {
+    auto& packet = *arguments.impl;
+    if (packet.storage.device != impl->device || packet.usage != gpu::buffer_usage::indirect ||
+        std::find(reads.begin(), reads.end(), &arguments) != reads.end() ||
+        std::find(writes.begin(), writes.end(), &arguments) != writes.end())
+        throw std::invalid_argument("invalid indirect dispatch arguments");
+    bind_dispatch(kernel, reads, writes, constants);
+    static_assert(sizeof(VkDispatchIndirectCommand) == sizeof(gpu::groups));
+    packet.use(impl->commands, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+    vkCmdDispatchIndirect(impl->commands, packet.storage.handle, 0);
 }
 
 void device::submit() {

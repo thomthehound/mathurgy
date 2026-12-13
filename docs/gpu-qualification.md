@@ -207,7 +207,9 @@ Resident sparse construction and SpMV qualification composes ordinal generation,
 
 All dyadic products and sums were exact.
 
-Segmented scan and run encoding qualification covers 1, 255, 256, 257, 65537 and 1000003 elements. Offset-defined segments include empty ranges and multi-tile ranges, with modulo-2^32 sums. Run encoding exercises one run, distinct keys and repeated nonconsecutive keys crossing tile boundaries. The run count, keys, offsets (including terminal offset) and untouched capacity tails are compared with sequential host results. Physical qualification is outstanding.
+Segmented scan and run encoding qualification covers 1, 255, 256, 257, 65537 and 1000003 elements. Offset-defined segments include empty ranges and multi-tile ranges, with modulo-2^32 sums. Run encoding exercises one run, distinct keys and repeated nonconsecutive keys crossing tile boundaries. The run count, keys, offsets (including terminal offset) and untouched capacity tails are compared with sequential host results. Both physical APIs passed every size and pattern.
+
+Device-generated dispatch qualification composes flag scan, compaction, argument generation and native indirect dispatch. It checks 1, 256, 257 and 65537 elements with full, empty and irregular selections in one batch per extent, reusing the same argument allocation. Readback checks all three argument fields, every launched lane (including partial group padding), and the untouched output tail. Physical qualification is outstanding.
 
 ## Shader inspection
 
