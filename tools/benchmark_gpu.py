@@ -101,8 +101,14 @@ FOURIER_CASES = {
                        (2048, (32,)), (65536, (256,)))
     for batches in (1, 8) for first in factors
 } | {
-    ("fft_radix2_staged", n, batches, first, 0)
+    (op, n, batches, first, 0)
+    for n, first in ((32, 4), (256, 16), (512, 16), (1024, 32))
+    for batches in (1, 64)
+    for op in ("fft_radix2_staged", "fft_radix2_tiled")
+} | {
+    (op, n, batches, first, 0)
     for n, first in ((2048, 32), (65536, 256)) for batches in (1, 8)
+    for op in ("fft_radix2_staged", "fft_radix2_tiled")
 } | {
     fourier_blue_case(n, batches)
     for n in (2700, 10125, 96000, 127, 509, 521, 2053, 65521)
@@ -111,6 +117,7 @@ FOURIER_CASES = {
     ("fft_mixed_staged", 1000000, 1, 1000, 0),
     ("fft_mixed_staged", 1048576, 1, 1024, 0),
     ("fft_radix2_staged", 1048576, 1, 1024, 0),
+    ("fft_radix2_tiled", 1048576, 1, 1024, 0),
     fourier_blue_case(524287, 1)
 }
 

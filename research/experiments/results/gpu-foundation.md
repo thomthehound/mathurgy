@@ -608,3 +608,33 @@ The expanded campaign passed all 13 stages and 1620 measured samples across both
 The 4096 x 256 split uses 256 workgroups and 32 KiB of output-major partials; the direct schedule uses 16 workgroups. The split achieves 8.24x/7.23x GPU and 2.29x/2.63x complete resident submission acceleration. Both schedules are justified: splitting benefits the long reduction dimension and square case, but increases cost for shallow reductions. Scratch allocation and host delivery are outside these timing boundaries; partial production and final reduction are inside.
 
 Vulkan GEMM variability recurs: at 512 cubed the process medians are 112.40–207.76 µs and at 1024 cubed 854.88–1636.68 µs. The first process is fast for both extents, and the other four are slower. D3D12 medians are 160.72 and 1074.64 µs with narrow ranges. This is reproducible timing variability, not a demonstrated kernel defect. Retain the qualified direct GEMM implementation pending evidence of a causal mechanism.
+
+## Fourier transforms: initial physical performance
+
+Windows Release, 2026-12-14, Radeon 8060S, both D3D12 and Vulkan. The initial resident campaign passed 13 stages, 88 configurations per API, five independent processes and three measured samples per process (2640 measured samples). All measured outputs agreed with independent analytic spectra. Allocation, upload, coefficient preparation, output seeding and verification are outside timing boundaries. Times below are medians of process medians.
+
+GPU execution (µs), eight transforms:
+
+| Length | D3D12 direct mixed / Bluestein | Vulkan direct mixed / Bluestein |
+|---:|---:|---:|
+| 2700 | 11.76 / 42.08 | 10.40 / 35.16 |
+| 10125 | 23.56 / 148.32 | 22.76 / 135.96 |
+| 96000 | 953.32 / 2396.24 | 831.68 / 2152.68 |
+
+Direct values use the faster measured factor order on each backend. At length 96000, direct staging requires 750 KiB per transform and Bluestein requires 4 MiB. Factor ordering is a schedule input, not a mathematical property.
+
+Selected single-transform GPU / complete submission times (µs):
+
+| Schedule and length | D3D12 | Vulkan |
+|---|---:|---:|
+| Local radix-2 1024 | 8.60 / 68.1 | 6.32 / 47.6 |
+| Staged radix-2 2048 | 2.68 / 56.4 | 3.76 / 45.7 |
+| Local Bluestein 509 | 15.64 / 68.1 | 10.72 / 53.2 |
+| Staged Bluestein 521 | 9.60 / 71.6 | 8.76 / 52.4 |
+| Staged radix-2 1048576 | 1296.64 / 1416.6 | 1604.28 / 1802.6 |
+| Staged mixed 1000000 | 1043.72 / 1228.4 | 964.76 / 1203.3 |
+| Staged Bluestein 524287 | 1642.08 / 1775.0 | 2261.60 / 2526.7 |
+
+The local/staged comparisons above differ in length: they motivate a controlled same-length experiment, not a fixed crossover threshold. Small populations can benefit from decomposition even when the full transform fits in shared memory. At length 1024 and batch 64, local radix-2 takes 9.12/7.00 µs against local mixed-radix 17.36/16.04 µs (D3D12/Vulkan); the specialized butterfly schedule remains justified. For a single transform, the local mixed 1000 case takes 10.32/9.44 µs versus staged Bluestein 9.60/8.36 µs; at batch 64, local mixed takes 11.48/10.12 µs versus 81.96/65.36 µs. Population changes the relative economics.
+
+Large staged operations have substantial process-level variation: D3D12 mixed 65536 x 8 has a 3.81x maximum/minimum process-median ratio, and Vulkan radix-2 65536 x 8 has 5.51x. Neither is attributed to a particular kernel defect. The long strided access of the first and final stages motivates a tiled schedule with neighboring independent transforms in one group, retaining the same global workspace and pass count. Compare alternatives using both resident GPU and submission times.

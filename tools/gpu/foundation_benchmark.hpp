@@ -93,6 +93,8 @@ void benchmark_fourier(Device& device, const std::filesystem::path& shaders) {
     auto mixed=device.create_pipeline(gpu::kernel::fft_mixed,shaders);
     auto first=device.create_pipeline(gpu::kernel::fft_staged_first,shaders);
     auto second=device.create_pipeline(gpu::kernel::fft_staged_second,shaders);
+    auto tiled_first=device.create_pipeline(gpu::kernel::fft_staged_tiled_first,shaders);
+    auto tiled_second=device.create_pipeline(gpu::kernel::fft_staged_tiled_second,shaders);
     auto mixed_first=device.create_pipeline(gpu::kernel::fft_mixed_first,shaders);
     auto mixed_second=device.create_pipeline(gpu::kernel::fft_mixed_second,shaders);
     auto blue_local=device.create_pipeline(gpu::kernel::fft_bluestein_local,shaders);
@@ -163,13 +165,17 @@ void benchmark_fourier(Device& device, const std::filesystem::path& shaders) {
                     gpu::fft_local(device,local,plan,roots.view(),x.matrix(layout),y.matrix(layout),
                                    direction,normalization);
                 });
-            } else {
-                auto scratch=gpu::allocate<complex32>(device,count,memory::device);
-                measure("fft_radix2_staged",gpu::fft_staged_factors(plan).first,[&] {
-                    gpu::fft_staged(device,first,second,plan,roots.view(),x.matrix(layout),y.matrix(layout),
-                        scratch.matrix(layout),direction,normalization);
-                });
             }
+            auto scratch=gpu::allocate<complex32>(device,count,memory::device);
+            const auto factor=gpu::fft_staged_factors(plan).first;
+            measure("fft_radix2_staged",factor,[&] {
+                gpu::fft_staged(device,first,second,plan,roots.view(),x.matrix(layout),y.matrix(layout),
+                    scratch.matrix(layout),direction,normalization);
+            });
+            measure("fft_radix2_tiled",factor,[&] {
+                gpu::fft_staged<4>(device,tiled_first,tiled_second,plan,roots.view(),x.matrix(layout),y.matrix(layout),
+                    scratch.matrix(layout),direction,normalization);
+            });
         }
         if (mixed_local) {
             const mixed_radix_fft_plan plan(n);

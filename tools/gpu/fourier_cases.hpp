@@ -164,6 +164,8 @@ void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
     auto mixed=device.create_pipeline(gpu::kernel::fft_mixed,shaders);
     auto first=device.create_pipeline(gpu::kernel::fft_staged_first,shaders);
     auto second=device.create_pipeline(gpu::kernel::fft_staged_second,shaders);
+    auto tiled_first=device.create_pipeline(gpu::kernel::fft_staged_tiled_first,shaders);
+    auto tiled_second=device.create_pipeline(gpu::kernel::fft_staged_tiled_second,shaders);
     auto mixed_first=device.create_pipeline(gpu::kernel::fft_mixed_first,shaders);
     auto mixed_second=device.create_pipeline(gpu::kernel::fft_mixed_second,shaders);
     auto blue_local=device.create_pipeline(gpu::kernel::fft_bluestein_local,shaders);
@@ -176,7 +178,7 @@ void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
             gpu::fft_local(device,local,plan,roots,in,out,direction,normalization);
         });
     }
-    for (unsigned n:{2048u,8192u,65536u,1048576u}) {
+    for (unsigned n:{4u,32u,256u,512u,1024u,2048u,8192u,65536u,1048576u}) {
         const radix2_fft_plan plan(n);
         const auto workspace=gpu::fft_staged_workspace(plan,3);
         auto scratch=gpu::allocate<complex32>(device,workspace.span_size(),memory::device);
@@ -184,6 +186,11 @@ void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
             gpu::fft_staged(device,first,second,plan,roots,in,out,
                 scratch.matrix(gpu::fft_staged_workspace(plan,in.layout().rows)),direction,normalization);
         });
+        if (n>=16)
+            qualify_fourier_case(device,plan,"Tiled staged",true,[&](auto roots,auto in,auto out,auto direction,auto normalization) {
+                gpu::fft_staged<4>(device,tiled_first,tiled_second,plan,roots,in,out,
+                    scratch.matrix(gpu::fft_staged_workspace(plan,in.layout().rows)),direction,normalization);
+            });
     }
     for (unsigned n:{1u,3u,5u,6u,9u,10u,15u,25u,45u,60u,75u,125u,243u,625u,900u,1000u,1024u}) {
         const mixed_radix_fft_plan plan(n);

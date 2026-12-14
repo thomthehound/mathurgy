@@ -64,8 +64,8 @@ struct fft_factors {
 };
 
 inline fft_factors fft_staged_factors(const radix2_fft_plan& plan) {
-    if (plan.length()<=1024 || plan.length()>1024u*1024)
-        throw std::invalid_argument("staged FFT requires length 2048..1048576");
+    if (plan.length()<4 || plan.length()>1024u*1024)
+        throw std::invalid_argument("staged FFT requires length 4..1048576");
     const auto first=1u<<(plan.stages()/2);
     return {first,plan.length()/first};
 }
@@ -78,13 +78,19 @@ inline row_major_layout fft_staged_workspace(const radix2_fft_plan& plan, std::s
 // Two native dispatches. Scratch is distinct from input, output and roots;
 // output may reuse input storage after the first pass. Native exclusive-write
 // binding rules apply to each pass. The caller retains all storage.
-template<class Device, class Pipeline, class Buffer>
+// Tile=4 groups neighboring transforms using the tiled first/second
+// pipelines. Tile=1 uses the independent-transform pipelines.
+template<unsigned Tile=1, class Device, class Pipeline, class Buffer>
 void fft_staged(Device& device, Pipeline& first, Pipeline& second,
                 const radix2_fft_plan& plan, buffer_view<complex32,Buffer> coefficients,
                 matrix_view<complex32,Buffer> input, matrix_view<complex32,Buffer> output,
                 matrix_view<complex32,Buffer> scratch,
                 fft_direction direction, fft_normalization normalization) {
+    static_assert(Tile==1 || Tile==4);
     const auto f=fft_staged_factors(plan);
+    if constexpr (Tile==4) {
+        if (f.first<4) throw std::invalid_argument("tiled FFT requires factors of at least four");
+    }
     const auto a=input.layout(), b=output.layout(), w=scratch.layout();
     const auto n=plan.length();
     if (a.cols!=n || b.cols!=n || a.rows!=b.rows || a.rows>65535 ||
@@ -99,11 +105,11 @@ void fft_staged(Device& device, Pipeline& first, Pipeline& second,
     const auto sign=direction==fft_direction::inverse?0x80000000u:0u;
     const auto scale=std::bit_cast<std::uint32_t>(plan.scale(normalization));
     const buffer_range<Buffer> first_reads[]{input.bytes(),coefficients.bytes()}, first_writes[]{scratch.bytes()};
-    device.dispatch(first,{f.first,batches},first_reads,first_writes,
+    device.dispatch(first,{f.first/Tile,batches},first_reads,first_writes,
                     {n,f.first,f.second,static_cast<std::uint32_t>(a.row_stride),
                      n,sign,0,0});
     const buffer_range<Buffer> second_reads[]{scratch.bytes(),coefficients.bytes()}, second_writes[]{output.bytes()};
-    device.dispatch(second,{f.second,batches},second_reads,second_writes,
+    device.dispatch(second,{f.second/Tile,batches},second_reads,second_writes,
                     {n,f.first,f.second,n,static_cast<std::uint32_t>(b.row_stride),sign,
                      scale,0});
 }

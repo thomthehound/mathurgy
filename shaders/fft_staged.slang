@@ -38,23 +38,38 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     uint local_length=second_factor;
 #endif
     uint stages=uint(firstbithigh(local_length));
-    for (uint i=lane.x;i<local_length;i+=128)
-    {
+    const uint lanes_per_transform=128/MATHURGY_FFT_TILE;
+    uint transform=lane.x%MATHURGY_FFT_TILE;
+    uint element=lane.x/MATHURGY_FFT_TILE;
 #ifdef MATHURGY_FFT_SECOND
-        float2 v=input_values[source+group.x*first_factor+i];
-        v=complex_product(v,fft_root(i*group.x,length,conjugate_root));
-#else
-        float2 v=input_values[source+i*first_factor+group.x];
-#endif
-        values[reversebits(i)>>(32u-stages)]=v;
+    // Contiguous loads within each row; use the interleaved shared tile
+    // to change lane ownership before the strided output stores.
+    uint load_transform=lane.x/lanes_per_transform;
+    uint load_lane=lane.x%lanes_per_transform;
+    uint load_index=group.x*MATHURGY_FFT_TILE+load_transform;
+    for (uint i=load_lane;i<local_length;i+=lanes_per_transform)
+    {
+        float2 v=input_values[source+load_index*first_factor+i];
+        v=complex_product(v,fft_root(i*load_index,length,conjugate_root));
+        values[(reversebits(i)>>(32u-stages))*MATHURGY_FFT_TILE+load_transform]=v;
     }
-    fft_butterflies(lane.x,local_length,length,conjugate_root);
-    for (uint i=lane.x;i<local_length;i+=128)
-    {
-#ifdef MATHURGY_FFT_SECOND
-        output_values[destination+i*second_factor+group.x]=values[i]*scale;
 #else
-        output_values[destination+i*first_factor+group.x]=values[i];
+    uint load_index=group.x*MATHURGY_FFT_TILE+transform;
+    for (uint i=element;i<local_length;i+=lanes_per_transform)
+    {
+        float2 v=input_values[source+i*first_factor+load_index];
+        values[(reversebits(i)>>(32u-stages))*MATHURGY_FFT_TILE+transform]=v;
+    }
+#endif
+    fft_butterflies(element,local_length,length,conjugate_root,transform);
+    uint index=group.x*MATHURGY_FFT_TILE+transform;
+    for (uint i=element;i<local_length;i+=lanes_per_transform)
+    {
+        float2 v=values[i*MATHURGY_FFT_TILE+transform];
+#ifdef MATHURGY_FFT_SECOND
+        output_values[destination+i*second_factor+index]=v*scale;
+#else
+        output_values[destination+i*first_factor+index]=v;
 #endif
     }
 }
