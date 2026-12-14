@@ -254,20 +254,57 @@ void irfft_staged(Device& device, Pipeline& first, Pipeline& second,
                     {n,f,g,h,static_cast<std::uint32_t>(b.row_stride),0x80000000u,p.first().radices(),scale});
 }
 
+// Odd smooth real lengths use the full complex schedule, with Hermitian
+// expansion/truncation at the boundaries and one compact intermediate.
+template<class Device, class Pipeline, class Buffer, class Input, class Output>
+void fft_real_staged(Device& device, Pipeline& first, Pipeline& second,
+                     const staged_mixed_fft_plan& plan, buffer_view<complex32,Buffer> coefficients,
+                     matrix_view<Input,Buffer> input, matrix_view<Output,Buffer> output,
+                     matrix_view<complex32,Buffer> scratch, fft_normalization normalization) {
+    constexpr bool inverse=std::is_same_v<Input,complex32> && std::is_same_v<Output,float>;
+    static_assert(inverse || (std::is_same_v<Input,float> && std::is_same_v<Output,complex32>));
+    const auto a=input.layout(), b=output.layout(), w=scratch.layout();
+    const auto n=plan.length(), bins=n/2+1;
+    const auto f=plan.first().length(), g=plan.second().length();
+    if (n%2==0 || a.cols!=(inverse?bins:n) || b.cols!=(inverse?n:bins) ||
+        a.rows!=b.rows || a.rows>65535 || w.rows!=a.rows || w.cols!=n ||
+        w.row_stride!=n || coefficients.size()!=n)
+        throw std::invalid_argument("invalid odd staged real FFT extent");
+    if (!a.rows) return;
+    validate_matrix_indexing(input); validate_matrix_indexing(output);
+    validate_matrix_indexing(scratch);
+    const auto batches=static_cast<std::uint32_t>(a.rows);
+    constexpr auto sign=inverse?0x80000000u:0u;
+    const auto scale=std::bit_cast<std::uint32_t>(plan.scale(normalization));
+    const buffer_range<Buffer> reads[]{input.bytes(),coefficients.bytes()}, writes[]{scratch.bytes()};
+    device.dispatch(first,{f,batches},reads,writes,
+                    {n,f,g,static_cast<std::uint32_t>(a.row_stride),n,sign,plan.second().radices(),0});
+    const buffer_range<Buffer> last_reads[]{scratch.bytes(),coefficients.bytes()}, last_writes[]{output.bytes()};
+    device.dispatch(second,{g,batches},last_reads,last_writes,
+                    {n,f,g,n,static_cast<std::uint32_t>(b.row_stride),sign,plan.first().radices(),scale});
+}
+
 // A fused Bluestein transform: two local FFTs and the convolution product
 // execute in shared memory. Forward chirp and unnormalized forward
 // convolution spectrum are reusable for both directions. Distinct output.
-template<class Device, class Pipeline, class Buffer>
+template<class Device, class Pipeline, class Buffer, class Input, class Output>
 void fft_bluestein_local(Device& device, Pipeline& pipeline, const bluestein_fft_plan& plan,
                          buffer_view<complex32,Buffer> chirp,
                          buffer_view<complex32,Buffer> roots,
                          buffer_view<complex32,Buffer> spectrum,
-                         matrix_view<complex32,Buffer> input, matrix_view<complex32,Buffer> output,
+                         matrix_view<Input,Buffer> input, matrix_view<Output,Buffer> output,
                          fft_direction direction, fft_normalization normalization) {
+    constexpr bool real_forward=std::is_same_v<Input,float> && std::is_same_v<Output,complex32>;
+    constexpr bool real_inverse=std::is_same_v<Input,complex32> && std::is_same_v<Output,float>;
+    static_assert(real_forward || real_inverse ||
+                  (std::is_same_v<Input,complex32> && std::is_same_v<Output,complex32>));
+    if ((real_forward && direction!=fft_direction::forward) ||
+        (real_inverse && direction!=fft_direction::inverse))
+        throw std::invalid_argument("real Bluestein direction mismatch");
     const auto a=input.layout(), b=output.layout();
     const auto convolution=plan.convolution_plan();
     const auto n=plan.length(), m=convolution.length();
-    if (m>1024 || a.cols!=n || b.cols!=n || a.rows!=b.rows || a.rows>65535 ||
+    if (m>1024 || a.cols!=(real_inverse?n/2+1:n) || b.cols!=(real_forward?n/2+1:n) || a.rows!=b.rows || a.rows>65535 ||
         chirp.size()!=n || roots.size()!=convolution.coefficient_count() || spectrum.size()!=m)
         throw std::invalid_argument("invalid local Bluestein extent");
     if (!a.rows) return;
@@ -295,14 +332,21 @@ inline row_major_layout fft_bluestein_workspace(const bluestein_fft_plan& plan, 
 // truncation/chirp/normalization into the inverse second pass. The two
 // compact work arrays contain convolution_length values per transform.
 // Tile=4 uses the corresponding tiled pipelines for all four passes.
-template<unsigned Tile=1, class Device, class Pipeline, class Buffer>
+template<unsigned Tile=1, class Device, class Pipeline, class Buffer, class Input, class Output>
 void fft_bluestein_fused(Device& device, Pipeline& prepare_first, Pipeline& product_second,
                          Pipeline& first, Pipeline& finish_second, const bluestein_fft_plan& plan,
                          buffer_view<complex32,Buffer> chirp, buffer_view<complex32,Buffer> roots,
                          buffer_view<complex32,Buffer> spectrum,
-                         matrix_view<complex32,Buffer> input, matrix_view<complex32,Buffer> output,
+                         matrix_view<Input,Buffer> input, matrix_view<Output,Buffer> output,
                          matrix_view<complex32,Buffer> work, matrix_view<complex32,Buffer> scratch,
                          fft_direction direction, fft_normalization normalization) {
+    constexpr bool real_forward=std::is_same_v<Input,float> && std::is_same_v<Output,complex32>;
+    constexpr bool real_inverse=std::is_same_v<Input,complex32> && std::is_same_v<Output,float>;
+    static_assert(real_forward || real_inverse ||
+                  (std::is_same_v<Input,complex32> && std::is_same_v<Output,complex32>));
+    if ((real_forward && direction!=fft_direction::forward) ||
+        (real_inverse && direction!=fft_direction::inverse))
+        throw std::invalid_argument("real Bluestein direction mismatch");
     const auto a=input.layout(), b=output.layout();
     const auto convolution=plan.convolution_plan();
     static_assert(Tile==1 || Tile==4);
@@ -312,7 +356,7 @@ void fft_bluestein_fused(Device& device, Pipeline& prepare_first, Pipeline& prod
     }
     const auto n=plan.length(), m=convolution.length();
     const auto w=work.layout(), t=scratch.layout();
-    if (a.cols!=n || b.cols!=n || a.rows!=b.rows || a.rows>65535 ||
+    if (a.cols!=(real_inverse?n/2+1:n) || b.cols!=(real_forward?n/2+1:n) || a.rows!=b.rows || a.rows>65535 ||
         w.rows!=a.rows || t.rows!=a.rows || w.cols!=m || t.cols!=m ||
         w.row_stride!=m || t.row_stride!=m || chirp.size()!=n ||
         roots.size()!=convolution.coefficient_count() || spectrum.size()!=m)

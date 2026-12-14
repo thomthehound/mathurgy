@@ -171,7 +171,7 @@ void qualify_real_case(Device& device, const Plan& plan, const char* name,
     const auto packed_start=std::max<std::size_t>(1,align/sizeof(complex32));
     const auto wide=[](complex32 z){return std::complex<double>(z.real,z.imag);};
     const auto n=plan.length();
-    const auto bins=plan.spectrum_count();
+    const auto bins=n/2+1;
     const row_major_layout a{batches,n,n+3}, b{batches,bins,bins+5};
     std::vector<float> input(start+a.span_size()+3,guard), real_seed(input.size(),guard);
     std::vector<complex32> complex_seed(packed_start+b.span_size()+3,complex_guard),
@@ -336,6 +336,78 @@ void qualify_real_fourier(Device& device, const std::filesystem::path& shaders) 
                 const auto w=gpu::fft_staged_workspace(plan,in.layout().rows);
                 gpu::irfft_staged(device,inv_first,inv_second,plan,roots,in,out,scratch.matrix(w),norm);
             });
+    }
+    auto odd_ff=device.create_pipeline(gpu::kernel::fft_real_odd_forward_first,shaders);
+    auto odd_fs=device.create_pipeline(gpu::kernel::fft_real_odd_forward_second,shaders);
+    auto odd_if=device.create_pipeline(gpu::kernel::fft_real_odd_inverse_first,shaders);
+    auto odd_is=device.create_pipeline(gpu::kernel::fft_real_odd_inverse_second,shaders);
+    for (auto f:{gpu::fft_factors{3,5},gpu::fft_factors{45,75},
+                 gpu::fft_factors{81,125},gpu::fft_factors{625,625}}) {
+        const staged_mixed_fft_plan plan(f.first,f.second);
+        auto scratch=gpu::allocate<complex32>(device,gpu::fft_staged_workspace(plan,3).span_size(),memory::device);
+        qualify_real_case(device,plan,"Odd staged",
+            [&](auto roots,auto in,auto out,auto norm) {
+                gpu::fft_real_staged(device,odd_ff,odd_fs,plan,roots,in,out,
+                    scratch.matrix(gpu::fft_staged_workspace(plan,in.layout().rows)),norm);
+            },[&](auto roots,auto in,auto out,auto norm) {
+                gpu::fft_real_staged(device,odd_if,odd_is,plan,roots,in,out,
+                    scratch.matrix(gpu::fft_staged_workspace(plan,in.layout().rows)),norm);
+            });
+    }
+    auto local=device.create_pipeline(gpu::kernel::fft_local,shaders);
+    auto first=device.create_pipeline(gpu::kernel::fft_staged_first,shaders);
+    auto second=device.create_pipeline(gpu::kernel::fft_staged_second,shaders);
+    auto product=device.create_pipeline(gpu::kernel::fft_bluestein_fused_product,shaders);
+    auto blue_f=device.create_pipeline(gpu::kernel::fft_real_bluestein_local_forward,shaders);
+    auto blue_i=device.create_pipeline(gpu::kernel::fft_real_bluestein_local_inverse,shaders);
+    auto blue_ff=device.create_pipeline(gpu::kernel::fft_real_bluestein_forward_prepare,shaders);
+    auto blue_fs=device.create_pipeline(gpu::kernel::fft_real_bluestein_forward_finish,shaders);
+    auto blue_if=device.create_pipeline(gpu::kernel::fft_real_bluestein_inverse_prepare,shaders);
+    auto blue_is=device.create_pipeline(gpu::kernel::fft_real_bluestein_inverse_finish,shaders);
+    for (unsigned n:{1u,2u,7u,14u,127u,254u,509u,512u,521u,1034u,2053u,65521u,524287u}) {
+        const bluestein_fft_plan plan(n);
+        const auto convolution=plan.convolution_plan();
+        const auto m=convolution.length();
+        const auto roots=convolution.coefficients();
+        const auto kernel=plan.convolution_kernel(plan.coefficients());
+        auto hr=gpu::allocate<complex32>(device,roots.size(),memory::upload);
+        auto hk=gpu::allocate<complex32>(device,m,memory::upload);
+        auto dr=gpu::allocate<complex32>(device,roots.size(),memory::device);
+        auto dk=gpu::allocate<complex32>(device,m,memory::device);
+        auto spectrum=gpu::allocate<complex32>(device,m,memory::device);
+        const auto layout=m>=4?gpu::fft_bluestein_workspace(plan,3):row_major_layout{0,m};
+        auto work=gpu::allocate<complex32>(device,layout.span_size(),memory::device);
+        auto scratch=gpu::allocate<complex32>(device,layout.span_size(),memory::device);
+        hr.write(roots); hk.write(kernel);
+        device.begin();
+        gpu::copy(device,hr.view(),dr.view()); gpu::copy(device,hk.view(),dk.view());
+        if (m<=1024)
+            gpu::fft_local(device,local,convolution,dr.view(),dk.matrix({1,m}),spectrum.matrix({1,m}),
+                fft_direction::forward,fft_normalization::none);
+        else
+            gpu::fft_staged(device,first,second,convolution,dr.view(),dk.matrix({1,m}),spectrum.matrix({1,m}),
+                scratch.matrix({1,m}),fft_direction::forward,fft_normalization::none);
+        device.submit();
+        if (m<=1024)
+            qualify_real_case(device,plan,"Local Bluestein",
+                [&](auto chirp,auto in,auto out,auto norm) {
+                    gpu::fft_bluestein_local(device,blue_f,plan,chirp,dr.view(),spectrum.view(),in,out,
+                        fft_direction::forward,norm);
+                },[&](auto chirp,auto in,auto out,auto norm) {
+                    gpu::fft_bluestein_local(device,blue_i,plan,chirp,dr.view(),spectrum.view(),in,out,
+                        fft_direction::inverse,norm);
+                });
+        if (m>=4)
+            qualify_real_case(device,plan,"Staged Bluestein",
+                [&](auto chirp,auto in,auto out,auto norm) {
+                    const auto w=gpu::fft_bluestein_workspace(plan,in.layout().rows);
+                    gpu::fft_bluestein_fused(device,blue_ff,product,first,blue_fs,plan,chirp,dr.view(),
+                        spectrum.view(),in,out,work.matrix(w),scratch.matrix(w),fft_direction::forward,norm);
+                },[&](auto chirp,auto in,auto out,auto norm) {
+                    const auto w=gpu::fft_bluestein_workspace(plan,in.layout().rows);
+                    gpu::fft_bluestein_fused(device,blue_if,product,first,blue_is,plan,chirp,dr.view(),
+                        spectrum.view(),in,out,work.matrix(w),scratch.matrix(w),fft_direction::inverse,norm);
+                });
     }
 }
 

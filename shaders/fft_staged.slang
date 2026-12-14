@@ -1,10 +1,18 @@
 #include "complex_arithmetic.slangh"
 
+#if defined(MATHURGY_BLUESTEIN_PREPARE) && defined(MATHURGY_BLUESTEIN_REAL_FORWARD)
+[[vk::binding(0, 0)]] StructuredBuffer<float> input_values : register(t0);
+#else
 [[vk::binding(0, 0)]] StructuredBuffer<float2> input_values : register(t0);
+#endif
 [[vk::binding(1, 0)]] StructuredBuffer<float2> roots : register(t1);
 #if defined(MATHURGY_BLUESTEIN_PREPARE) || defined(MATHURGY_BLUESTEIN_PRODUCT) || defined(MATHURGY_BLUESTEIN_FINISH)
 [[vk::binding(2, 0)]] StructuredBuffer<float2> coefficients : register(t2);
+#if defined(MATHURGY_BLUESTEIN_FINISH) && defined(MATHURGY_BLUESTEIN_REAL_INVERSE)
+[[vk::binding(3, 0)]] RWStructuredBuffer<float> output_values : register(u0);
+#else
 [[vk::binding(3, 0)]] RWStructuredBuffer<float2> output_values : register(u0);
+#endif
 #else
 [[vk::binding(2, 0)]] RWStructuredBuffer<float2> output_values : register(u0);
 #endif
@@ -17,6 +25,9 @@
 };
 
 #include "fft_butterfly.slangh"
+#if defined(MATHURGY_BLUESTEIN_PREPARE) && defined(MATHURGY_BLUESTEIN_REAL_INVERSE)
+#include "fft_hermitian.slangh"
+#endif
 
 #ifdef MATHURGY_FFT_SECOND
 float2 fft_root(uint index, uint length, uint conjugate_root)
@@ -76,8 +87,15 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
         float2 v=0;
         if (k<signal_length)
         {
+#ifdef MATHURGY_BLUESTEIN_REAL_FORWARD
+            v=float2(input_values[source+k],0.0f);
+#elif defined(MATHURGY_BLUESTEIN_REAL_INVERSE)
+            v=hermitian_bin(source,k,signal_length);
+            v.y=-v.y;
+#else
             v=input_values[source+k];
             v.y=asfloat(asuint(v.y)^conjugation);
+#endif
             v=complex_product(v,coefficients[k]);
         }
 #else
@@ -94,12 +112,25 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 #ifdef MATHURGY_FFT_SECOND
         uint k=i*second_factor+index;
 #ifdef MATHURGY_BLUESTEIN_FINISH
+#ifdef MATHURGY_BLUESTEIN_REAL_FORWARD
+        if (k<=signal_length/2u)
+        {
+            v=complex_product(v,coefficients[k])*scale;
+            if (k==0u || (signal_length%2u==0u && k==signal_length/2u)) v.y=0.0f;
+            output_values[destination+k]=v;
+        }
+#else
         if (k<signal_length)
         {
             v=complex_product(v,coefficients[k])*scale;
+#ifdef MATHURGY_BLUESTEIN_REAL_INVERSE
+            output_values[destination+k]=v.x;
+#else
             v.y=asfloat(asuint(v.y)^conjugation);
             output_values[destination+k]=v;
+#endif
         }
+#endif
 #elif defined(MATHURGY_BLUESTEIN_PRODUCT)
         output_values[destination+k]=complex_product(v,coefficients[k]);
 #else

@@ -26,7 +26,7 @@
 float2 half_bin(uint source,uint k)
 {
     float2 z=input_values[source+k];
-    if (k==0u || k==length/2u) z.y=0.0f;
+    if (k==0u || (length%2u==0u && k==length/2u)) z.y=0.0f;
     return z;
 }
 #endif
@@ -53,10 +53,20 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 #else
         uint k=i*first_factor+group.x;
 #ifdef MATHURGY_REAL_FORWARD_FIRST
+#ifdef MATHURGY_REAL_PACKED
         values[i]=float2(input_values[source+2*k],input_values[source+2*k+1]);
+#else
+        values[i]=float2(input_values[source+k],0.0f);
+#endif
 #elif defined(MATHURGY_REAL_INVERSE_FIRST)
+#ifdef MATHURGY_REAL_PACKED
         float2 a=half_bin(source,k), b=conjugated(half_bin(source,length/2u-k));
         values[i]=real_pair(a,b,conjugated(roots[k]),true);
+#else
+        bool positive=k<=length/2u;
+        float2 v=half_bin(source,positive?k:length-k);
+        values[i]=positive?v:conjugated(v);
+#endif
 #else
         values[i]=input_values[source+k];
 #endif
@@ -69,8 +79,19 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 #ifdef MATHURGY_FFT_SECOND
         uint k=i*second_factor+group.x;
 #ifdef MATHURGY_REAL_INVERSE_SECOND
+#ifdef MATHURGY_REAL_PACKED
         output_values[destination+2*k]=z.x*scale;
         output_values[destination+2*k+1]=z.y*scale;
+#else
+        output_values[destination+k]=z.x*scale;
+#endif
+#elif defined(MATHURGY_REAL_ODD_FORWARD_SECOND)
+        if (k<=length/2u)
+        {
+            z*=scale;
+            if (k==0u) z.y=0.0f;
+            output_values[destination+k]=z;
+        }
 #else
         output_values[destination+k]=z*scale;
 #endif
