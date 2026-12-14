@@ -1,4 +1,4 @@
-"""Build and measure resident GPU contractions; retain raw and summarized evidence."""
+"""Build and measure resident GPU numerical operations; retain raw and summarized evidence."""
 import argparse
 import csv
 import itertools
@@ -17,6 +17,26 @@ CASES = set(itertools.product(
     ("fp16", "bf16", "fp32"), (1024, 65536, 1048576, 8388608),
     ("concentrated", "spread"), ("ordinary", "exact", "exact_round", "round_only")))
 SAMPLES = 3
+FOUNDATION_FIELDS = "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms".split(",")
+FOUNDATION_CASES = {
+    (op, n, 1, 0, 0) for op in ("axpby", "dot") for n in (1024, 65536, 1048576, 8388608)
+} | {
+    ("scan", n, 1, 0, 0) for n in (1024, 65536, 1048576)
+} | {
+    ("radix", n, 1, 0, bits) for n in (1024, 65536, 1048576) for bits in (8, 16, 32)
+} | {
+    ("gemm", m, n, k, 0) for m, n, k in (
+        (32, 32, 32), (128, 128, 128), (512, 512, 512), (1024, 1024, 1024), (64, 1024, 128))
+} | {
+    ("gemv", m, n, 0, orientation) for m, n in (
+        (32, 128), (256, 4096), (4096, 256), (2048, 2048)) for orientation in (0, 1)
+} | {
+    ("spmv", n, n, width, lanes) for n in (1024, 32768, 65535)
+    for width in (3, 17, 129) for lanes in (1, 8, 32, 128)
+} | {
+    ("spmm", 1024, cols, width, 0) for cols in (16, 129, 257) for width in (3, 17)
+}
+
 MATRIX_FIELDS = "operation,rows,cols,inner,pattern,method,channels,scratch_bytes,sample,gpu_ms,wall_ms".split(",")
 MATRIX_CASES = set()
 SIGNIFICAND_CASES = set()
@@ -125,11 +145,57 @@ def summarize_runs(directory, backend, runs, matrix=False):
                              *(() if matrix else (max(v[2] for v in samples),))))
 
 
+def summarize_foundation(stdout, directory, name):
+    lines = stdout.read_text(encoding="utf-8").splitlines()
+    header = ",".join(FOUNDATION_FIELDS)
+    if lines.count(header) != 1:
+        raise ValueError("missing or duplicate foundation benchmark header")
+    data = lines[lines.index(header):]
+    groups = {}
+    for row in csv.DictReader(data):
+        if None in row or None in row.values():
+            raise ValueError("malformed foundation sample")
+        key = (row["operation"], *(int(row[f]) for f in FOUNDATION_FIELDS[1:5]))
+        sample = int(row["sample"])
+        timings = tuple(float(row[f]) for f in FOUNDATION_FIELDS[6:])
+        gpu, record, submit, wall = timings
+        if (key not in FOUNDATION_CASES or not 0 <= sample < SAMPLES
+                or not all(map(math.isfinite, timings))
+                or gpu <= 0 or record < 0 or submit <= 0 or wall <= 0
+                or not math.isclose(record + submit, wall, rel_tol=1e-9, abs_tol=1e-9)):
+            raise ValueError("invalid foundation sample")
+        samples = groups.setdefault(key, {})
+        if sample in samples:
+            raise ValueError("duplicate foundation sample")
+        samples[sample] = timings
+    if set(groups) != FOUNDATION_CASES or any(len(s) != SAMPLES for s in groups.values()):
+        raise ValueError("incomplete foundation benchmark matrix")
+    (directory / (name + ".csv")).write_text("\n".join(data) + "\n", encoding="utf-8")
+    summarize_foundation_runs(directory, name, [groups])
+    return groups
+
+
+def summarize_foundation_runs(directory, name, runs):
+    with (directory / (name + ".summary.csv")).open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow((*FOUNDATION_FIELDS[:5], "runs", "samples", "gpu_median_ms",
+                         "gpu_run_median_min_ms", "gpu_run_median_max_ms", "gpu_sample_min_ms",
+                         "gpu_sample_max_ms", "record_median_ms", "submit_wait_median_ms", "wall_median_ms"))
+        for key in sorted(FOUNDATION_CASES):
+            groups = [list(run[key].values()) for run in runs]
+            medians = [tuple(statistics.median(v[i] for v in group) for i in range(4)) for group in groups]
+            all_samples = [v for group in groups for v in group]
+            gpu = [m[0] for m in medians]
+            writer.writerow((*key, len(runs), len(all_samples), statistics.median(gpu), min(gpu), max(gpu),
+                             min(v[0] for v in all_samples), max(v[0] for v in all_samples),
+                             *(statistics.median(m[i] for m in medians) for i in (1, 2, 3))))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-gpu")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--experiment", choices=("dot", "wide-matrix", "wide-matrix-cooperative",
+    parser.add_argument("--experiment", choices=("foundation", "dot", "wide-matrix", "wide-matrix-cooperative",
                                                 "significand-matrix", "significand-matrix-cooperative",
                                                 "significand-matrix-native", "significand-matrix-native-cooperative",
                                                 "significand53-matrix", "significand53-matrix-cooperative",
@@ -141,7 +207,8 @@ def main():
     args = parser.parse_args()
     if args.adapter < 0 or args.timeout < 1 or args.runs < 1:
         parser.error("adapter must be nonnegative; timeout and runs must be positive")
-    matrix = args.experiment != "dot"
+    foundation = args.experiment == "foundation"
+    matrix = args.experiment not in ("dot", "foundation")
     cooperative = args.experiment.endswith("-cooperative")
     full = args.experiment.startswith("significand-")
     wide = args.experiment.startswith("significand53-")
@@ -171,7 +238,8 @@ def main():
         result = run_stage(name, command, directory, args.timeout, os.environ.copy())
         if benchmark and result["passed"]:
             try:
-                groups = summarize(directory / result["stdout"], directory, name, matrix, matrix_cases)
+                groups = (summarize_foundation(directory / result["stdout"], directory, name) if foundation else
+                          summarize(directory / result["stdout"], directory, name, matrix, matrix_cases))
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"
             except (OSError, ValueError, KeyError) as exc:
@@ -203,7 +271,10 @@ def main():
                     results[backend].append(groups)
         for backend, runs in results.items():
             if len(runs) == args.runs:
-                summarize_runs(directory, backend, runs, matrix)
+                if foundation:
+                    summarize_foundation_runs(directory, backend, runs)
+                else:
+                    summarize_runs(directory, backend, runs, matrix)
     manifest["complete"] = True
     manifest["passed"] = all(s["passed"] for s in manifest["stages"])
     write_json(manifest_path, manifest)

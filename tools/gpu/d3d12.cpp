@@ -21,6 +21,7 @@
 #include "exact_dot_cases.hpp"
 #include "banded_dot_cases.hpp"
 #include "dot_benchmark.hpp"
+#include "foundation_benchmark.hpp"
 #include "wide_matrix_cases.hpp"
 #include "sort_cases.hpp"
 #include "sparse_cases.hpp"
@@ -86,6 +87,11 @@ int main(int argc, char** argv) {
                                   gpu::kernel::gemm_int15_dot4);
             return 0;
         }
+        if (argc == 4 && std::string_view(argv[1]) == "--bench-foundation") {
+            d3d12::device device(adapter_index(argv[3]));
+            benchmark_foundation(device, argv[2]);
+            return 0;
+        }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-dot") {
             d3d12::device device(adapter_index(argv[3]));
             benchmark_dots(device, argv[2]);
@@ -100,7 +106,7 @@ int main(int argc, char** argv) {
             d3d12::report_capabilities(adapter_index(argv[2]));
             return 0;
         }
-        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-d3d12 <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --memory <shader-directory> <adapter-index> <write-back|write-combine> | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --bench-significand53-matrix-native <shader-directory> <adapter-index> | --bench-significand53-matrix <shader-directory> <adapter-index> | --bench-significand-matrix-native <shader-directory> <adapter-index> | --bench-significand-matrix <shader-directory> <adapter-index> | --bench-wide-matrix <shader-directory> <adapter-index> | --bench-dot <shader-directory> <adapter-index> | --list | --capabilities <adapter-index>");
+        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-d3d12 <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --memory <shader-directory> <adapter-index> <write-back|write-combine> | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --bench-significand53-matrix-native <shader-directory> <adapter-index> | --bench-significand53-matrix <shader-directory> <adapter-index> | --bench-significand-matrix-native <shader-directory> <adapter-index> | --bench-significand-matrix <shader-directory> <adapter-index> | --bench-wide-matrix <shader-directory> <adapter-index> | --bench-foundation <shader-directory> <adapter-index> | --bench-dot <shader-directory> <adapter-index> | --list | --capabilities <adapter-index>");
         const std::filesystem::path shaders(argv[1]);
         d3d12::device device(adapter_index(argv[2]));
         auto pack_fp16 = device.create_pipeline(gpu::kernel::pack_fp16, shaders);

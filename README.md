@@ -215,3 +215,11 @@ The experiment streams balanced INT8 residue channels through native matrix MACs
 ## Research and experimental instruments
 
 See [research](research/README.md) for numerical methods, literature and qualification requirements. [Experimental instruments](research/experiments/README.md) cover host CRT comparisons, platform collection, native AIE contractions, full-width INT16 matrix accumulation, copy and widening multiplication. Run the evidence collector with `python tools/qualify_hardware.py --target both` from the configured hardware environment.
+
+### Foundation performance
+
+```powershell
+python tools/benchmark_gpu.py --experiment foundation --backend both --runs 3
+```
+
+The resident benchmark covers FP32 vector combinations, dots, exclusive scans, bounded and full-width radix sorts, GEMM, GEMV in both orientations, all four CSR SpMV schedules and CSR SpMM. Every sample checks the numerical output; input preparation, allocation and validation are outside the measured interval. The CSV separates native GPU queue time, CPU recording, submission/completion and total host wall time. Raw logs, capability reports and per-run/aggregate summaries are retained under `build-evidence`. The `variant` field identifies radix key width, GEMV transpose (0 or 1), or SpMV lanes per row; it is zero for other operations. For CSR cases, `inner` is the number of stored entries per row.
