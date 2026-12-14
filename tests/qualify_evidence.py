@@ -162,7 +162,7 @@ print("Batched solver evidence qualification passed")
 
 with TemporaryDirectory() as tmp:
     raw = Path(tmp) / "completion.csv"
-    for suite, size in (("solver-completion", 72), ("reduction-completion", 18)):
+    for suite, size in (("solver-completion", 72), ("reduction-completion", 18), ("solver-closeout", 46)):
         cases = foundation_cases(suite)
         if len(cases) != size or len(foundation_cases("campaign")) != 259:
             raise AssertionError("incorrect completion workload matrix")
@@ -170,7 +170,7 @@ with TemporaryDirectory() as tmp:
             writer = csv.writer(out)
             writer.writerow(FOUNDATION_FIELDS)
             for key in sorted(cases):
-                iterations = 8 if key[0] in ("cg", "pcg") else int(key[0].endswith("_step"))
+                iterations = 8 if key[0] in ("cg", "pcg", "cg_budget", "pcg_budget") else int(key[0].endswith("_step"))
                 for sample in range(3):
                     writer.writerow((*key, sample, 0.01, 0.02, 0.03, 0.05, iterations))
         _, lines = read_foundation(raw, cases)

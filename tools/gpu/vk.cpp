@@ -40,7 +40,8 @@ int main(int argc, char** argv) {
     using namespace mathurgy::qualification;
     try {
         if (argc == 4 && (std::string_view(argv[1]) == "--curvature" ||
-                          std::string_view(argv[1]) == "--bench-curvature")) {
+                          std::string_view(argv[1]) == "--bench-curvature" ||
+                          std::string_view(argv[1]) == "--bench-curvature-closeout")) {
             vk::device device(adapter_index(argv[3]), 1, vk::matrix_arithmetic::none, {}, vk::shader_memory::device_scope);
             const std::filesystem::path shaders(argv[2]);
             auto cg_curvature=device.create_pipeline(read_shader(shaders / "cg_curvature.spv"),{4,5});
@@ -63,7 +64,10 @@ int main(int argc, char** argv) {
                 auto gemv=device.create_pipeline(gpu::kernel::gemv_fp32,shaders);
                 std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
                           << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
-                for (auto suite : {"iterative","iterative-phases"})
+                if (std::string_view(argv[1]) == "--bench-curvature-closeout")
+                    benchmark_solvers(device,shaders,fill,spmv,gemv,"solver-closeout",&cg_partial,&pcg_partial,
+                                      &cg_completion,&pcg_completion);
+                else for (auto suite : {"iterative","iterative-phases"})
                     benchmark_solvers(device,shaders,fill,spmv,gemv,suite,&cg_partial,&pcg_partial,
                                       &cg_completion,&pcg_completion);
             }

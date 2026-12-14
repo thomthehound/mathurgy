@@ -110,6 +110,14 @@ COMPLETION_CASES = {
                            (solver + "_step", 1), (solver + "_terminal", 32))
         for variant in (1, 2, 3)
     },
+    "solver-closeout": {
+        (op, n, n, budget, variant)
+        for op in ("cg_budget", "pcg_budget") for n in (1024, 32768, 65535)
+        for budget in (16, 32, 64) for variant in (1, 3)
+    } | {
+        ("cg_residual", n, n, 0, variant)
+        for n in (1024, 32768, 65535) for variant in (1, 8, 128)
+    } | {("cg_residual", 1024, 1024, 0, 0)},
     "reduction-completion": {
         ("completion_sum", n, (n + 255) // 256, 0, variant)
         for n in (1, 257, 1024, 65535, 1048579, 8388608)
@@ -118,8 +126,9 @@ COMPLETION_CASES = {
 }
 
 COMPLETION_MODES = {
-    "solver-completion": "curvature",
-    "reduction-completion": "completion",
+    "solver-completion": ("curvature", "curvature"),
+    "solver-closeout": ("curvature", "curvature-closeout"),
+    "reduction-completion": ("completion", "completion"),
 }
 
 FOUNDATION_SUITES = {
@@ -278,7 +287,7 @@ def read_foundation(stdout, cases):
         iterations = int(row["iterations"])
         gpu, record, submit, wall = timings
         expected_iterations = (
-            1 <= iterations <= key[3] if key[0] in ("cg", "pcg", "cg_resident", "pcg_resident")
+            1 <= iterations <= key[3] if key[0] in ("cg", "pcg", "cg_resident", "pcg_resident", "cg_budget", "pcg_budget")
             else key[2] <= iterations <= key[2] * key[3] if key[0] in ("cg_batch", "pcg_batch")
             else iterations == (1 if key[0] in ("cg_step", "pcg_step") else 0))
         if (key not in cases or not 0 <= sample < SAMPLES
@@ -379,7 +388,7 @@ def main():
     foundation = args.experiment == "foundation"
     if not foundation and (args.suite != "all" or args.baseline):
         parser.error("--suite and --baseline require the foundation experiment")
-    completion = COMPLETION_MODES.get(args.suite) if foundation else None
+    completion, completion_benchmark = COMPLETION_MODES.get(args.suite, (None, None)) if foundation else (None, None)
     selected_cases = foundation_cases(args.suite) if foundation else set()
     matrix = args.experiment not in ("dot", "foundation")
     cooperative = args.experiment.endswith("-cooperative")
@@ -460,7 +469,7 @@ def main():
                 cases = SIGNIFICAND53_CASES.union(SIGNIFICAND53_NATIVE_CASES if native else ()) if wide else SIGNIFICAND_CASES.union(NATIVE_CASES if native else ()) if full else MATRIX_CASES.union(
                     FUSED_CASES if cooperative else DOT4_CASES if matrix and backend == "d3d12" else ())
                 passed, groups = stage(f"{backend}-run-{run + 1}",
-                    [executables[backend], "--bench-" + (completion or args.experiment),
+                    [executables[backend], "--bench-" + (completion_benchmark or args.experiment),
                      str(build / "shaders"), str(args.adapter), *([args.suite] if foundation and not completion else [])], True, cases)
                 if passed:
                     results[backend].append(groups)

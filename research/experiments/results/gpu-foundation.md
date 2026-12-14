@@ -247,3 +247,30 @@ The 18:15 UTC focused campaign on 2026-12-14 passed all 324 timed submissions (1
 | 256 | 256 | 19.40 | 15.56 | 17.68 | 14.52 |
 
 At order 256, CG throughput increases by approximately 213 and 215 times between one and 256 systems; queue throughput is 13.2 and 16.5 million systems/s. Synchronous batch wall medians are 71.6 and 64.9 µs. GPU process medians for the 256-system CG case span 19.40–19.44 and 15.32–15.68 µs. These rates exclude allocation, placement, reset and validation. The focused suite validates each timed result, but does not repeat full numerical and asynchronous qualification. The fixtures are well-conditioned; broader sparsity, conditioning, heterogeneous convergence histories and larger batches remain unmeasured.
+
+### Cross-workgroup completion
+
+The 18:40 UTC campaigns on 2026-12-14 passed the completion and fused solver physical qualification and all 1,620 timed submissions (90 configurations per API, three processes and three measured submissions). Both used the same Release revision and matching adapter reports. Timings are medians of process medians in microseconds.
+
+| Elements | D3D12 hierarchical / serial / cooperative | Vulkan hierarchical / serial / cooperative |
+|---:|---:|---:|
+| 65535 | 1.96 / 26.24 / 2.40 | 1.84 / 25.16 / 2.40 |
+| 1048579 | 8.08 / 396.56 / 13.48 | 6.68 / 383.72 / 14.72 |
+| 8388608 | 52.48 / 3235.96 / 106.72 | 77.76 / 3043.88 / 199.32 |
+
+Hierarchical reduction wins all six extents on both APIs; last-arrival gathering is not a general replacement. The fused solver schedules have a different purpose: eliminate separate scalar-control dispatches.
+
+| Workload | Rows | D3D12 ordinary / curvature / full | Vulkan ordinary / curvature / full |
+|---|---:|---:|---:|
+| CG, 32 slots | 1024 | 123.28 / 112.84 / 103.24 | 130.92 / 116.64 / 104.12 |
+| CG, 32 slots | 32768 | 128.68 / 117.28 / 107.68 | 137.08 / 123.52 / 112.04 |
+| CG, 32 slots | 65535 | 176.36 / 165.48 / 164.60 | 188.64 / 180.08 / 172.40 |
+| PCG, 32 slots | 1024 | 120.88 / 109.88 / 100.16 | 129.16 / 113.48 / 100.84 |
+| PCG, 32 slots | 32768 | 131.68 / 120.00 / 110.40 | 140.48 / 126.56 / 113.92 |
+| PCG, 32 slots | 65535 | 181.64 / 179.28 / 174.80 | 201.88 / 191.56 / 179.56 |
+| CG, one active iteration | 65535 | 12.56 / 12.36 / 12.32 | 18.00 / 17.92 / 18.76 |
+| PCG, one active iteration | 65535 | 13.68 / 13.48 / 13.32 | 19.60 / 19.64 / 20.04 |
+| CG, 32 terminal slots | 65535 | 85.88 / 71.56 / 58.44 | 88.84 / 69.56 / 57.44 |
+| PCG, 32 terminal slots | 65535 | 85.84 / 71.44 / 58.48 | 88.48 / 69.72 / 57.60 |
+
+Completed iteration counts are identical: ten for 1024-row CG, nine for all other solves, one for active steps and zero for initialization and terminal slots. Full completion reduces recorded scalar CSR dispatches from five to three per iteration and wins all complete-solve medians. Active iteration improvements are small and not consistent. At 65535 rows the full CG terminal batch still records 96 indirect commands, with no completed numerical work. Queue time is nearly size-independent (58.44 and 57.44 µs), or approximately 0.61 and 0.60 µs per recorded command including batch overhead; this is not an isolated native command latency. Host recording is 79.5 and 64.1 µs versus ordinary 105.7 and 76.5 µs. Full CG solve wall medians improve from 332.7 to 298.6 and 298.5 to 273.3 µs. The largest Vulkan full CG solve has process medians 172.20–213.08 µs and a 743.92 µs maximum sample; do not infer uniform active speedup. Preserve ordinary multipass and prefer full completion for further explicit fused-schedule evaluation. Remaining zero-grid command costs require a different execution mechanism or a smaller caller-selected budget, not another arithmetic reduction.

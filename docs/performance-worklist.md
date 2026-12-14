@@ -4,8 +4,8 @@ Complete the native numerical execution foundation before expanding the operator
 
 ## 1. Solver execution and numerical qualification
 
-- Run the `reduction-completion` and `solver-completion` suites on both APIs to compare the qualified last-arrival gather variants, scalar CSR curvature-only and full completion schedules against the ordinary multipass recurrence. Include fused initialization and independent residual evaluation. Keep direct curvature and the existing recurrence contract unless an alternative is independently qualified.
-- Eliminate avoidable terminal GPU work. Measure remaining command recording and dispatch overhead separately; zero-group indirect dispatch does not remove the recorded commands. Compare bounded resident and multipass schedules without host polling, hidden waits or unsupported cross-workgroup progress assumptions.
+- Retain hierarchical standalone reductions. Full scalar CSR completion is the preferred experimental fused schedule for bounded batches; retain ordinary multipass and direct curvature. Active-iteration gains are small, and optional device-scope publication remains explicitly selected.
+- Run `solver-closeout` on both APIs: compare 16/32/64-slot budgets for ordinary and fully fused scalar CSR solves, and measure independent residual evaluation with recurrence continuation. Distinguish remaining recorded-command overhead from numerical work. Do not add host polling, hidden waits or unsupported cross-workgroup progress assumptions to suppress terminal commands.
 - Extend resident CG/PCG fixtures to varied SPD sparsity, conditioning, convergence histories and batch sizes. Check true residuals, solution error, independent status and breakdown; do not treat a budget or recursive residual as an accuracy guarantee.
 - Retain the measured narrow triangular solve and 16-row Cholesky improvements; compare existing alternate panel schedules, retaining only justified implementations. New solver families and general factorizations are outside closeout.
 

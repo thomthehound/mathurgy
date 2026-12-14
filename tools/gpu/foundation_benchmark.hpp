@@ -90,7 +90,8 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
     using gpu::memory;
     const bool phases = suite == "iterative-phases";
     const bool resident = suite == "resident-solvers";
-    if (suite == "all" || suite == "iterative" || phases || resident) {
+    const bool closeout = suite == "solver-closeout";
+    if (suite == "all" || suite == "iterative" || phases || resident || closeout) {
         auto cg=gpu::make_cg_pipelines(device,shaders,fill);
         auto scalar=device.create_pipeline(gpu::kernel::csr_cg_scalar,shaders);
         auto init=device.create_pipeline(gpu::kernel::pcg_init,shaders);
@@ -148,7 +149,7 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
                         return state[0];
                     };
                     const auto observe=[&] { return observe_status(solver.status_view()); };
-                    const auto verify_converged=[&](iteration_state state) {
+                    const auto verify_converged=[&](iteration_state state, unsigned budget=32) {
                         double residual=0;
                         for (unsigned r=0;r<n;++r) {
                             if (!std::isfinite(actual[r]) || std::abs(actual[r]-expected[r])>2e-4f)
@@ -160,13 +161,57 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
                         }
                         if (state.status!=iteration_status::residual_converged ||
                             !(state.residual_squared>=0 && state.residual_squared<=tolerance) ||
-                            !state.iterations || state.iterations>32 || residual>4e-12*b_squared)
+                            !state.iterations || state.iterations>budget || residual>4e-12*b_squared)
                             throw std::runtime_error("foundation solver residual mismatch");
                         return state.iterations;
                     };
-                    const auto steps=[&] {
-                        for (unsigned step=0;step<32;++step) solver.record_step();
+                    const auto steps=[&](unsigned budget=32) {
+                        for (unsigned step=0;step<budget;++step) solver.record_step();
                     };
+                    if (closeout) {
+                        if (variant==1 || variant==3) for (unsigned budget : {16u,32u,64u}) {
+                            foundation_samples(device,pcg?"pcg_budget":"cg_budget",n,n,budget,variant,reset,[&] {
+                                solver.record_init(b.view()); steps(budget);
+                            },[&] { return verify_converged(observe(),budget); });
+                        }
+                        // The independent residual is the same operation for CG and PCG.
+                        if (!pcg && variant!=3) {
+                            auto norm=gpu::allocate<float>(device,1,memory::device);
+                            auto read_norm=gpu::allocate<float>(device,1,memory::readback);
+                            iteration_state saved{};
+                            std::vector<float> first(n);
+                            foundation_samples(device,"cg_residual",n,n,0,variant,[&] {
+                                reset();
+                                device.begin(); solver.record_init(b.view()); solver.record_step(); device.submit();
+                                saved=observe(); first=actual;
+                                if (saved.status!=iteration_status::running || saved.iterations!=1)
+                                    throw std::runtime_error("residual diagnostic requires an active recurrence");
+                            },[&] { solver.record_residual_sq(b.view(),norm.view()); },[&] {
+                                const auto state=observe();
+                                if (state.status!=saved.status || state.iterations!=saved.iterations ||
+                                    state.residual_squared!=saved.residual_squared ||
+                                    state.coefficient!=saved.coefficient || actual!=first)
+                                    throw std::runtime_error("residual diagnostic modified recurrence");
+                                device.begin(); gpu::copy(device,norm.view(),read_norm.view()); device.submit();
+                                std::array<float,1> observed{}; read_norm.read(observed);
+                                double squared=0;
+                                for (unsigned r=0;r<n;++r) {
+                                    double ax=0;
+                                    for (auto j=offsets[r];j<offsets[r+1];++j)
+                                        ax+=double(values[j])*actual[columns[j]];
+                                    const double error=double(rhs[r])-ax;
+                                    squared+=error*error;
+                                }
+                                if (!std::isfinite(observed[0]) || observed[0]<0 ||
+                                    std::abs(observed[0]-squared)>2e-5*b_squared)
+                                    throw std::runtime_error("independent solver residual mismatch");
+                                device.begin(); steps(31); device.submit();
+                                verify_converged(observe());
+                                return 0u;
+                            });
+                        }
+                        continue;
+                    }
                     if constexpr (std::is_same_v<decltype(matrix),std::remove_cv_t<decltype(csr)>>) {
                         if (resident) {
                             auto native=device.create_pipeline(pcg?gpu::kernel::pcg_resident:gpu::kernel::cg_resident,shaders);
@@ -257,9 +302,9 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
             };
             exercise(csr,scalar,gpu::csr_row_lanes::scalar,1);
             if (curvature_pipeline) {
-                exercise(csr,scalar,gpu::csr_row_lanes::scalar,2);
+                if (!closeout) exercise(csr,scalar,gpu::csr_row_lanes::scalar,2);
                 exercise(csr,scalar,gpu::csr_row_lanes::scalar,3);
-                continue;
+                if (!closeout) continue;
             }
             if (resident) continue;
             exercise(csr,spmv,gpu::csr_row_lanes::eight,8);
