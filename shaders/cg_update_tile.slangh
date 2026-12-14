@@ -1,0 +1,30 @@
+// A*p is dead after the residual update; its slot becomes z for PCG.
+Partial update_tile(uint group,uint lane,float alpha)
+{
+    Partial sum = Partial(0);
+    for (uint i = group * 256 + lane; i < min(group * 256 + 256, count); i += 128)
+    {
+#ifdef MATHURGY_CG_INIT
+        float r = rhs[i] - product[i];
+#else
+        solution[i] += alpha * direction[i];
+        float r = residual[i] - alpha * product[i];
+#endif
+        residual[i] = r;
+#ifdef MATHURGY_PRECONDITIONED
+        float z = inverse_diagonal[i] * r;
+#ifdef MATHURGY_CG_INIT
+        direction[i] = z;
+#else
+        product[i] = z;
+#endif
+        sum += float2(r*r, r*z);
+#else
+#ifdef MATHURGY_CG_INIT
+        direction[i] = r;
+#endif
+        sum += r*r;
+#endif
+    }
+    return sum;
+}

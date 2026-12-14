@@ -44,15 +44,27 @@ struct diagonal_preconditioner {
     Pipeline& update;
 };
 
+template<class Pipeline>
+struct cg_residual_completion {
+    Pipeline& residual;
+    Pipeline& direction;
+};
+
+template<class Pipeline>
+struct cg_completion_pipelines {
+    Pipeline& curvature;
+    std::optional<cg_residual_completion<Pipeline>> update;
+};
+
 // FP32 conjugate gradient for a square SPD dense or CSR matrix. The matrix,
 // preconditioner and solution storage are borrowed; the matrix and inverse
 // diagonal remain immutable throughout the recurrence. The solution must not
 // alias the matrix or preconditioner. CSR topology is valid at ingestion.
 // The scalar CSR schedule uses csr_cg_scalar; other CSR schedules use
 // csr_spmv, and dense matrices use gemv_fp32.
-// An explicitly supplied fused curvature pipeline selects the scalar CSR
-// completion schedule; it must match the preconditioning mode and be built
-// for a device supporting its memory publication contract.
+// Explicit completion pipelines select scalar CSR curvature fusion or
+// full iteration fusion. They must match the preconditioning mode and
+// the device's memory publication contract.
 // The pipeline collection and borrowed pipelines must outlive the solver and
 // its recorded work.
 // The caller provides a squared absolute residual tolerance and records
@@ -68,7 +80,7 @@ class conjugate_gradient {
     Device& device;
     cg_pipelines<Pipeline>& kernels;
     Pipeline& matvec;
-    Pipeline* curvature;
+    const cg_completion_pipelines<Pipeline>* completion;
     using vector = buffer_view<float, buffer>;
     using preconditioner_type = diagonal_preconditioner<Pipeline, buffer>;
     static constexpr bool dense = std::is_same_v<Matrix, matrix_view<float, buffer>>;
@@ -155,8 +167,29 @@ class conjugate_gradient {
                                 range(scratch[direction_slot])},
                         writes[]{range(scratch[product_slot]), range(scratch[partials_slot]),
                                  range(scratch[state_slot]), range(tile_args), range(*arrivals)};
-            device.dispatch_indirect(*curvature, row_args, reads, writes, {rows,tiles,0,0});
+            device.dispatch_indirect(completion->curvature, row_args, reads, writes, {rows,tiles,0,0});
         }
+    }
+
+    void record_completed_update() {
+        const constants params{rows,tiles,std::bit_cast<std::uint32_t>(tolerance_squared),0};
+        if (preconditioner) {
+            const range reads[]{range(scratch[direction_slot]),preconditioner->inverse.bytes()},
+                        writes[]{solution.bytes(),range(scratch[residual_slot]),range(scratch[product_slot]),
+                                 range(scratch[partials_slot]),range(scratch[rho_slot]),
+                                 range(scratch[state_slot]),range(tile_args),range(*arrivals)};
+            device.dispatch_indirect(completion->update->residual,row_args,reads,writes,params);
+        } else {
+            const range reads[]{range(scratch[direction_slot]),range(scratch[product_slot])},
+                        writes[]{solution.bytes(),range(scratch[residual_slot]),range(scratch[partials_slot]),
+                                 range(scratch[state_slot]),range(tile_args),range(*arrivals)};
+            device.dispatch_indirect(completion->update->residual,row_args,reads,writes,params);
+        }
+        // A terminal residual pass requests one direction group to retire
+        // the numerical grid. It cannot retire the packet that launched it.
+        const range reads[]{range(scratch[preconditioner ? product_slot : residual_slot]),range(scratch[state_slot])},
+                    writes[]{range(scratch[direction_slot]),range(row_args)};
+        device.dispatch_indirect(completion->update->direction,tile_args,reads,writes,{rows,0,0,0});
     }
 
     void control(std::uint32_t phase) {
@@ -176,15 +209,15 @@ public:
                        Matrix a, float tolerance, vector x,
                        csr_row_lanes schedule = csr_row_lanes::workgroup,
                        std::optional<preconditioner_type> diagonal = std::nullopt,
-                       Pipeline* fused_curvature = nullptr)
-        : device(d), kernels(p), matvec(matrix_vector), curvature(fused_curvature),
+                       const cg_completion_pipelines<Pipeline>* fused_iteration = nullptr)
+        : device(d), kernels(p), matvec(matrix_vector), completion(fused_iteration),
           rows(extent(a, x, tolerance, diagonal)), tiles(scan_tiles(rows)),
-          row_lanes(schedule), matvec_groups(matrix_groups(rows, schedule, curvature != nullptr)),
+          row_lanes(schedule), matvec_groups(matrix_groups(rows, schedule, completion != nullptr)),
           tolerance_squared(tolerance), matrix(a), solution(x), preconditioner(diagonal),
           scratch(allocate_scratch(d, rows, tiles, preconditioner.has_value())),
           row_args(d.allocate(sizeof(groups), memory::device, buffer_usage::indirect)),
           tile_args(d.allocate(sizeof(groups), memory::device, buffer_usage::indirect)) {
-        if (curvature) arrivals.emplace(d.allocate(sizeof(std::uint32_t), memory::device));
+        if (completion) arrivals.emplace(d.allocate(sizeof(std::uint32_t), memory::device));
     }
 
     void record_init(vector rhs) {
@@ -200,16 +233,20 @@ public:
             device.dispatch(kernels.init,{tiles},reads,writes,{rows,0,0,0});
         }
         control(0);
-        if (curvature) detail::fill_words(device, kernels.fill, range(*arrivals), 1, 0);
+        if (completion) detail::fill_words(device, kernels.fill, range(*arrivals), 1, 0);
     }
 
     void record_step() {
-        if (curvature) record_curvature();
+        if (completion) record_curvature();
         else {
             multiply(view<float>(scratch[direction_slot], 0, rows), &row_args);
             if (row_lanes != csr_row_lanes::scalar)
                 dot_first(range(scratch[direction_slot]),range(scratch[product_slot]),range(scratch[partials_slot]),&tile_args);
             control(1);
+        }
+        if (completion && completion->update) {
+            record_completed_update();
+            return;
         }
         if (preconditioner) {
             const range reads[]{range(scratch[direction_slot]),preconditioner->inverse.bytes(),range(scratch[state_slot])},

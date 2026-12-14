@@ -81,7 +81,10 @@ void foundation_exact(Device& device, Pipeline& fill, std::string_view operation
 template<class Device, class Pipeline>
 void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
                        Pipeline& fill, Pipeline& spmv, Pipeline& gemv, std::string_view suite,
-                       Pipeline* curvature_pipeline = nullptr, Pipeline* pcg_curvature_pipeline = nullptr) {
+                       const gpu::cg_completion_pipelines<Pipeline>* curvature_pipeline = nullptr,
+                       const gpu::cg_completion_pipelines<Pipeline>* pcg_curvature_pipeline = nullptr,
+                       const gpu::cg_completion_pipelines<Pipeline>* completion = nullptr,
+                       const gpu::cg_completion_pipelines<Pipeline>* pcg_completion = nullptr) {
     using gpu::memory;
     const bool phases = suite == "iterative-phases";
     const bool resident = suite == "resident-solvers";
@@ -121,12 +124,13 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
             const gpu::diagonal_preconditioner preconditioner{inv.view(),init,control,update};
             const float tolerance=static_cast<float>(b_squared*1e-12);
             const auto exercise=[&](auto matrix, Pipeline& matvec, gpu::csr_row_lanes schedule,
-                                    unsigned variant, bool fused = false) {
+                                    unsigned variant) {
                 using Solver=gpu::conjugate_gradient<Device,Pipeline,decltype(matrix)>;
                 for (bool pcg : {false,true}) {
                     Solver solver(device,cg,matvec,matrix,tolerance,x.view(),schedule,
                                   pcg ? std::optional{preconditioner} : std::nullopt,
-                                  fused ? (pcg ? pcg_curvature_pipeline : curvature_pipeline) : nullptr);
+                                  variant==2 ? (pcg ? pcg_curvature_pipeline : curvature_pipeline) :
+                                  variant==3 ? (pcg ? pcg_completion : completion) : nullptr);
                     const auto reset=[&] {
                         device.begin();
                         gpu::fill32(device,fill,x.view(),0.f);
@@ -251,7 +255,8 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
             };
             exercise(csr,scalar,gpu::csr_row_lanes::scalar,1);
             if (curvature_pipeline) {
-                exercise(csr,scalar,gpu::csr_row_lanes::scalar,2,true);
+                exercise(csr,scalar,gpu::csr_row_lanes::scalar,2);
+                exercise(csr,scalar,gpu::csr_row_lanes::scalar,3);
                 continue;
             }
             if (resident) continue;

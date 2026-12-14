@@ -358,10 +358,11 @@ void qualify_pcg(Device& device, const std::filesystem::path& shaders, gpu::cg_p
 template<class Device, class Pipeline>
 void qualify_csr_cg_schedules(Device& device, const std::filesystem::path& shaders,
                          gpu::cg_pipelines<Pipeline>& kernels, Pipeline& scalar,
-                         Pipeline* curvature = nullptr, Pipeline* pcg_curvature = nullptr) {
+                         const gpu::cg_completion_pipelines<Pipeline>* completion = nullptr,
+                         const gpu::cg_completion_pipelines<Pipeline>* pcg_completion = nullptr) {
     using gpu::memory;
     std::optional<Pipeline> cg,pcg;
-    if (!curvature) {
+    if (!completion) {
         cg.emplace(device.create_pipeline(gpu::kernel::cg_resident,shaders));
         pcg.emplace(device.create_pipeline(gpu::kernel::pcg_resident,shaders));
     }
@@ -377,7 +378,7 @@ void qualify_csr_cg_schedules(Device& device, const std::filesystem::path& shade
         return resident;
     };
     struct fixture { unsigned n, budget; bool exact_initial, indefinite; };
-    const std::array tests = curvature ?
+    const std::array tests = completion ?
         std::array{fixture{257,0,false,false},fixture{257,1,false,false},
                    fixture{256,32,false,false},fixture{257,32,true,false},
                    fixture{65535,32,false,false},fixture{257,32,false,true}} :
@@ -431,11 +432,11 @@ void qualify_csr_cg_schedules(Device& device, const std::filesystem::path& shade
             device.submit();
             const auto [baseline,baseline_x]=observe(reference.status_view());
             auto execute=[&] {
-                if (curvature) {
+                if (completion) {
                     gpu::conjugate_gradient<Device,Pipeline,std::remove_cv_t<decltype(matrix)>> fused(
                         device,kernels,scalar,matrix,tolerance,x.view(),gpu::csr_row_lanes::scalar,
                         preconditioned ? std::optional{preconditioner} : std::nullopt,
-                        preconditioned ? pcg_curvature : curvature);
+                        preconditioned ? pcg_completion : completion);
                     device.begin(); gpu::copy(device,source.view(),x.view());
                     fused.record_init(b.view());
                     for (unsigned step=0;step<test.budget;++step) fused.record_step();
@@ -451,7 +452,17 @@ void qualify_csr_cg_schedules(Device& device, const std::filesystem::path& shade
                             after.first.iterations!=first.first.iterations ||
                             after.first.residual_squared!=first.first.residual_squared ||
                             after.first.coefficient!=first.first.coefficient || after.second!=first.second)
-                            throw std::runtime_error("fused curvature terminal state changed");
+                            throw std::runtime_error("fused solver terminal state changed");
+                        device.begin(); gpu::copy(device,source.view(),x.view());
+                        fused.record_init(b.view());
+                        for (unsigned step=0;step<test.budget;++step) fused.record_step();
+                        device.submit();
+                        const auto restarted=observe(fused.status_view());
+                        if (restarted.first.status!=first.first.status ||
+                            restarted.first.iterations!=first.first.iterations ||
+                            restarted.first.residual_squared!=first.first.residual_squared ||
+                            restarted.first.coefficient!=first.first.coefficient || restarted.second!=first.second)
+                            throw std::runtime_error("fused solver restart changed");
                     }
                     return first;
                 }
@@ -496,7 +507,8 @@ void qualify_csr_cg_schedules(Device& device, const std::filesystem::path& shade
                 throw std::runtime_error("CSR CG schedule residual mismatch");
         }
     }
-    std::cout << (curvature ? "Fused curvature CSR CG/PCG" : "Single-workgroup CSR CG/PCG")
+    std::cout << (completion ? (completion->update ? "Fused iteration CSR CG/PCG" :
+                 "Fused curvature CSR CG/PCG") : "Single-workgroup CSR CG/PCG")
               << ": bounded budget, convergence, breakdown and partial tiles passed\n";
 }
 

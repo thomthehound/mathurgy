@@ -42,18 +42,27 @@ int main(int argc, char** argv) {
             const std::filesystem::path shaders(argv[2]);
             auto cg_curvature=device.create_pipeline(read_shader(shaders / "cg_curvature.dxil"),{4,5});
             auto pcg_curvature=device.create_pipeline(read_shader(shaders / "pcg_curvature.dxil"),{4,5});
+            auto cg_residual=device.create_pipeline(read_shader(shaders / "cg_residual.dxil"),{2,6});
+            auto pcg_residual=device.create_pipeline(read_shader(shaders / "pcg_residual.dxil"),{2,8});
+            auto direction=device.create_pipeline(read_shader(shaders / "cg_completion_direction.dxil"),{2,2});
+            using Completion = gpu::cg_completion_pipelines<decltype(cg_curvature)>;
+            const Completion cg_partial{cg_curvature,std::nullopt}, pcg_partial{pcg_curvature,std::nullopt};
+            const Completion cg_completion{cg_curvature,gpu::cg_residual_completion{cg_residual,direction}};
+            const Completion pcg_completion{pcg_curvature,gpu::cg_residual_completion{pcg_residual,direction}};
             auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
             if (std::string_view(argv[1]) == "--curvature") {
                 auto kernels=gpu::make_cg_pipelines(device,shaders,fill);
                 auto scalar=device.create_pipeline(gpu::kernel::csr_cg_scalar,shaders);
-                qualify_csr_cg_schedules(device,shaders,kernels,scalar,&cg_curvature,&pcg_curvature);
+                qualify_csr_cg_schedules(device,shaders,kernels,scalar,&cg_partial,&pcg_partial);
+                qualify_csr_cg_schedules(device,shaders,kernels,scalar,&cg_completion,&pcg_completion);
             } else {
                 auto spmv=device.create_pipeline(gpu::kernel::csr_spmv,shaders);
                 auto gemv=device.create_pipeline(gpu::kernel::gemv_fp32,shaders);
                 std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
                           << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
                 for (auto suite : {"iterative","iterative-phases"})
-                    benchmark_solvers(device,shaders,fill,spmv,gemv,suite,&cg_curvature,&pcg_curvature);
+                    benchmark_solvers(device,shaders,fill,spmv,gemv,suite,&cg_partial,&pcg_partial,
+                                      &cg_completion,&pcg_completion);
             }
             return 0;
         }

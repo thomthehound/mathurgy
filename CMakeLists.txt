@@ -264,6 +264,9 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
             set(defines -DMATHURGY_MEAN_FINAL=1)
         endif()
         set(shader_dependencies "${source}")
+        if(source MATCHES "/cg_update[.]slang$")
+            list(APPEND shader_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cg_update_tile.slangh")
+        endif()
         if(source MATCHES "/csr_spmv[.]slang$")
             list(APPEND shader_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/shaders/csr_row_dot.slangh")
         endif()
@@ -348,37 +351,61 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
                 DEPENDS "${completion_source}/probe.comp" VERBATIM)
             list(APPEND spirv_outputs "${completion_spirv}")
         endif()
-        set(curvature_dependencies "${completion_source}/curvature_shared.h"
+        set(completion_dependencies "${completion_source}/curvature_shared.h"
+            "${completion_source}/residual_shared.h"
+            "${completion_source}/join.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cg_update_tile.slangh"
             "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cg_recurrence.slangh"
             "${CMAKE_CURRENT_SOURCE_DIR}/shaders/row_reduce.slangh"
             "${CMAKE_CURRENT_SOURCE_DIR}/shaders/csr_row_dot.slangh")
-        foreach(curvature IN ITEMS cg_curvature pcg_curvature)
-            set(curvature_defines)
-            if(curvature STREQUAL "pcg_curvature")
-                set(curvature_defines -DMATHURGY_PRECONDITIONED=1)
+        foreach(controller IN ITEMS cg_curvature pcg_curvature cg_residual pcg_residual)
+            string(REGEX REPLACE "^p?cg_" "" phase "${controller}")
+            set(completion_defines)
+            if(controller MATCHES "^pcg_")
+                set(completion_defines -DMATHURGY_PRECONDITIONED=1)
             endif()
             if(MATHURGY_D3D12)
-                set(curvature_dxil "${shader_dir}/${curvature}.dxil")
-                add_custom_command(OUTPUT "${curvature_dxil}"
+                set(completion_dxil "${shader_dir}/${controller}.dxil")
+                add_custom_command(OUTPUT "${completion_dxil}"
                     COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
-                    COMMAND "${DXC_EXECUTABLE}" -T cs_6_4 -E main ${curvature_defines}
-                            -I "${CMAKE_CURRENT_SOURCE_DIR}/shaders" -Fo "${curvature_dxil}"
-                            "${completion_source}/curvature.hlsl"
-                    DEPENDS "${completion_source}/curvature.hlsl" ${curvature_dependencies} VERBATIM)
-                list(APPEND dxil_outputs "${curvature_dxil}")
+                    COMMAND "${DXC_EXECUTABLE}" -T cs_6_4 -E main ${completion_defines}
+                            -I "${CMAKE_CURRENT_SOURCE_DIR}/shaders" -Fo "${completion_dxil}"
+                            "${completion_source}/${phase}.hlsl"
+                    DEPENDS "${completion_source}/${phase}.hlsl" ${completion_dependencies} VERBATIM)
+                list(APPEND dxil_outputs "${completion_dxil}")
             endif()
             if(MATHURGY_VK)
-                set(curvature_spirv "${shader_dir}/${curvature}.spv")
-                add_custom_command(OUTPUT "${curvature_spirv}"
+                set(completion_spirv "${shader_dir}/${controller}.spv")
+                add_custom_command(OUTPUT "${completion_spirv}"
                     COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
-                    COMMAND "${GLSLANG_EXECUTABLE}" -V --target-env vulkan1.3 ${curvature_defines}
+                    COMMAND "${GLSLANG_EXECUTABLE}" -V --target-env vulkan1.3 ${completion_defines}
                             "-I${CMAKE_CURRENT_SOURCE_DIR}/shaders"
-                            "${completion_source}/curvature.comp" -o "${curvature_spirv}"
-                    COMMAND "${SPIRV_VAL_EXECUTABLE}" --target-env vulkan1.3 "${curvature_spirv}"
-                    DEPENDS "${completion_source}/curvature.comp" ${curvature_dependencies} VERBATIM)
-                list(APPEND spirv_outputs "${curvature_spirv}")
+                            "${completion_source}/${phase}.comp" -o "${completion_spirv}"
+                    COMMAND "${SPIRV_VAL_EXECUTABLE}" --target-env vulkan1.3 "${completion_spirv}"
+                    DEPENDS "${completion_source}/${phase}.comp" ${completion_dependencies} VERBATIM)
+                list(APPEND spirv_outputs "${completion_spirv}")
             endif()
         endforeach()
+        if(MATHURGY_D3D12)
+            set(direction_dxil "${shader_dir}/cg_completion_direction.dxil")
+            add_custom_command(OUTPUT "${direction_dxil}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
+                COMMAND "${SLANGC_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cg_direction.slang"
+                        -DMATHURGY_COMPLETION_DIRECTION=1 -entry main -stage compute
+                        -target dxil -profile "${MATHURGY_DXIL_PROFILE}" -o "${direction_dxil}"
+                DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cg_direction.slang" VERBATIM)
+            list(APPEND dxil_outputs "${direction_dxil}")
+        endif()
+        if(MATHURGY_VK)
+            set(direction_spirv "${shader_dir}/cg_completion_direction.spv")
+            add_custom_command(OUTPUT "${direction_spirv}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
+                COMMAND "${SLANGC_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cg_direction.slang"
+                        -DMATHURGY_COMPLETION_DIRECTION=1 -entry main -stage compute
+                        -target spirv -profile spirv_1_5 -o "${direction_spirv}"
+                DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cg_direction.slang" VERBATIM)
+            list(APPEND spirv_outputs "${direction_spirv}")
+        endif()
     endif()
     if(MATHURGY_COOPERATIVE_MATRIX_QUALIFICATION)
         foreach(matrix_shader IN LISTS matrix_kernels)

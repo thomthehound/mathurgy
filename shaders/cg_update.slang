@@ -42,41 +42,19 @@ typealias Partial = float;
 
 typealias ReductionValue = Partial;
 #include "row_reduce.slangh"
+#include "cg_update_tile.slangh"
 
 // Preserve the 256-element dot tile and 128-lane reduction tree.
-// A*p is dead after the residual update; its slot becomes z for PCG.
 [shader("compute")]
 [numthreads(128, 1, 1)]
 void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 {
-#ifndef MATHURGY_CG_INIT
+#ifdef MATHURGY_CG_INIT
+    float alpha = 0.0f;
+#else
     float alpha = asfloat(state[3]);
 #endif
-    Partial sum = Partial(0);
-    for (uint i = group.x * 256 + lane.x; i < min(group.x * 256 + 256, count); i += 128)
-    {
-#ifdef MATHURGY_CG_INIT
-        float r = rhs[i] - product[i];
-#else
-        solution[i] += alpha * direction[i];
-        float r = residual[i] - alpha * product[i];
-#endif
-        residual[i] = r;
-#ifdef MATHURGY_PRECONDITIONED
-        float z = inverse_diagonal[i] * r;
-#ifdef MATHURGY_CG_INIT
-        direction[i] = z;
-#else
-        product[i] = z;
-#endif
-        sum += float2(r*r, r*z);
-#else
-#ifdef MATHURGY_CG_INIT
-        direction[i] = r;
-#endif
-        sum += r*r;
-#endif
-    }
+    Partial sum = update_tile(group.x,lane.x,alpha);
     sum = row_reduce(sum, lane.x, 128);
     if (lane.x == 0)
     {
