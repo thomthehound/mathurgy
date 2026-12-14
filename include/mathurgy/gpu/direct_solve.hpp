@@ -11,7 +11,7 @@ enum class triangle { lower, upper };
 
 template<class Pipeline>
 struct triangular_pipelines {
-    Pipeline validate, panel, update;
+    Pipeline validate, panel, update, narrow_panel, narrow_update;
     Pipeline& fill;
 };
 
@@ -20,7 +20,9 @@ auto make_triangular_pipelines(Device& device, const std::filesystem::path& shad
     return triangular_pipelines{
         device.create_pipeline(kernel::triangular_validate, shaders),
         device.create_pipeline(kernel::triangular_panel, shaders),
-        device.create_pipeline(kernel::triangular_update, shaders), fill};
+        device.create_pipeline(kernel::triangular_update, shaders),
+        device.create_pipeline(kernel::triangular_narrow_panel, shaders),
+        device.create_pipeline(kernel::triangular_narrow_update, shaders), fill};
 }
 
 template<class Pipeline>
@@ -69,17 +71,22 @@ void record_triangular(Device& device, triangular_pipelines<Pipeline>& pipelines
     const bool transposed = op == matrix_op::transpose;
     const bool forward = (part == triangle::lower) != transposed;
     const buffer_range<Buffer> reads[]{factor.bytes(), status.bytes()}, writes[]{rhs.bytes()};
+    const bool narrow = columns <= 8;
+    const auto panel_width = narrow ? 64u : 16u;
+    auto& panel = narrow ? pipelines.narrow_panel : pipelines.panel;
+    auto& update = narrow ? pipelines.narrow_update : pipelines.update;
     for (std::uint32_t done = 0; done < n;) {
-        const auto width = std::min(16u,n-done);
+        const auto width = std::min(panel_width,n-done);
         const auto first = forward ? done : n-done-width;
         const constants params{n,columns,static_cast<std::uint32_t>(a.row_stride),
                                static_cast<std::uint32_t>(b.row_stride),first,width,
                                static_cast<std::uint32_t>(transposed),static_cast<std::uint32_t>(forward)};
-        device.dispatch(pipelines.panel, {(columns+127)/128}, reads, writes, params);
+        device.dispatch(panel, {narrow ? columns : (columns+127)/128}, reads, writes, params);
         done += width;
         const auto remaining = n-done;
         if (remaining)
-            device.dispatch(pipelines.update,{(columns+15)/16,(remaining+15)/16},reads,writes,params);
+            device.dispatch(update,{narrow ? columns : (columns+15)/16,(remaining+15)/16},
+                            reads,writes,params);
     }
 }
 }
