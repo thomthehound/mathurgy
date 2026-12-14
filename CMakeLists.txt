@@ -329,7 +329,7 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
             add_custom_command(
                 OUTPUT "${dxil}"
                 COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
-                COMMAND "${SLANGC_EXECUTABLE}" "${source}" ${dxil_defines} -entry main -stage compute
+                COMMAND "${SLANGC_EXECUTABLE}" -warnings-as-errors all "${source}" ${dxil_defines} -entry main -stage compute
                         -target dxil -profile "${dxil_profile}" -o "${dxil}"
                 DEPENDS ${shader_dependencies} "${kernel_catalog}"
                 VERBATIM)
@@ -347,7 +347,7 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
             add_custom_command(
                 OUTPUT "${spirv}"
                 COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
-                COMMAND "${SLANGC_EXECUTABLE}" "${source}" ${defines} -entry main -stage compute
+                COMMAND "${SLANGC_EXECUTABLE}" -warnings-as-errors all "${source}" ${defines} -entry main -stage compute
                         -target spirv -profile spirv_1_5 ${spirv_options} -o "${spirv}"
                 DEPENDS ${shader_dependencies} "${kernel_catalog}"
                 VERBATIM)
@@ -419,7 +419,7 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
             set(direction_dxil "${shader_dir}/cg_completion_direction.dxil")
             add_custom_command(OUTPUT "${direction_dxil}"
                 COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
-                COMMAND "${SLANGC_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cg_direction.slang"
+                COMMAND "${SLANGC_EXECUTABLE}" -warnings-as-errors all "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cg_direction.slang"
                         -DMATHURGY_COMPLETION_DIRECTION=1 -entry main -stage compute
                         -target dxil -profile "${MATHURGY_DXIL_PROFILE}" -o "${direction_dxil}"
                 DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cg_direction.slang" VERBATIM)
@@ -429,7 +429,7 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
             set(direction_spirv "${shader_dir}/cg_completion_direction.spv")
             add_custom_command(OUTPUT "${direction_spirv}"
                 COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
-                COMMAND "${SLANGC_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cg_direction.slang"
+                COMMAND "${SLANGC_EXECUTABLE}" -warnings-as-errors all "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cg_direction.slang"
                         -DMATHURGY_COMPLETION_DIRECTION=1 -entry main -stage compute
                         -target spirv -profile spirv_1_5 -o "${direction_spirv}"
                 DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/cg_direction.slang" VERBATIM)
@@ -460,7 +460,7 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
             add_custom_command(
                 OUTPUT "${matrix_spirv}"
                 COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
-                COMMAND "${SLANGC_EXECUTABLE}" "${matrix_source}" -entry main -stage compute
+                COMMAND "${SLANGC_EXECUTABLE}" -warnings-as-errors all "${matrix_source}" -entry main -stage compute
                         -target spirv -profile spirv_1_6 ${matrix_options}
                         -o "${matrix_spirv}"
                 DEPENDS "${matrix_source}" "${kernel_catalog}"

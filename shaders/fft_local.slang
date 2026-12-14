@@ -20,7 +20,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     uint first=group.x*input_pitch;
     for (uint i=lane.x;i<length;i+=128)
     {
-        uint reversed=stages?reversebits(i)>>(32-stages):0;
+        uint reversed=stages!=0u?reversebits(i)>>(32u-stages):0u;
         values[reversed]=input_values[first+i];
     }
     GroupMemoryBarrierWithGroupSync();
