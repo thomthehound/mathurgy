@@ -140,6 +140,7 @@ void qualify_sliced_csr(Device& device,const std::filesystem::path& shaders,Pipe
     using gpu::memory;
     auto pipeline=device.create_pipeline(gpu::kernel::csr_spmv_sliced,shaders);
     auto pack=device.create_pipeline(gpu::kernel::csr_pack_sliced,shaders);
+    auto tiled=device.create_pipeline(gpu::kernel::csr_pack_sliced_tiled,shaders);
     constexpr float guard=-12345.f;
     constexpr unsigned cols=19;
     for (unsigned rows : {0u,1u,31u,32u,33u,129u,257u}) for (bool empty : {false,true}) {
@@ -179,30 +180,33 @@ void qualify_sliced_csr(Device& device,const std::filesystem::path& shaders,Pipe
         device.submit();
         for (unsigned pass=0;pass<2;++pass) {
             if (pass) std::fill(values.begin(),values.end(),0.25f);
-            std::fill(packed.begin(),packed.end(),guard);
-            data.pack_values(values,packed);
-            device.begin();
-            if (pass) gpu::fill32(device,fill,source.view(),0.25f);
-            gpu::fill32(device,fill,dv.view(),guard);
-            matrix.record_pack_values(device,pack,od.view(),source.view(),dv.view());
-            gpu::copy(device,hy.view(),dy.view());
-            matrix.record_spmv(device,pipeline,fill,dv.view(),dx.view(),dy.view(start,rows));
-            gpu::copy(device,dv.view(),rv.view());
-            gpu::copy(device,dy.view(),ry.view());
-            device.submit();
-            rv.read(actual_packed); ry.read(actual);
-            for (std::size_t i=0;i<packed.size();++i)
-                if (std::bit_cast<std::uint32_t>(actual_packed[i])!=std::bit_cast<std::uint32_t>(packed[i]))
-                    throw std::runtime_error("sliced CSR coefficient packing or padding mismatch");
-            std::fill(expected.begin(),expected.end(),0.f);
-            for (unsigned row=0;row<rows;++row)
-                for (auto j=offsets[row];j<offsets[row+1];++j)
-                    expected[row]+=values[j]*x[columns[j]];
-            std::copy(expected.begin(),expected.end(),guarded.begin()+start);
-            if (actual!=guarded) throw std::runtime_error("sliced CSR product or guard mismatch");
+            for (bool use_tiled : {false,true}) {
+                std::fill(packed.begin(),packed.end(),guard);
+                data.pack_values(values,packed);
+                device.begin();
+                if (pass) gpu::fill32(device,fill,source.view(),0.25f);
+                gpu::fill32(device,fill,dv.view(),guard);
+                if (use_tiled) matrix.template record_pack_values<true>(device,tiled,od.view(),source.view(),dv.view());
+                else matrix.record_pack_values(device,pack,od.view(),source.view(),dv.view());
+                gpu::copy(device,hy.view(),dy.view());
+                matrix.record_spmv(device,pipeline,fill,dv.view(),dx.view(),dy.view(start,rows));
+                gpu::copy(device,dv.view(),rv.view());
+                gpu::copy(device,dy.view(),ry.view());
+                device.submit();
+                rv.read(actual_packed); ry.read(actual);
+                for (std::size_t i=0;i<packed.size();++i)
+                    if (std::bit_cast<std::uint32_t>(actual_packed[i])!=std::bit_cast<std::uint32_t>(packed[i]))
+                        throw std::runtime_error("sliced CSR coefficient packing or padding mismatch");
+                std::fill(expected.begin(),expected.end(),0.f);
+                for (unsigned row=0;row<rows;++row)
+                    for (auto j=offsets[row];j<offsets[row+1];++j)
+                        expected[row]+=values[j]*x[columns[j]];
+                std::copy(expected.begin(),expected.end(),guarded.begin()+start);
+                if (actual!=guarded) throw std::runtime_error("sliced CSR product or guard mismatch");
+            }
         }
     }
-    std::cout << "Prepared sliced CSR: empty, partial and complete slices, duplicate columns, resident coefficient refresh and guards passed\n";
+    std::cout << "Prepared sliced CSR: empty, partial and complete slices, duplicate columns, scalar and tiled resident coefficient refresh and guards passed\n";
 }
 
 }

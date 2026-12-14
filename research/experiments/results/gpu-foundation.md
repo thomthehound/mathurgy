@@ -183,3 +183,37 @@ The terminal batch completes zero iterations and preserves the solution and publ
 The 257-column, 17-entry SpMM case on D3D12 regressed from 15.96 to 21.00 µs, with separated sample ranges (15.88–16.16 vs 20.56–21.32). The changed wide schedule needs investigation. Vulkan does not exhibit the same consistent regression. The shared-memory exclusive scan is slightly slower than the historical baseline despite fewer barriers; the large D3D12 scan changes from 31.32 to 32.40 µs.
 
 The apparent five-fold D3D12 regression for 65,536-key 16-bit radix sort is not a uniform change: both campaigns contain fast samples near 29–30 µs and slow samples near 140–147 µs. Their population frequencies differ. Treat the timing modes as unresolved, not as evidence of a five-fold algorithmic slowdown. Small vector timings also exhibit distinct timing populations. The campaign establishes numerical qualification and workload-specific performance on one adapter, not a general hardware selection policy.
+
+## Ownership and prepared sparse campaign
+
+The 17:49 and 17:50 UTC campaigns on 2026-12-14 passed physical numerical and asynchronous qualification and 6,390 timed numerical submissions across both APIs (259 foundation and 96 prepared sparse configurations per API, three processes, three measured submissions). The adapter and capability reports matched the original foundation evidence. Timings below are medians of process medians in microseconds. The original 107-case comparison retains identical completed iteration ranges.
+
+| Workload | D3D12 baseline → current | Vulkan baseline → current |
+|---|---:|---:|
+| GEMV transpose, 4096 × 256 | 86.00 → 7.92 | 78.00 → 7.12 |
+| GEMM, 1024³ | 452.64 → 420.88 | 368.52 → 279.72 |
+| Cholesky factor, 1024 rows | 1237.96 → 689.08 | 1319.40 → 729.32 |
+| Cholesky solve, 1024 rows, 1 RHS | 957.92 → 510.36 | 1107.40 → 517.88 |
+| SpMM, 1024 rows, 257 RHS, 17 entries/row | 16.00 → 16.00 | 24.24 → 18.28 |
+| CSR CG, 65535 rows, scalar | 179.48 → 176.08 | 229.24 → 226.44 |
+
+The 16-row Cholesky schedule beats the 32-row schedule at all three tested dimensions on both APIs. At 1024 rows the respective times are 690.72/733.60 and 729.72/858.80. Resident single-workgroup CG at 256 rows takes 19.64/15.64 versus 118.36/125.44 for multipass CG; PCG takes 17.88/14.72 versus 116.24/123.24. Larger multipass solves remain dominated in part by terminal slots: 32 scalar CG terminal slots at 65535 rows take 85.92/88.08 with zero completed iterations. Subgroup segmented sums provide no material consistent speedup, and subgroup scans lose in every measured configuration. At 1,048,576 values in 4096 segments the shared/subgroup scan times are 18.44/30.52 and 26.44/50.04.
+
+### Prepared sparse representation
+
+65535 rows; best direct CSR includes adaptive execution. Timings include only the indicated resident operations.
+
+| Distribution | API | Best direct CSR | Sliced SpMV | Scalar pack | Pack + SpMV |
+|---|---|---:|---:|---:|---:|
+| 3 entries/row | D3D12 | 6.72 | 4.88 | 3.20 | 7.00 |
+| 3 entries/row | Vulkan | 8.00 | 6.48 | 3.56 | 10.40 |
+| 17 entries/row | D3D12 | 21.20 | 17.16 | 98.92 | 102.72 |
+| 17 entries/row | Vulkan | 30.20 | 28.32 | 72.80 | 103.32 |
+| Bounded irregular | D3D12 | 6.64 | 16.16 | 6.96 | 26.04 |
+| Bounded irregular | Vulkan | 10.64 | 17.76 | 11.48 | 31.20 |
+| Isolated 129-entry outliers | D3D12 | 11.12 | 41.64 | 14.80 | 57.92 |
+| Isolated 129-entry outliers | Vulkan | 19.20 | 75.92 | 26.12 | 102.00 |
+
+Sliced execution wins four of 12 workload shapes per API, all large uniform populations. The scalar packer is particularly expensive at width 17: D3D12 process medians span 79.24–99.08 µs, Vulkan 72.64–79.56 µs. Separate pack and contraction medians imply estimated amortization of 2/3 contractions at width 3 and 25/39 at width 17 on the two APIs at 65535 rows, excluding topology preparation and placement. No measured pack-and-contract batch beats the fastest direct schedule for its shape. At width 17 the Vulkan sliced contraction process medians span 17.80–28.80 µs; the amortization estimates are not selection thresholds. The packer is a row-to-entry-major transpose with strided source reads; a tiled local transpose is a candidate to improve input and output locality without extra persistent storage.
+
+Adaptive CSR improves clustered 129-entry rows at 65535 rows relative to the preceding campaign (145.20 → 69.64 and 171.12 → 61.60), but the best fixed-width schedules still take 27.24 and 43.96. Alternating long and empty rows remain unfavorable to adaptive execution. Vulkan 65536-key 16-bit radix sort exhibits distinct sample populations near 31–43, 138–140 and 201–205 µs; the median regression is not a uniform slowdown. Historical speedups and schedule comparisons are specific to this adapter and timing conditions.

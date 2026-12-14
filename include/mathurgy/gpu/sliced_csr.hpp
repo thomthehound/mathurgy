@@ -107,7 +107,7 @@ public:
 
     // Source offsets describe the original CSR topology used at preparation.
     // Coefficient ranges must not overlap; padding is not written.
-    template<class Device,class Pipeline>
+    template<bool Tiled=false,class Device,class Pipeline>
     void record_pack_values(Device& device,Pipeline& pipeline,
                             buffer_view<std::uint32_t,Buffer> source_offsets,
                             buffer_view<float,Buffer> source,
@@ -118,7 +118,11 @@ public:
         if (!entry_count) return;
         const buffer_range<Buffer> reads[]{metadata.view().bytes(),source_offsets.bytes(),source.bytes()},
                                    writes[]{destination.bytes()};
-        device.dispatch(pipeline,{(row_count+127)/128},reads,writes,{row_count,0,0,0});
+        if constexpr (Tiled)
+            device.dispatch(pipeline,{(row_count+31)/32},reads,writes,
+                            {row_count,static_cast<std::uint32_t>(packed_slots()),0,0});
+        else
+            device.dispatch(pipeline,{(row_count+127)/128},reads,writes,{row_count,0,0,0});
     }
 
     // Scalar row arithmetic, with contiguous slot loads across adjacent lanes.

@@ -609,6 +609,7 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
     if (suite == "prepared-sparse") {
         auto sliced=device.create_pipeline(gpu::kernel::csr_spmv_sliced,shaders);
         auto pack=device.create_pipeline(gpu::kernel::csr_pack_sliced,shaders);
+        auto tiled_pack=device.create_pipeline(gpu::kernel::csr_pack_sliced_tiled,shaders);
         auto adaptive=device.create_pipeline(gpu::kernel::csr_spmv_adaptive,shaders);
         for (unsigned n : {1024u,32768u,65535u}) for (unsigned pattern : {0u,1u,2u,3u}) {
             std::vector<std::uint32_t> offsets(n+1),indices;
@@ -637,6 +638,9 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
             foundation_exact(device,fill,"sliced_pack",n,n,pattern,0,packed_values,packed,[&] {
                 prepared.record_pack_values(device,pack,o.view(),v.view(),packed_values.view());
             });
+            foundation_exact(device,fill,"sliced_pack",n,n,pattern,1,packed_values,packed,[&] {
+                prepared.template record_pack_values<true>(device,tiled_pack,o.view(),v.view(),packed_values.view());
+            });
             for (auto schedule : {gpu::csr_row_lanes::scalar,gpu::csr_row_lanes::eight,gpu::csr_row_lanes::thirty_two,gpu::csr_row_lanes::workgroup})
                 foundation_exact(device,fill,"spmv_prepared",n,n,pattern,static_cast<unsigned>(schedule),dy,expected,[&] {
                     gpu::spmv(device,spmv,fill,csr,dx.view(),dy.view(),nullptr,schedule);
@@ -649,6 +653,10 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
             });
             foundation_exact(device,fill,"spmv_pack_sliced",n,n,pattern,0,dy,expected,[&] {
                 prepared.record_pack_values(device,pack,o.view(),v.view(),packed_values.view());
+                prepared.record_spmv(device,sliced,fill,packed_values.view(),dx.view(),dy.view());
+            });
+            foundation_exact(device,fill,"spmv_pack_sliced",n,n,pattern,1,dy,expected,[&] {
+                prepared.template record_pack_values<true>(device,tiled_pack,o.view(),v.view(),packed_values.view());
                 prepared.record_spmv(device,sliced,fill,packed_values.view(),dx.view(),dy.view());
             });
         }

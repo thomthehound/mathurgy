@@ -89,9 +89,10 @@ PREPARED_SPARSE_CASES = {
     for n in (1024, 32768, 65535) for pattern in range(4)
     for variant in (0, 1, 8, 32, 128, 256)
 } | {
-    (op, n, n, pattern, 0)
+    (op, n, n, pattern, variant)
     for op in ("sliced_pack", "spmv_pack_sliced")
     for n in (1024, 32768, 65535) for pattern in range(4)
+    for variant in (0, 1)
 }
 
 FOUNDATION_SUITES = {
