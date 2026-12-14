@@ -304,6 +304,7 @@ struct device::implementation {
         barriers.clear();
     }
     bool recording = false;
+    VkPipeline bound_pipeline = VK_NULL_HANDLE;
     bool cooperative = false;
     wide_arithmetic wide{};
 
@@ -460,9 +461,7 @@ struct device::implementation {
         }
     }
     context& pending(std::uint64_t submission) const {
-        for (const auto& ctx : contexts)
-            if (ctx->submission == submission) return *ctx;
-        throw std::logic_error("submission context unavailable");
+        return *contexts[(submission - 1) % contexts.size()];
     }
     void require_recording() const {
         if (!recording) throw std::logic_error("no active recording");
@@ -724,11 +723,10 @@ pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& sh
 
 bool device::try_begin(bool timed) {
     if (impl->recording) throw std::logic_error("recording already active");
-    // Queue completion is ordered; only the oldest context needs a fence query.
-    auto it = std::min_element(impl->contexts.begin(), impl->contexts.end(),
-        [](const auto& a, const auto& b) { return a->submission < b->submission; });
-    if ((*it)->submission && !ready((*it)->submission)) return false;
-    impl->active = it->get();
+    // Submission order assigns contexts cyclically; the next context is the oldest.
+    auto& ctx = *impl->contexts[impl->submitted % impl->contexts.size()];
+    if (ctx.submission && !ready(ctx.submission)) return false;
+    impl->active = &ctx;
     if (timed && !impl->active->timestamps) {
         if (!impl->timestamp_bits || !(impl->timestamp_period > 0))
             throw std::runtime_error("queue timestamps unavailable");
@@ -741,6 +739,7 @@ bool device::try_begin(bool timed) {
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     check(vkBeginCommandBuffer(impl->active->commands, &begin), "vkBeginCommandBuffer");
+    impl->bound_pipeline = VK_NULL_HANDLE;
     impl->recording = true;
     impl->active->timed = timed;
     if (timed) {
@@ -848,7 +847,10 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
     for (const auto& b : writes) bind(b, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
     if (arguments) arguments->impl->use(impl->barriers, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
     impl->flush_barriers();
-    vkCmdBindPipeline(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.state);
+    if (impl->bound_pipeline != p.state) {
+        vkCmdBindPipeline(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.state);
+        impl->bound_pipeline = p.state;
+    }
     impl->push_descriptors(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline_layout,
                            0, static_cast<uint32_t>(p.writes.size()), p.writes.data());
     vkCmdPushConstants(impl->active->commands, p.pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,

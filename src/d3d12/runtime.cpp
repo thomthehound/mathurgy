@@ -87,7 +87,7 @@ struct buffer::implementation {
             state = D3D12_RESOURCE_STATE_COMMON;
             epoch = recording_epoch;
         }
-        if (state == next) {
+        if ((state & next) == next) {
             if (next == D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
                 auto& barrier = barriers[count++];
                 barrier = {};
@@ -96,9 +96,13 @@ struct buffer::implementation {
             }
             return;
         }
-        // Buffers promote implicitly from COMMON. Within the command list,
-        // retain explicit transitions between incompatible access states.
+        // Explicit transitions to read access cover all supported compute
+        // queue read usages. COMMON promotion retains the actual first use.
         if (state != D3D12_RESOURCE_STATE_COMMON) {
+            const auto read_states = static_cast<D3D12_RESOURCE_STATES>(
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+                D3D12_RESOURCE_STATE_COPY_SOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+            if (next & read_states) next = read_states;
             auto& barrier = barriers[count++];
             barrier = {};
             barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -179,6 +183,7 @@ struct device::implementation {
     mutable UINT64 completed = 0;
     UINT64 fence_value = 0;
     bool recording = false;
+    const pipeline::implementation* bound_pipeline = nullptr;
 
     implementation(IDXGIAdapter1* adapter, unsigned in_flight) : contexts(in_flight) {
         if (!in_flight) throw std::invalid_argument("zero recording contexts");
@@ -397,11 +402,10 @@ pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& sh
 
 bool device::try_begin(bool timed) {
     if (impl->recording) throw std::logic_error("recording already active");
-    // Queue completion is ordered; only the oldest context needs a fence query.
-    auto it = std::min_element(impl->contexts.begin(), impl->contexts.end(),
-        [](const auto& a, const auto& b) { return a.submission < b.submission; });
-    if ((*it).submission && !ready((*it).submission)) return false;
-    impl->active = &*it;
+    // Submission order assigns contexts cyclically; the next context is the oldest.
+    auto& ctx = impl->contexts[impl->fence_value % impl->contexts.size()];
+    if (ctx.submission && !ready(ctx.submission)) return false;
+    impl->active = &ctx;
     if (timed && !impl->active->timestamps) {
         if (!impl->timestamp_frequency) {
             check(impl->queue->GetTimestampFrequency(&impl->timestamp_frequency), "GetTimestampFrequency");
@@ -416,6 +420,7 @@ bool device::try_begin(bool timed) {
     }
     check(impl->active->allocator->Reset(), "Reset command allocator");
     check(impl->active->commands->Reset(impl->active->allocator.Get(), nullptr), "Reset command list");
+    impl->bound_pipeline = nullptr;
     impl->recording = true;
     impl->active->timed = timed;
     if (timed) impl->active->commands->EndQuery(impl->active->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
@@ -502,8 +507,11 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
             throw std::invalid_argument("aliased writable allocation");
     }
     auto* cmd = impl->active->commands.Get();
-    cmd->SetPipelineState(kernel.impl->state.Get());
-    cmd->SetComputeRootSignature(kernel.impl->root.Get());
+    if (impl->bound_pipeline != kernel.impl.get()) {
+        cmd->SetPipelineState(kernel.impl->state.Get());
+        cmd->SetComputeRootSignature(kernel.impl->root.Get());
+        impl->bound_pipeline = kernel.impl.get();
+    }
     // At most 31 root buffer bindings and one indirect argument resource.
     D3D12_RESOURCE_BARRIER barriers[32];
     unsigned count = 0, slot = 0;
