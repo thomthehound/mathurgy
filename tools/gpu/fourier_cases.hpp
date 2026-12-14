@@ -16,15 +16,20 @@ void qualify_fourier_case(Device& device, const Plan& plan, const char* name,
     constexpr unsigned batches=3;
     const auto wide=[](complex32 z){return std::complex<double>(z.real,z.imag);};
     const auto n=plan.length();
+    const bool sparse_reference=n>4096 && !std::has_single_bit(n);
     const row_major_layout a{batches,n,n+3}, b{batches,n,n+5};
     std::vector<complex32> input(start+a.span_size()+3,guard), seed(start+b.span_size()+3,guard);
     for (unsigned j=0;j<n;++j) {
         input[start+j]=j==n/2?complex32{1.f,-0.5f}:complex32{};
         const double angle=2*std::numbers::pi_v<double>*double(j)*double(n/4)/n;
         input[start+a.row_stride+j]={float(std::cos(angle)),float(std::sin(angle))};
-        input[start+2*a.row_stride+j]={float(int((7*j+3)%17)-8)/11.f,
-                                      float(int((13*j+5)%19)-9)/13.f};
+        input[start+2*a.row_stride+j]=sparse_reference?complex32{}:
+            complex32{float(int((7*j+3)%17)-8)/11.f,float(int((13*j+5)%19)-9)/13.f};
     }
+    if (sparse_reference)
+        for (unsigned j=0;j<17;++j)
+            input[start+2*a.row_stride+std::size_t(j)*(n-1)/16]={
+                float(int(j%7)-3)/8.f,float(int(j%5)-2)/8.f};
     auto hx=gpu::allocate<complex32>(device,input.size(),memory::upload);
     auto hz=gpu::allocate<complex32>(device,seed.size(),memory::upload);
     auto hc=gpu::allocate<complex32>(device,plan.coefficient_count(),memory::upload);
@@ -42,7 +47,23 @@ void qualify_fourier_case(Device& device, const Plan& plan, const char* name,
     std::vector<std::complex<double>> reference(std::size_t(batches)*n);
     for (unsigned batch=0;batch<batches;++batch) {
         auto* ref=reference.data()+std::size_t(batch)*n;
-        if (n<=4096) {
+        if (sparse_reference) {
+            // Analytic spectra of an impulse, a single tone and 17
+            // nonuniform impulses. The tone has binary32 input rounding.
+            if (batch==1) ref[n/4]=double(n);
+            else {
+                const auto terms=batch==0?1u:17u;
+                for (unsigned k=0;k<n;++k) {
+                    for (unsigned j=0;j<terms;++j) {
+                        const auto index=batch==0?n/2:static_cast<unsigned>(std::size_t(j)*(n-1)/16);
+                        const auto phase=(std::uint64_t(index)*k)%n;
+                        const double angle=-2*std::numbers::pi_v<double>*double(phase)/n;
+                        ref[k]+=wide(input[start+batch*a.row_stride+index])*
+                            std::complex<double>(std::cos(angle),std::sin(angle));
+                    }
+                }
+            }
+        } else if (n<=4096) {
             for (unsigned k=0;k<n;++k)
                 for (unsigned j=0;j<n;++j) {
                     const double angle=-2*std::numbers::pi_v<double>*double(j)*double(k)/n;
@@ -168,7 +189,7 @@ void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
             gpu::fft_local(device,mixed,plan,roots,in,out,direction,normalization);
         });
     }
-    for (unsigned n:{1u,7u,11u,17u,31u,49u,127u,257u,509u,512u,521u,1031u,2053u}) {
+    for (unsigned n:{1u,7u,11u,17u,31u,49u,127u,257u,509u,512u,521u,1031u,2053u,65521u,524287u}) {
         const bluestein_fft_plan plan(n);
         const auto convolution=plan.convolution_plan();
         const auto m=convolution.length();

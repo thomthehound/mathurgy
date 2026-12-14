@@ -155,10 +155,9 @@ void fft_bluestein_staged(Device& device, Pipeline& prepare, Pipeline& product, 
     const auto a=input.layout(), b=output.layout();
     const auto convolution=plan.convolution_plan();
     const auto n=plan.length(), m=convolution.length();
-    const auto expected=fft_bluestein_workspace(plan,a.rows);
     const auto w=work.layout(), t=scratch.layout();
-    if (a.cols!=n || b.cols!=n || a.rows!=b.rows || a.rows>65535 ||
-        w.rows!=expected.rows || t.rows!=expected.rows || w.cols!=m || t.cols!=m ||
+    if (m<=1024 || a.cols!=n || b.cols!=n || a.rows!=b.rows || a.rows>65535 ||
+        w.rows!=a.rows || t.rows!=a.rows || w.cols!=m || t.cols!=m ||
         w.row_stride!=m || t.row_stride!=m || chirp.size()!=n ||
         roots.size()!=convolution.coefficient_count() || spectrum.size()!=m)
         throw std::invalid_argument("invalid staged Bluestein extent");
