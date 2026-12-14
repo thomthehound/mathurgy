@@ -1,0 +1,237 @@
+#pragma once
+#include <mathurgy/core/convergence.hpp>
+#include <mathurgy/gpu/csr.hpp>
+#include <mathurgy/gpu/gemm.hpp>
+#include <mathurgy/gpu/kernels.hpp>
+#include <filesystem>
+#include <mathurgy/gpu/reduction.hpp>
+#include <mathurgy/gpu/vector.hpp>
+#include <bit>
+#include <cmath>
+#include <optional>
+#include <type_traits>
+#include <array>
+
+namespace mathurgy::gpu {
+
+template<class Pipeline>
+struct cg_pipelines {
+    Pipeline init, dot, reduce, control, update, direction, combine_inplace;
+    Pipeline& fill;
+};
+
+// Create once per device; share the pipelines across solver instances and
+// other numerical operations. Retain the collection until all uses complete.
+template<class Device, class Pipeline>
+auto make_cg_pipelines(Device& device, const std::filesystem::path& shaders, Pipeline& fill) {
+    return cg_pipelines{
+        device.create_pipeline(kernel::cg_init, shaders),
+        device.create_pipeline(kernel::dot_fp32, shaders),
+        device.create_pipeline(kernel::reduce_fp32, shaders),
+        device.create_pipeline(kernel::cg_control, shaders),
+        device.create_pipeline(kernel::cg_update, shaders),
+        device.create_pipeline(kernel::cg_direction, shaders),
+        device.create_pipeline(kernel::vector_update_fp32, shaders), fill};
+}
+
+// Optional Jacobi preconditioning. The producer establishes that inverse
+// contains finite positive diagonal reciprocals with representable products.
+// The PCG initialization, control and update pipelines are retained by the caller.
+template<class Pipeline, class Buffer>
+struct diagonal_preconditioner {
+    buffer_view<float, Buffer> inverse;
+    Pipeline& init;
+    Pipeline& control;
+    Pipeline& update;
+};
+
+// FP32 conjugate gradient for a square SPD dense or CSR matrix. The matrix,
+// preconditioner and solution storage are borrowed; the matrix and inverse
+// diagonal remain immutable throughout the recurrence. The solution must not
+// alias the matrix or preconditioner. CSR topology is valid at ingestion.
+// The scalar CSR schedule uses csr_cg_scalar; other CSR schedules use
+// csr_spmv, and dense matrices use gemv_fp32.
+// The pipeline collection and borrowed pipelines must outlive the solver and
+// its recorded work.
+// The caller provides a squared absolute residual tolerance and records
+// initialization before iterations. Terminal states preserve the solution.
+// The caller owns the iteration budget (at most UINT32_MAX completed iterations)
+// and submission/completion policy. Ordinary FP32 arithmetic requires finite
+// normal or zero inputs and no overflow or nonzero subnormal intermediates.
+// Positive normal recurrence coefficients are rounded to nearest-even;
+// nonnormal or nonpositive recurrence ratios cause breakdown.
+template<class Device, class Pipeline, class Matrix>
+class conjugate_gradient {
+    using buffer = decltype(std::declval<Device&>().allocate(4, memory::device));
+    Device& device;
+    cg_pipelines<Pipeline>& kernels;
+    Pipeline& matvec;
+    using vector = buffer_view<float, buffer>;
+    using preconditioner_type = diagonal_preconditioner<Pipeline, buffer>;
+    static constexpr bool dense = std::is_same_v<Matrix, matrix_view<float, buffer>>;
+    static_assert(dense || std::is_same_v<Matrix, csr_view<float, std::uint32_t, buffer>>);
+    using range = buffer_range<buffer>;
+    std::uint32_t rows, tiles;
+    csr_row_lanes row_lanes;
+    std::uint32_t matvec_groups;
+    float tolerance_squared;
+    Matrix matrix;
+    vector solution;
+    std::optional<preconditioner_type> preconditioner;
+    enum scratch_slot { residual_slot, direction_slot, product_slot, partials_slot, state_slot, rho_slot };
+    std::vector<buffer> scratch;
+    buffer row_args, tile_args;
+
+    static std::vector<buffer> allocate_scratch(Device& device, std::uint32_t n,
+                                                std::uint32_t tiles, bool preconditioned) {
+        const auto vector_bytes = std::size_t(n)*sizeof(float);
+        const auto partial_bytes = std::size_t(tiles)*sizeof(float);
+        const std::array sizes{vector_bytes, vector_bytes, vector_bytes, partial_bytes,
+            sizeof(iteration_state) + (preconditioned ? sizeof(float) : 0), partial_bytes};
+        return device.allocate_group(std::span(sizes).first(preconditioned ? 6 : 5));
+    }
+
+    static std::uint32_t extent(Matrix a, vector x, float tolerance,
+                                const std::optional<preconditioner_type>& preconditioner) {
+        std::size_t n, cols;
+        if constexpr (dense) {
+            const auto layout = a.layout();
+            n = layout.rows; cols = layout.cols;
+            validate_matrix_indexing(a);
+        } else {
+            n = a.rows(); cols = a.cols();
+            if (!a.nnz() || a.nnz() > 65535u * 256)
+                throw std::invalid_argument("invalid CG CSR extent");
+        }
+        if (!n || n > 65535 || cols != n || x.size() != n ||
+            !std::isfinite(tolerance) || tolerance < 0 ||
+            (preconditioner && preconditioner->inverse.size() != n))
+            throw std::invalid_argument("invalid CG extent or squared tolerance");
+        return static_cast<std::uint32_t>(n);
+    }
+
+    static std::uint32_t matrix_groups(std::uint32_t n, csr_row_lanes schedule) {
+        if constexpr (dense) {
+            if (schedule != csr_row_lanes::workgroup)
+                throw std::invalid_argument("CSR row schedule requires a CSR matrix");
+            return n;
+        } else return schedule == csr_row_lanes::scalar ? scan_tiles(n) : spmv_groups(n, schedule);
+    }
+
+    void multiply(vector input, buffer* arguments = nullptr) {
+        const auto output = view<float>(scratch[product_slot], 0, rows);
+        if constexpr (dense)
+            gemv(device, matvec, kernels.fill, matrix, input, output, matrix_op::none, arguments);
+        else if (row_lanes == csr_row_lanes::scalar) {
+            const range reads[]{matrix.offsets().bytes(), matrix.indices().bytes(),
+                                matrix.values().bytes(), input.bytes()},
+                        writes[]{output.bytes(), range(scratch[partials_slot])};
+            // Only the iterative matrix-vector product needs p^T A p.
+            // Initialization and independent residuals use the same row
+            // producer without a dot reduction.
+            if (arguments)
+                device.dispatch_indirect(matvec, *arguments, reads, writes, {rows,0,1,0});
+            else device.dispatch(matvec, {tiles}, reads, writes, {rows,0,0,0});
+        } else
+            spmv(device, matvec, kernels.fill, matrix, input, output, arguments, row_lanes);
+    }
+
+    // Emit one partial per 256 elements for the scalar controller.
+    void dot_first(range a, range b, range output, buffer* arguments = nullptr) {
+        const range reads[]{a,b}, writes[]{output};
+        if (arguments) device.dispatch_indirect(kernels.dot,*arguments,reads,writes,{rows,256,0,0});
+        else device.dispatch(kernels.dot,{tiles},reads,writes,{rows,256,0,0});
+    }
+
+    void control(std::uint32_t phase) {
+        buffer* writes[]{&scratch[state_slot], &row_args, &tile_args};
+        const constants params{phase, std::bit_cast<std::uint32_t>(tolerance_squared), matvec_groups, tiles};
+        if (preconditioner) {
+            buffer* reads[]{&scratch[partials_slot], &scratch[rho_slot]};
+            device.dispatch(preconditioner->control, {1}, reads, writes, params);
+        } else {
+            buffer* reads[]{&scratch[partials_slot]};
+            device.dispatch(kernels.control, {1}, reads, writes, params);
+        }
+    }
+
+public:
+    conjugate_gradient(Device& d, cg_pipelines<Pipeline>& p, Pipeline& matrix_vector,
+                       Matrix a, float tolerance, vector x,
+                       csr_row_lanes schedule = csr_row_lanes::workgroup,
+                       std::optional<preconditioner_type> diagonal = std::nullopt)
+        : device(d), kernels(p), matvec(matrix_vector), rows(extent(a, x, tolerance, diagonal)), tiles(scan_tiles(rows)),
+          row_lanes(schedule), matvec_groups(matrix_groups(rows, schedule)),
+          tolerance_squared(tolerance), matrix(a), solution(x), preconditioner(diagonal),
+          scratch(allocate_scratch(d, rows, tiles, preconditioner.has_value())),
+          row_args(d.allocate(sizeof(groups), memory::device, buffer_usage::indirect)),
+          tile_args(d.allocate(sizeof(groups), memory::device, buffer_usage::indirect)) {}
+
+    void record_init(vector rhs) {
+        if (rhs.size() != rows) throw std::invalid_argument("invalid CG right-hand side");
+        multiply(solution);
+        if (preconditioner) {
+            const range reads[]{rhs.bytes(), range(scratch[product_slot]), preconditioner->inverse.bytes()},
+                        writes[]{range(scratch[direction_slot]), range(scratch[residual_slot]), range(scratch[partials_slot]), range(scratch[rho_slot])};
+            device.dispatch(preconditioner->init,{tiles},reads,writes,{rows,0,0,0});
+        } else {
+            const range reads[]{rhs.bytes(), range(scratch[product_slot])},
+                        writes[]{range(scratch[direction_slot]), range(scratch[residual_slot]), range(scratch[partials_slot])};
+            device.dispatch(kernels.init,{tiles},reads,writes,{rows,0,0,0});
+        }
+        control(0);
+    }
+
+    void record_step() {
+        multiply(view<float>(scratch[direction_slot], 0, rows), &row_args);
+        if (row_lanes != csr_row_lanes::scalar)
+            dot_first(range(scratch[direction_slot]),range(scratch[product_slot]),range(scratch[partials_slot]),&tile_args);
+        control(1);
+        if (preconditioner) {
+            const range reads[]{range(scratch[direction_slot]),preconditioner->inverse.bytes(),range(scratch[state_slot])},
+                        writes[]{solution.bytes(),range(scratch[residual_slot]),range(scratch[product_slot]),range(scratch[partials_slot]),range(scratch[rho_slot])};
+            device.dispatch_indirect(preconditioner->update,tile_args,reads,writes,{rows,0,0,0});
+        } else {
+            const range reads[]{range(scratch[direction_slot]),range(scratch[product_slot]),range(scratch[state_slot])},
+                        writes[]{solution.bytes(),range(scratch[residual_slot]),range(scratch[partials_slot])};
+            device.dispatch_indirect(kernels.update,tile_args,reads,writes,{rows,0,0,0});
+        }
+        control(2);
+        buffer* direction_reads[]{preconditioner ? &scratch[product_slot] : &scratch[residual_slot], &scratch[state_slot]};
+        buffer* direction_writes[]{&scratch[direction_slot]};
+        device.dispatch_indirect(kernels.direction, tile_args, direction_reads, direction_writes, {rows, 0, 0, 0});
+    }
+
+    // Independently recompute ||b - A*x||^2 in ordinary FP32, without changing
+    // the recurrence or its status. Product and reduction scratch are reused.
+    // The caller supplies the same RHS and an independent scalar destination.
+    void record_residual_sq(vector rhs, vector total) {
+        if (rhs.size() != rows || total.size() != 1)
+            throw std::invalid_argument("invalid CG residual buffers");
+        multiply(solution);
+        const auto difference = view<float>(scratch[product_slot], 0, rows);
+        axpby_inplace(device, kernels.combine_inplace, 1.0f, rhs, -1.0f, difference);
+        if (tiles == 1) dot_first(difference.bytes(),difference.bytes(),total.bytes());
+        else {
+            dot_first(difference.bytes(),difference.bytes(),range(scratch[partials_slot]));
+            reduce_blocks_32(device,kernels.reduce,tiles,256,range(scratch[partials_slot]),total.bytes());
+        }
+    }
+
+    // Copy the public state prefix after any recorded batch. The optional
+    // preconditioned recurrence product is private. The caller must not write it.
+    auto status_view() { return view<iteration_state>(scratch[state_slot], 0, 1); }
+};
+
+// Device and pipeline determine the solver type; buffer arguments need not
+// deduce the dependent allocation type.
+template<class Device, class Pipeline, class Matrix, class Buffer>
+conjugate_gradient(Device&, cg_pipelines<Pipeline>&, Pipeline&, Matrix, float, buffer_view<float, Buffer>,
+                   csr_row_lanes = csr_row_lanes::workgroup)
+    -> conjugate_gradient<Device, Pipeline, Matrix>;
+
+template<class Device, class Pipeline, class Matrix, class Buffer>
+conjugate_gradient(Device&, cg_pipelines<Pipeline>&, Pipeline&, Matrix, float, buffer_view<float, Buffer>,
+                   csr_row_lanes, diagonal_preconditioner<Pipeline, Buffer>)
+    -> conjugate_gradient<Device, Pipeline, Matrix>;
+}

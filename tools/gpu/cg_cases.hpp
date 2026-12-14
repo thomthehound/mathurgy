@@ -1,0 +1,358 @@
+#pragma once
+#include "gemm_cases.hpp"
+#include <mathurgy/gpu/conjugate_gradient.hpp>
+#include <limits>
+#include <mathurgy/gpu/matrix_ops.hpp>
+#include <mathurgy/gpu/storage.hpp>
+
+namespace mathurgy::qualification {
+
+template<class Device, class Pipeline>
+void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline>& kernels, Pipeline& spmv, Pipeline& gemv, Pipeline& scalar_cg) {
+    using gpu::memory;
+    // Qualify the control shader's dispatch packets across terminal transitions.
+    {
+        auto scalar = device.allocate(256*sizeof(float), memory::device);
+        auto state = device.allocate(sizeof(iteration_state), memory::device);
+        auto rows = device.allocate(sizeof(gpu::groups), memory::device, gpu::buffer_usage::indirect);
+        auto tiles = device.allocate(sizeof(gpu::groups), memory::device, gpu::buffer_usage::indirect);
+        struct phase_case { unsigned phase; float value; bool running; float coefficient; };
+        constexpr phase_case cases[]{
+            {0, 4.f, true, 0.f}, {1, 0.f, false, 0.f}, {1, 2.f, false, 0.f},
+            {0, 4.f, true, 0.f}, {1, 2.f, true, 2.f}, {2, 0.f, false, 2.f},
+            {0, 0.f, false, 0.f},
+            {0, 54768672.f, true, 0.f}, {1, 54768672.f, true, 1.f},
+            {2, 54768672.f, true, 1.f},
+            {0, 1.f, true, 0.f}, {1, 3.f, true, 1.f/3.f}, {2, 3.f, true, 3.f},
+            {0, 7.f, true, 0.f}, {1, 11.f, true, 7.f/11.f}, {2, 11.f, true, 11.f/7.f},
+            {0, 0x1.fffffep-126f, true, 0.f}, {1, 0x1.fffffep+0f, true, 0x1p-126f},
+            {0, 0x1.fffffep-126f, true, 0.f}, {1, 2.f, true, 0x1p-126f},
+            {0, 0x1p-126f, true, 0.f}, {1, 2.f, false, 0.f},
+            {0, 0x1.fffffep+127f, true, 0.f}, {1, 0.5f, false, 0.f}};
+        std::vector<decltype(scalar)> uploads, snapshots, states;
+        for (const auto& c : cases) {
+            auto upload = device.allocate(scalar.size(), memory::upload);
+            std::array<float,256> partials{};
+            if (c.value >= 2*std::numeric_limits<float>::min()) {
+                partials[0] = c.value*0.5f;
+                partials[255] = c.value*0.5f;
+            } else partials[255] = c.value;
+            upload.write(std::as_bytes(std::span(partials)));
+            uploads.push_back(std::move(upload));
+            states.push_back(device.allocate(sizeof(iteration_state), memory::readback));
+            for (unsigned i = 0; i < 2; ++i)
+                snapshots.push_back(device.allocate(sizeof(gpu::groups), memory::readback));
+        }
+        device.begin();
+        decltype(scalar)* reads[]{&scalar};
+        decltype(scalar)* writes[]{&state, &rows, &tiles};
+        for (unsigned i = 0; i < std::size(cases); ++i) {
+            device.copy(uploads[i], scalar);
+            device.dispatch(kernels.control, {1}, reads, writes, {cases[i].phase, 0, 65535, 256});
+            device.copy(rows, snapshots[2*i]);
+            device.copy(tiles, snapshots[2*i+1]);
+            device.copy(state, states[i]);
+        }
+        device.submit();
+        for (unsigned i = 0; i < std::size(cases); ++i) {
+            iteration_state observed{};
+            states[i].read(std::as_writable_bytes(std::span(&observed, 1)));
+            if (observed.coefficient != cases[i].coefficient)
+                throw std::runtime_error("CG scalar coefficient mismatch");
+            const std::array<std::uint32_t, 2> full{65535, 256};
+            for (unsigned j = 0; j < full.size(); ++j) {
+                std::array<std::uint32_t, 3> packet{};
+                snapshots[2*i+j].read(std::as_writable_bytes(std::span(packet)));
+                if (packet != std::array<std::uint32_t, 3>{cases[i].running ? full[j] : 0, 1, 1})
+                    throw std::runtime_error("CG dispatch packet mismatch");
+            }
+        }
+        std::cout << "CG scalar coefficients and dispatch packets: exact ratios, breakdown, full/zero grids and reinitialization passed\n";
+    }
+    struct fixture { unsigned n; float diagonal; bool exact_initial, limited; };
+    for (const auto test : {fixture{1,4,false,false}, fixture{17,4,false,false},
+             fixture{257,4,false,false}, fixture{1025,4,false,false},
+             fixture{17,4,true,false}, fixture{1,-1,false,false},
+             fixture{1,0,false,false}, fixture{17,4,false,true}}) {
+        const auto n = test.n;
+        std::vector<std::uint32_t> offsets{0}, columns;
+        std::vector<float> coefficients, expected(n), rhs(n), initial(n), actual(n);
+        for (unsigned i = 0; i < n; ++i) {
+            if (i) { columns.push_back(i - 1); coefficients.push_back(-1); }
+            columns.push_back(i); coefficients.push_back(test.diagonal);
+            if (i + 1 < n) { columns.push_back(i + 1); coefficients.push_back(-1); }
+            offsets.push_back(static_cast<unsigned>(columns.size()));
+            expected[i] = float(int(i % 17) - 8) / 8.f;
+            initial[i] = test.exact_initial ? expected[i] : float(int(i % 5) - 2) / 16.f;
+        }
+        for (unsigned row = 0; row < n; ++row)
+            for (auto j = offsets[row]; j < offsets[row + 1]; ++j)
+                rhs[row] += coefficients[j] * expected[columns[j]];
+        if (test.diagonal == 0) rhs[0] = 1; // Inconsistent singular system.
+        gpu::validate_csr(n, n, offsets, columns);
+        const auto stage = [&](const auto& data) {
+            const auto bytes = std::as_bytes(std::span(data));
+            auto storage = device.allocate(bytes.size(), memory::upload);
+            storage.write(bytes);
+            return storage;
+        };
+        auto ho = stage(offsets), hc = stage(columns), ha = stage(coefficients),
+             hb = stage(rhs), hx = stage(initial);
+        auto o = device.allocate(ho.size(), memory::device);
+        auto c = device.allocate(hc.size(), memory::device);
+        auto a = device.allocate(ha.size(), memory::device);
+        auto b = device.allocate(hb.size(), memory::device);
+        auto x = device.allocate(hx.size(), memory::device);
+        auto rx = device.allocate(x.size(), memory::readback);
+        auto rs = device.allocate(sizeof(iteration_state), memory::readback);
+        auto norm = device.allocate(4, memory::device);
+        auto rn = device.allocate(4, memory::readback);
+        constexpr float tolerance_squared = 1e-10f;
+        const gpu::csr_view matrix(n, gpu::view<std::uint32_t>(o, 0, offsets.size()),
+            gpu::view<std::uint32_t>(c, 0, columns.size()), gpu::view<float>(a, 0, coefficients.size()));
+        const row_major_layout layout{n,n,n+3};
+        std::vector<float> dense(layout.span_size(), -12345.f);
+        for (unsigned row=0; row<n; ++row) {
+            std::fill_n(dense.begin()+row*layout.row_stride,n,0.f);
+            for (auto j=offsets[row]; j<offsets[row+1]; ++j)
+                dense[row*layout.row_stride+columns[j]]=coefficients[j];
+        }
+        auto hd=stage(dense), dd=device.allocate(hd.size(),memory::device);
+        device.begin();
+        device.copy(ho,o); device.copy(hc,c); device.copy(ha,a); device.copy(hd,dd);
+        device.copy(hb,b);
+        device.submit();
+        const auto rhs_view = gpu::view<float>(b, 0, n);
+        const auto norm_view = gpu::view<float>(norm, 0, 1);
+        const auto exercise = [&](auto input, Pipeline& matvec, const char* name, gpu::csr_row_lanes schedule) {
+            gpu::conjugate_gradient solver(device, kernels, matvec, input, tolerance_squared, gpu::view<float>(x, 0, n), schedule);
+            device.begin();
+            device.copy(hx, x);
+            solver.record_init(rhs_view);
+            device.submit();
+
+            // Record bounded batches without reading convergence or coefficients.
+            const unsigned budget = test.limited ? 1 : 24;
+            for (unsigned first = 0; first < budget; first += 3) {
+                device.begin();
+                for (unsigned j = first; j < std::min(first + 3, budget); ++j)
+                    solver.record_step();
+                if (first == 0 && budget > 3)
+                    solver.record_residual_sq(rhs_view, norm_view);
+                device.submit();
+            }
+            float recomputed_squared = 0;
+            const auto observe = [&] {
+                device.begin();
+                solver.record_residual_sq(rhs_view, norm_view);
+                device.copy(norm, rn);
+                device.copy(x, rx); device.copy(solver.status_view().bytes(), gpu::buffer_range(rs));
+                device.submit();
+                rx.read(std::as_writable_bytes(std::span(actual)));
+                rn.read(std::as_writable_bytes(std::span(&recomputed_squared, 1)));
+                std::array<iteration_state, 1> data{};
+                rs.read(std::as_writable_bytes(std::span(data)));
+                return data[0];
+            };
+            const auto result = observe();
+            double true_squared = 0, max_error = 0, residual_error_squared = 0;
+            constexpr double epsilon = std::numeric_limits<float>::epsilon();
+            for (unsigned row = 0; row < n; ++row) {
+                double ax = 0, magnitude = std::abs(double(rhs[row]));
+                for (auto j = offsets[row]; j < offsets[row + 1]; ++j) {
+                    const double term = double(coefficients[j]) * actual[columns[j]];
+                    ax += term;
+                    magnitude += std::abs(term);
+                }
+                const double row_error = 8 * epsilon * magnitude;
+                residual_error_squared += row_error * row_error;
+                const double residual = double(rhs[row]) - ax;
+                true_squared += residual * residual;
+                if (!std::isfinite(actual[row])) throw std::runtime_error("nonfinite CG solution");
+                max_error = std::max(max_error, std::abs(double(actual[row]) - expected[row]));
+            }
+            // Account for FP32 row products, cancellation and the norm reduction.
+            const double norm_error = std::sqrt(residual_error_squared) +
+                                      16 * epsilon * std::sqrt(true_squared);
+            if (!std::isfinite(recomputed_squared) || recomputed_squared < 0 ||
+                std::abs(std::sqrt(double(recomputed_squared)) - std::sqrt(true_squared)) > norm_error ||
+                (test.exact_initial && recomputed_squared != 0))
+                throw std::runtime_error("CG recomputed residual mismatch");
+            if (test.diagonal <= 0) {
+                if (result.status != iteration_status::breakdown || result.iterations != 0 || actual != initial)
+                    throw std::runtime_error("CG curvature breakdown not preserved");
+            } else if (test.limited) {
+                if (result.status != iteration_status::running || result.iterations != 1 ||
+                    !(max_error > 1e-5))
+                    throw std::runtime_error("CG iteration budget not preserved");
+            } else {
+                if (result.status != iteration_status::residual_converged ||
+                    !(result.residual_squared >= 0 && result.residual_squared <= tolerance_squared) ||
+                    !(true_squared <= 4e-10) || max_error > 1e-5 ||
+                    (test.exact_initial ? result.iterations != 0 || actual != initial :
+                     result.iterations == 0 || result.iterations > budget))
+                    throw std::runtime_error("CG convergence or true residual mismatch");
+            }
+            if (!test.limited) {
+                const auto saved = actual;
+                const float saved_norm = recomputed_squared;
+                device.begin();
+                solver.record_step();
+                device.submit();
+                const auto after = observe();
+                if (actual != saved || after.status != result.status || after.iterations != result.iterations ||
+                    after.residual_squared != result.residual_squared || recomputed_squared != saved_norm)
+                    throw std::runtime_error("terminal CG state changed");
+            }
+            std::cout << "Resident " << name << ": " << n << " rows, status " << static_cast<unsigned>(result.status)
+                      << ", iterations " << result.iterations << ", recursive residual squared "
+                      << result.residual_squared << ", true residual squared " << true_squared
+                      << ", recomputed FP32 residual squared " << recomputed_squared
+                      << ", maximum solution error " << max_error << '\n';
+        };
+        exercise(matrix, spmv, "CSR CG", gpu::csr_row_lanes::workgroup);
+        exercise(matrix, scalar_cg, "scalar-row CSR CG", gpu::csr_row_lanes::scalar);
+        exercise(gpu::matrix<float>(dd,layout),gemv,"dense CG", gpu::csr_row_lanes::workgroup);
+    }
+}
+
+template<class Device, class Pipeline>
+void qualify_pcg(Device& device, const std::filesystem::path& shaders, gpu::cg_pipelines<Pipeline>& kernels,
+                 Pipeline& spmv, Pipeline& gemv, Pipeline& scalar_cg) {
+    using gpu::memory;
+    auto init=device.create_pipeline(gpu::kernel::pcg_init,shaders);
+    auto control=device.create_pipeline(gpu::kernel::pcg_control,shaders);
+    auto update=device.create_pipeline(gpu::kernel::pcg_update,shaders);
+    auto reciprocal=device.create_pipeline(gpu::kernel::vector_reciprocal_fp32,shaders);
+    auto dense_diag=device.create_pipeline(gpu::kernel::matrix_diagonal_fp32,shaders);
+    auto sparse_diag=device.create_pipeline(gpu::kernel::csr_diagonal_fp32,shaders);
+    const auto upload=[&](const auto& values) {
+        using T=typename std::decay_t<decltype(values)>::value_type;
+        auto h=gpu::allocate<T>(device,values.size(),memory::upload); h.write(values); return h;
+    };
+    constexpr unsigned n=257;
+    const row_major_layout layout{n,n,n+3};
+    for (bool coupled : {false,true}) {
+        std::vector<float> a(layout.span_size(),-12345.f), expected(n), rhs(n), initial(n);
+        std::vector<std::uint32_t> offsets(n+1), columns;
+        std::vector<float> values;
+        for (unsigned i=0;i<n;++i) expected[i]=float(int(i%9)-4)/4.f;
+        const auto d=[&](unsigned i) { return float(1u << (i%(coupled?5:11))); };
+        for (unsigned row=0;row<n;++row) {
+            std::fill_n(a.begin()+row*layout.row_stride,n,0.f);
+            const auto add=[&](unsigned col,float value) {
+                columns.push_back(col); values.push_back(value);
+                a[row*layout.row_stride+col]=value; rhs[row]+=value*expected[col];
+            };
+            if (coupled && row) add(row-1,-d(row)*d(row-1));
+            add(row,4*d(row)*d(row));
+            if (coupled && row+1<n) add(row+1,-d(row)*d(row+1));
+            offsets[row+1]=static_cast<std::uint32_t>(columns.size());
+        }
+        auto ha=upload(a), hb=upload(rhs), hx=upload(initial), hv=upload(values);
+        auto ho=upload(offsets), hi=upload(columns);
+        auto da=gpu::allocate<float>(device,a.size(),memory::device),
+             db=gpu::allocate<float>(device,n,memory::device),
+             dx=gpu::allocate<float>(device,n,memory::device),
+             dv=gpu::allocate<float>(device,values.size(),memory::device),
+             diag=gpu::allocate<float>(device,n,memory::device),
+             inverse=gpu::allocate<float>(device,n,memory::device),
+             norm=gpu::allocate<float>(device,1,memory::device);
+        auto doff=gpu::allocate<std::uint32_t>(device,offsets.size(),memory::device),
+             di=gpu::allocate<std::uint32_t>(device,columns.size(),memory::device);
+        auto rx=gpu::allocate<float>(device,n,memory::readback),
+             rn=gpu::allocate<float>(device,1,memory::readback),
+             ri=gpu::allocate<float>(device,n,memory::readback);
+        auto rs=gpu::allocate<iteration_state>(device,1,memory::readback);
+        const gpu::csr_view csr(n,doff.view(),di.view(),dv.view());
+        const auto dense=da.matrix(layout);
+        device.begin();
+        gpu::copy(device,ha.view(),da.view()); gpu::copy(device,hb.view(),db.view());
+        gpu::copy(device,hv.view(),dv.view()); gpu::copy(device,ho.view(),doff.view());
+        gpu::copy(device,hi.view(),di.view()); device.submit();
+        const auto exercise=[&](auto matrix, Pipeline& matvec, const char* name, gpu::csr_row_lanes schedule) {
+            const gpu::diagonal_preconditioner preconditioner{inverse.view(),init,control,update};
+            constexpr float tolerance=1e-8f;
+            gpu::conjugate_gradient solver(device,kernels,matvec,matrix,tolerance,dx.view(),schedule,preconditioner);
+            device.begin();
+            gpu::copy(device,hx.view(),dx.view());
+            if constexpr (std::is_same_v<decltype(matrix),std::remove_cv_t<decltype(csr)>>)
+                gpu::diagonal(device,sparse_diag,kernels.fill,matrix,diag.view());
+            else gpu::diagonal(device,dense_diag,matrix,diag.view());
+            gpu::reciprocal(device,reciprocal,diag.view(),inverse.view());
+            gpu::copy(device,inverse.view(),ri.view());
+            solver.record_init(db.view()); device.submit();
+            std::vector<float> observed_inverse(n);
+            ri.read(observed_inverse);
+            for (unsigned i=0;i<n;++i) {
+                const float expected_inverse=1.f/(4*d(i)*d(i));
+                if (observed_inverse[i]!=expected_inverse) {
+                    std::cerr << name << ": diagonal reciprocal mismatch at row " << i
+                              << ", actual " << std::hexfloat << observed_inverse[i]
+                              << ", expected " << expected_inverse << std::defaultfloat << '\n';
+                    throw std::runtime_error("Jacobi inverse diagonal mismatch");
+                }
+            }
+            for (unsigned batch=0;batch<(coupled?16u:1u);++batch) {
+                device.begin();
+                for (unsigned i=0;i<(coupled?4u:1u);++i) solver.record_step();
+                device.submit();
+            }
+            const auto observe=[&] {
+                device.begin();
+                solver.record_residual_sq(db.view(),norm.view());
+                gpu::copy(device,dx.view(),rx.view()); gpu::copy(device,norm.view(),rn.view());
+                gpu::copy(device,solver.status_view(),rs.view()); device.submit();
+                std::array<iteration_state,1> state{}; rs.read(state); return state[0];
+            };
+            const auto status=observe();
+            std::vector<float> actual(n); rx.read(actual);
+            std::array<float,1> residual{}; rn.read(residual);
+            double true_squared=0,b_squared=0,max_error=0,rounding_squared=0;
+            constexpr double eps=std::numeric_limits<float>::epsilon();
+            for (unsigned row=0;row<n;++row) {
+                double ax=0,magnitude=std::abs(double(rhs[row]));
+                for (auto j=offsets[row];j<offsets[row+1];++j) {
+                    const double term=double(values[j])*actual[columns[j]];
+                    ax+=term; magnitude+=std::abs(term);
+                }
+                const double r=double(rhs[row])-ax, bound=8*eps*magnitude;
+                true_squared+=r*r; b_squared+=double(rhs[row])*rhs[row]; rounding_squared+=bound*bound;
+                max_error=std::max(max_error,std::abs(double(actual[row])-expected[row]));
+                if (!std::isfinite(actual[row])) throw std::runtime_error("nonfinite PCG solution");
+            }
+            if (status.status!=iteration_status::residual_converged || status.residual_squared>tolerance ||
+                !std::isfinite(status.residual_squared) || status.residual_squared<0 ||
+                !std::isfinite(residual[0]) || residual[0]<0 ||
+                std::abs(std::sqrt(double(residual[0]))-std::sqrt(true_squared))>
+                    std::sqrt(rounding_squared)+16*eps*std::sqrt(true_squared) ||
+                (coupled ? (status.iterations<2 || status.iterations>64 || max_error>2e-4 ||
+                            true_squared>4e-12*b_squared) :
+                           (status.iterations!=1 || actual!=expected || residual[0]!=0)))
+            {
+                std::cerr << name << ": " << (coupled?"coupled":"diagonal")
+                          << ", status " << static_cast<unsigned>(status.status)
+                          << ", iterations " << status.iterations
+                          << ", coefficient " << std::hexfloat << status.coefficient << std::defaultfloat
+                          << ", recursive residual squared " << status.residual_squared
+                          << ", recomputed FP32 residual squared " << residual[0]
+                          << ", true residual squared " << true_squared
+                          << ", maximum solution error " << max_error << '\n';
+                throw std::runtime_error("Jacobi PCG convergence or residual mismatch");
+            }
+            device.begin(); solver.record_step(); device.submit();
+            const auto after=observe();
+            std::vector<float> repeated(n); rx.read(repeated);
+            if (repeated!=actual || after.status!=status.status || after.iterations!=status.iterations ||
+                after.residual_squared!=status.residual_squared)
+                throw std::runtime_error("terminal PCG state changed");
+            std::cout << "Jacobi " << name << ": " << (coupled?"coupled":"diagonal") << ", iterations "
+                      << status.iterations << ", true residual squared " << true_squared
+                      << ", maximum solution error " << max_error << '\n';
+        };
+        exercise(csr,spmv,"CSR PCG",gpu::csr_row_lanes::workgroup);
+        exercise(csr,scalar_cg,"scalar-row CSR PCG",gpu::csr_row_lanes::scalar);
+        exercise(dense,gemv,"dense PCG",gpu::csr_row_lanes::workgroup);
+    }
+}
+}

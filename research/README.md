@@ -35,7 +35,7 @@ Investigate native complex integer FFT stages, spatial pipelines, block scaling,
 
 ## Wide arithmetic and reductions
 
-For radix 2^b and L partial products, unsigned coefficient <= L(2^b-1)^2. Compare 8-, 16-, 22- and 32-bit limbs, signed digits, carry-save and operand layouts. Native 32×32 multiplication may itself require smaller operations.
+For radix 2^b and L partial products, unsigned coefficient <= L(2^b-1)^2. Compare 8-, 16-, 22- and 32-bit limbs, signed digits, carry-save and operand layouts. Native 32×32 multiplication may itself require smaller operations. Model multiplier inputs independently, including signedness and non-power-of-two hardware widths such as 18-bit and 27-bit operands. For a signed asymmetric 27×18 unit, one unsigned 24-bit significand fits on the wide input and a 17+7-bit decomposition fits on the narrow input in two products. A signed 27×24 unit admits a 23+1-bit decomposition. Accumulator width and contraction length constrain how long partial products can remain unnormalized. Compare these with symmetric decompositions and three 24×8-bit products on uint32 execution units; multiplication counts alone are not performance evidence.
 
 For ordinary limb sums s_i, define generate g_i=[s_i>=B] and propagate p_i=[s_i=B-1]. Pack flags G,P. With zero incoming carry, carry-in mask C=((P|G)+G)^P. Compare scalar-mask transfer, parallel prefix and lane-local carry. Preserve redundant representations when subsequent operations can consume them.
 
@@ -65,6 +65,8 @@ Structured sparse integer acceleration requires legal encoded groups, not just g
 
 AIE2 and AIE2P document different native matrix shapes and vector memory widths. Relevant byte shapes are 4×8×8 and 8×8×8 respectively; actual instruction count and throughput must be measured. GPU capabilities are driver/API-specific: enumerate cooperative matrix combinations, integer and floating-point features, float controls and subgroup properties. Hardware instruction availability is not proof of API exposure or correct numerical semantics.
 
+CPU candidates include x87 extended precision, scalar integer and floating-point instructions, MMX, 3DNow!, SSE-family and AVX-family operations where exposed by the processor and supported execution environment. Arm candidates include scalar arithmetic, Advanced SIMD (Neon), SVE/SVE2, SME and specialized integer/matrix operations when exposed. Arm execution is a research target, not part of the current physical qualification matrix. GPU candidates include scalar, vector, matrix and specialized arithmetic units. Enumerate processor, OS and API capabilities separately from physical execution resources. Distinct instruction sets can share register files, issue ports and pipelines; an unused ISA does not establish idle independent hardware. Measure instruction throughput and latency, mode transitions, simultaneous execution, register pressure, cache and memory contention, power and frequency effects. Compare single-resource and combined execution under identical numerical contracts. Retain older or specialized methods when they offer a demonstrated numerical or performance advantage, not merely because the instructions exist.
+
 Shared physical memory does not establish shared allocation, cache coherence or fence interoperability. Linux DMA-BUF import is a candidate for GPU/NPU sharing; installed support must be tested. Windows cross-device sharing is unresolved. Prove visibility and ownership in both directions with repeated distinct patterns, range checks and explicit synchronization. Measure staged transfers separately.
 
 For an independent output partition with GPU fraction f, an optimistic overlap model is
@@ -86,11 +88,15 @@ with zero launch for inactive devices and zero join overhead at endpoints. D is 
 | H7 | Division and square root | Proven seed bounds, bounded correction, independent reference |
 | H8 | Elementary functions | Certified intervals, small-format exhaustive and hard rounding tests |
 | H9 | FFT and convolution | Twiddle/stage error, permutation cost, size crossover |
-| H10 | GPU capabilities and equivalent execution kernels | Enumerated features, independently verified physical execution |
+| H10 | CPU and GPU resource capabilities and equivalent execution kernels | Enumerated features, independently verified physical execution, resource contention and utilization |
 | H11 | Sharing and contention | Visibility, data traffic, simultaneous throughput and tails |
 | H12 | Representation IR and execution planning | Legal conversions and evidence-backed costs |
 
 Initial instruments cover platform inventory, single-tile byte contraction, full-width INT16 matrix contraction, copy, signed widening multiplication and host CRT comparison. They do not yet establish physical throughput, BFP semantics, cross-device sharing, or a production compiler architecture. Compare algorithms under identical numerical contracts and input sets. Preserve raw results, software versions and device identities locally; distinguish host arithmetic timing, device call/readback, kernel cycles and end-to-end execution. The experimental gate remains open until physical correctness and competing end-to-end costs are established.
+
+## GPU arithmetic campaign
+
+The December 2026 GPU arithmetic campaign established exact finite narrow and FP32 dot products, native and decomposed significand contractions, and measured tradeoffs between limb arithmetic, byte decomposition and residues. See [results and decisions](experiments/results/gpu-arithmetic.md). Further precision and representation experiments are deferred in favor of general numerical facilities; retain the existing instruments for subsequent hardware and workload studies.
 
 ## Literature
 

@@ -1,4 +1,4 @@
-#include <mathurgy/core/binary.hpp>
+#include <mathurgy/core/fixed.hpp>
 #include <mathurgy/core/wide.hpp>
 #include <algorithm>
 #include <array>
@@ -189,6 +189,53 @@ arithmetic_result fma(format f, binary a, binary b, binary c) {
     if (s.inf(c)) return s.infinity(c.sign);
     return combine(s,{multiply_wide(s.significand(a),s.significand(b)),s.scale(a)+s.scale(b),sign},
                      {unpack(s,c),s.scale(c),c.sign});
+}
+
+arithmetic_result convert(format to, fp16_dot_accumulator x) {
+    const bool sign = (x.words.back() >> 31) != 0;
+    limbs128 magnitude{};
+    std::uint32_t carry = sign;
+    for (unsigned i = 0; i < x.words.size(); ++i) {
+        const auto word = x.words[i];
+        const auto m = sign ? ~word + carry : word;
+        carry = sign && carry && m == 0;
+        magnitude[2*i] = static_cast<std::uint16_t>(m);
+        magnitude[2*i+1] = static_cast<std::uint16_t>(m >> 16);
+    }
+    return round(semantics(to), sign, magnitude, fp16_dot_accumulator::exponent);
+}
+
+namespace {
+template<format F>
+arithmetic_result round_bands(format to, const banded_dot_accumulator<F>& x) {
+    // Four additional limbs accommodate even arbitrary signed 64-bit
+    // coefficients, including the final sign extension.
+    limbs<banded_dot_accumulator<F>::band_count + 4> magnitude{};
+    std::int64_t carry = 0;
+    for (unsigned i = 0; i < magnitude.size(); ++i) {
+        const auto coefficient = i < x.bands.size() ? x.bands[i] : std::int64_t{0};
+        const auto low = (coefficient & 0xffff) + carry;
+        magnitude[i] = static_cast<std::uint16_t>(low);
+        carry = (coefficient >> 16) + (low >> 16);
+    }
+    const bool sign = (magnitude.back() & 0x8000u) != 0;
+    if (sign) {
+        std::uint32_t c = 1;
+        for (auto& digit : magnitude) {
+            const auto m = (0xffffu ^ digit) + c;
+            digit = static_cast<std::uint16_t>(m);
+            c = m >> 16;
+        }
+    }
+    return round(semantics(to), sign, magnitude, banded_dot_accumulator<F>::exponent);
+}
+}
+
+arithmetic_result convert(format to, const bf16_dot_accumulator& x) {
+    return round_bands(to, x);
+}
+arithmetic_result convert(format to, const fp32_dot_accumulator& x) {
+    return round_bands(to, x);
 }
 
 arithmetic_result convert(format from, format to, binary x) {

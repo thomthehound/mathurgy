@@ -1,0 +1,20 @@
+uint4 add_words(uint4 a, uint4 b)
+{
+    uint carry = 0;
+    [unroll]
+    for (uint i = 0; i < 4; ++i)
+    {
+        uint t = a[i] + b[i];
+        uint s = t + carry;
+        carry = uint(t < a[i] || s < t);
+        a[i] = s;
+    }
+    return a;
+}
+
+uint2 magnitude(uint2 x)
+{
+    if (asint(x.y) >= 0) return x;
+    uint lo = 0u - x.x;
+    return uint2(lo, ~x.y + uint(lo == 0));
+}

@@ -1,0 +1,232 @@
+#include <mathurgy/d3d12/runtime.hpp>
+#include "gemm_cases.hpp"
+#include "view_cases.hpp"
+#include "layout_cases.hpp"
+#include "linear_algebra_cases.hpp"
+#include "direct_solve_cases.hpp"
+#include "allocation_cases.hpp"
+#include "vector_cases.hpp"
+#include "cg_cases.hpp"
+#include "host_visible_cases.hpp"
+#include "async_cases.hpp"
+#include "workspace_cases.hpp"
+#include "memory_cases.hpp"
+#include "graph_cases.hpp"
+#include "optimizer_cases.hpp"
+#include "model_cases.hpp"
+#include "checkpoint_cases.hpp"
+#include "conversion_cases.hpp"
+#include "scan_cases.hpp"
+#include "reduction_cases.hpp"
+#include "exact_dot_cases.hpp"
+#include "banded_dot_cases.hpp"
+#include "dot_benchmark.hpp"
+#include "foundation_benchmark.hpp"
+#include "wide_matrix_cases.hpp"
+#include "sort_cases.hpp"
+#include "sparse_cases.hpp"
+#include "csr_transpose_cases.hpp"
+#include "run_cases.hpp"
+#include "indirect_cases.hpp"
+#include "reduce_by_key_cases.hpp"
+#include "energy_cases.hpp"
+
+int main(int argc, char** argv) {
+    using namespace mathurgy;
+    using namespace mathurgy::qualification;
+    try {
+        if (argc == 2 && std::string_view(argv[1]) == "--list") {
+            d3d12::list_adapters();
+            return 0;
+        }
+        if (argc == 5 && std::string_view(argv[1]) == "--memory") {
+            const std::string_view placement(argv[4]);
+            if (placement != "write-back" && placement != "write-combine")
+                throw std::invalid_argument("select write-back or write-combine");
+            const auto cache = placement == "write-back" ? d3d12::host_cache::write_back : d3d12::host_cache::write_combine;
+            d3d12::device device(adapter_index(argv[3]));
+            auto stream = device.create_pipeline(read_shader(std::filesystem::path(argv[2]) / "bandwidth_probe_uint.dxil"), {1, 1});
+            std::cout << "Host placement: " << placement << '\n';
+            qualify_memory(device, stream, [&](std::size_t bytes) { return device.allocate_host_visible(bytes, cache); });
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--async") {
+            d3d12::device device(adapter_index(argv[3]), 3);
+            qualify_async(device, argv[2]);
+            qualify_workspace(device, argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--bench-significand53-matrix-native") {
+            d3d12::device device(adapter_index(argv[3]));
+            benchmark_wide_matrix<53, true>(device, argv[2], gpu::kernel::gemm_int8,
+                gpu::specification(gpu::kernel::gemm_int8).dxil_tile);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--bench-significand53-matrix") {
+            d3d12::device device(adapter_index(argv[3]));
+            benchmark_wide_matrix<53>(device, argv[2], gpu::kernel::gemm_int8,
+                gpu::specification(gpu::kernel::gemm_int8).dxil_tile);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--bench-significand-matrix-native") {
+            d3d12::device device(adapter_index(argv[3]));
+            benchmark_wide_matrix<24, true>(device, argv[2], gpu::kernel::gemm_int8,
+                                              gpu::specification(gpu::kernel::gemm_int8).dxil_tile);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--bench-significand-matrix") {
+            d3d12::device device(adapter_index(argv[3]));
+            benchmark_wide_matrix<24>(device, argv[2], gpu::kernel::gemm_int8,
+                                        gpu::specification(gpu::kernel::gemm_int8).dxil_tile);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--bench-wide-matrix") {
+            d3d12::device device(adapter_index(argv[3]));
+            benchmark_wide_matrix(device, argv[2], gpu::kernel::gemm_int8,
+                                  gpu::specification(gpu::kernel::gemm_int8).dxil_tile,
+                                  gpu::kernel::gemm_int15_dot4);
+            return 0;
+        }
+        if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--bench-foundation") {
+            d3d12::device device(adapter_index(argv[3]));
+            benchmark_foundation(device, argv[2], argc == 5 ? argv[4] : "all");
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--bench-dot") {
+            d3d12::device device(adapter_index(argv[3]));
+            benchmark_dots(device, argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--host-visible") {
+            d3d12::device device(adapter_index(argv[3]));
+            qualify_host_visible(device, argv[2]);
+            return 0;
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--capabilities") {
+            d3d12::report_capabilities(adapter_index(argv[2]));
+            return 0;
+        }
+        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-d3d12 <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --memory <shader-directory> <adapter-index> <write-back|write-combine> | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --bench-significand53-matrix-native <shader-directory> <adapter-index> | --bench-significand53-matrix <shader-directory> <adapter-index> | --bench-significand-matrix-native <shader-directory> <adapter-index> | --bench-significand-matrix <shader-directory> <adapter-index> | --bench-wide-matrix <shader-directory> <adapter-index> | --bench-foundation <shader-directory> <adapter-index> [suite] | --bench-dot <shader-directory> <adapter-index> | --list | --capabilities <adapter-index>");
+        const std::filesystem::path shaders(argv[1]);
+        d3d12::device device(adapter_index(argv[2]));
+        auto pack_fp16 = device.create_pipeline(gpu::kernel::pack_fp16, shaders);
+        auto unpack_fp16 = device.create_pipeline(gpu::kernel::unpack_fp16, shaders);
+        auto pack_bf16 = device.create_pipeline(gpu::kernel::pack_bf16, shaders);
+        auto unpack_bf16 = device.create_pipeline(gpu::kernel::unpack_bf16, shaders);
+        qualify_conversion(device, pack_fp16, unpack_fp16, format::fp16);
+        qualify_conversion(device, pack_bf16, unpack_bf16, format::bf16);
+        auto scan = device.create_pipeline(gpu::kernel::scan_uint, shaders);
+        auto scan_add = device.create_pipeline(gpu::kernel::scan_add_uint, shaders);
+        auto compact = device.create_pipeline(gpu::kernel::compact_uint, shaders);
+        qualify_scan(device, scan, scan_add, compact);
+        auto reduce = device.create_pipeline(gpu::kernel::reduce_uint, shaders);
+        auto fill = device.create_pipeline(gpu::kernel::fill32, shaders);
+        auto segmented = gpu::make_segmented_sum_pipelines(device, shaders, fill);
+        auto histogram = device.create_pipeline(gpu::kernel::histogram_uint, shaders);
+        qualify_reduction(device, reduce, segmented, histogram, scan, scan_add);
+        auto network = device.create_pipeline(gpu::kernel::sort_network_uint, shaders);
+        auto rank = device.create_pipeline(gpu::kernel::radix_rank_uint, shaders);
+        auto scatter = device.create_pipeline(gpu::kernel::radix_scatter_uint, shaders);
+        qualify_sort(device, network, rank, scan, scan_add, scatter);
+        auto iota = device.create_pipeline(gpu::kernel::iota_uint, shaders);
+        auto gather = device.create_pipeline(gpu::kernel::gather_uint, shaders);
+        auto offsets_kernel = device.create_pipeline(gpu::kernel::csr_offsets, shaders);
+        auto cg = gpu::make_cg_pipelines(device, shaders, fill);
+        auto spmv = device.create_pipeline(gpu::kernel::csr_spmv, shaders);
+        qualify_sparse(device, iota, network, rank, scan, scan_add, scatter, offsets_kernel, gather, spmv, fill);
+        auto transpose_rows = device.create_pipeline(gpu::kernel::csr_transpose_rows, shaders);
+        qualify_csr_transpose(device,iota,network,rank,scan,scan_add,scatter,offsets_kernel,transpose_rows,gather,spmv,fill);
+        auto segmented_scan = device.create_pipeline(gpu::kernel::segmented_scan_uint, shaders);
+        auto run_heads = device.create_pipeline(gpu::kernel::run_heads_uint, shaders);
+        auto run_encode = device.create_pipeline(gpu::kernel::run_encode_uint, shaders);
+        qualify_runs(device, segmented_scan, run_heads, scan, scan_add, run_encode);
+        auto groups = device.create_pipeline(gpu::kernel::dispatch_groups, shaders);
+        auto consume = device.create_pipeline(read_shader(shaders / "indirect_probe_uint.dxil"), {2, 1});
+        qualify_indirect(device, scan, scan_add, compact, groups, consume);
+        auto dynamic_reduce = device.create_pipeline(gpu::kernel::dynamic_segmented_sum_uint, shaders);
+        qualify_reduce_by_key(device, network, rank, scan, scan_add, scatter, run_heads, run_encode,
+                              groups, dynamic_reduce, false);
+        auto& fp32_reduce = cg.reduce;
+        auto& fp32_dot = cg.dot;
+        auto fp32_dynamic = device.create_pipeline(gpu::kernel::dynamic_segmented_sum_fp32, shaders);
+        qualify_fp32_reduction(device, fp32_reduce, fp32_dot, segmented);
+        auto fp16_dot = gpu::make_narrow_dot_pipelines<format::fp16>(device, shaders, fp32_reduce, fill);
+        auto bf16_dot = gpu::make_narrow_dot_pipelines<format::bf16>(device, shaders, fp32_reduce, fill);
+        qualify_packed_dot(device, fp16_dot);
+        qualify_packed_dot(device, bf16_dot);
+        auto exact_dot = gpu::make_exact_fp16_dot_pipelines(device, shaders, fill);
+        auto round_dot = device.create_pipeline(gpu::kernel::round_fp16_dot_fp32, shaders);
+        qualify_fixed_rounding(device, round_dot);
+        qualify_exact_fp16_dot(device, exact_dot, round_dot);
+        auto reduce_bands = device.create_pipeline(gpu::kernel::reduce_dot_bands, shaders);
+        auto banded_dot = gpu::make_exact_banded_dot_pipelines<format::bf16>(device, shaders, reduce_bands, fill);
+        auto round_bands = device.create_pipeline(gpu::kernel::round_bf16_dot_fp32, shaders);
+        qualify_band_rounding<format::bf16>(device, round_bands);
+        qualify_exact_banded_dot(device, banded_dot, round_bands);
+        auto fp32_banded_dot = gpu::make_exact_banded_dot_pipelines<format::fp32>(device, shaders, reduce_bands, fill);
+        auto round_fp32_bands = device.create_pipeline(gpu::kernel::round_fp32_dot_fp32, shaders);
+        qualify_band_rounding<format::fp32>(device, round_fp32_bands);
+        qualify_exact_banded_dot(device, fp32_banded_dot, round_fp32_bands);
+        qualify_segmented_views<std::uint32_t>(device, segmented);
+        qualify_segmented_views<float>(device, segmented);
+        qualify_empty_reductions(device, reduce, fp32_reduce, fp32_dot, fill);
+        qualify_reduce_by_key(device, network, rank, scan, scan_add, scatter, run_heads, run_encode,
+                              groups, fp32_dynamic, true);
+        auto spring = device.create_pipeline(gpu::kernel::spring_energy, shaders);
+        auto gradient_sum = device.create_pipeline(gpu::kernel::edge_gradient_sum, shaders);
+        qualify_springs(device, iota, network, rank, scan, scan_add, scatter, offsets_kernel,
+                        spring, gradient_sum, fp32_reduce, fill);
+        auto gemm = gpu::make_gemm_pipelines(device, shaders, fill);
+        auto& contraction = gemm.compact;
+        auto norm = device.create_pipeline(gpu::kernel::layer_norm, shaders);
+        auto affine = device.create_pipeline(gpu::kernel::affine_norm, shaders);
+        auto activation = device.create_pipeline(gpu::kernel::bias_activation, shaders);
+        auto residual = device.create_pipeline(gpu::kernel::bias_residual, shaders);
+        auto mean = device.create_pipeline(gpu::kernel::csr_mean, shaders);
+        qualify_device(device, contraction, norm);
+        qualify_views(device, gemm, fp32_reduce, fp32_dot);
+        qualify_strided_gemm(device, gemm);
+        qualify_empty_matrices(device, gemm, spmv);
+        qualify_large_fill(device, fill);
+        auto matrix_copy = device.create_pipeline(gpu::kernel::matrix_copy_32, shaders);
+        auto matrix_transpose = device.create_pipeline(gpu::kernel::matrix_transpose_32, shaders);
+        auto matrix_sum = device.create_pipeline(gpu::kernel::matrix_sum_fp32, shaders);
+        qualify_layouts(device, matrix_copy, matrix_transpose, matrix_sum, fill);
+        auto gemv = device.create_pipeline(gpu::kernel::gemv_fp32, shaders);
+        auto spmm = device.create_pipeline(gpu::kernel::csr_spmm, shaders);
+        qualify_linear_algebra(device, gemv, spmm, gemm, spmv);
+        qualify_diagonal_algebra(device, shaders, matrix_sum, fill, fp32_dot, fp32_reduce);
+        qualify_allocation_group(device, contraction, fp32_reduce, fill);
+        auto combine = device.create_pipeline(gpu::kernel::vector_combine_fp32, shaders);
+        auto& update = cg.combine_inplace;
+        auto resident_combine = device.create_pipeline(gpu::kernel::vector_combine_resident_fp32, shaders);
+        auto resident_update = device.create_pipeline(gpu::kernel::vector_update_resident_fp32, shaders);
+        qualify_vector(device, combine, update, resident_combine, resident_update, fp32_dot, fp32_reduce, fill);
+        auto scalar_cg = device.create_pipeline(gpu::kernel::csr_cg_scalar, shaders);
+        qualify_cg(device, cg, spmv, gemv, scalar_cg);
+        qualify_pcg(device, shaders, cg, spmv, gemv, scalar_cg);
+        qualify_direct_solve(device, shaders, fill);
+        qualify_graph(device, contraction, affine, activation, residual, mean);
+        auto rms = device.create_pipeline(gpu::kernel::masked_rms, shaders);
+        auto rms_final = device.create_pipeline(gpu::kernel::masked_rms_final, shaders);
+        auto features = device.create_pipeline(gpu::kernel::history_features, shaders);
+        auto pool = device.create_pipeline(gpu::kernel::column_mean, shaders);
+        auto pool_final = device.create_pipeline(gpu::kernel::column_mean_final, shaders);
+        auto step = device.create_pipeline(gpu::kernel::step_scale, shaders);
+        auto apply = device.create_pipeline(gpu::kernel::scale_direction, shaders);
+        qualify_optimizer(device, rms, rms_final, features, pool, pool_final, step, apply,
+                          contraction, activation);
+        auto dense = device.create_pipeline(gpu::kernel::gemm_activation, shaders);
+        auto dense_residual = device.create_pipeline(gpu::kernel::gemm_residual, shaders);
+        auto three = device.create_pipeline(gpu::kernel::gemm_three, shaders);
+        auto vector = device.create_pipeline(gpu::kernel::gemv_activation, shaders);
+        qualify_narrow_contractions(device, three, vector);
+        const gpu::optimizer_pipelines kernels{dense, affine, dense_residual, mean, three, vector,
+                      rms, rms_final, features, pool, pool_final, step, apply};
+        qualify_model(device, kernels);
+        if (argc >= 4) qualify_checkpoint(device, kernels, argv[3], argc == 5);
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

@@ -1,0 +1,376 @@
+"""Build and measure resident GPU numerical operations; retain raw and summarized evidence."""
+import argparse
+import csv
+import itertools
+import json
+import math
+import os
+import platform
+import statistics
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+
+from qualify_hardware import ROOT, run_stage, write_json
+
+FIELDS = "operation,format,count,distribution,method,sample,gpu_ms,wall_ms,abs_error,reference,abs_product_sum".split(",")
+CASES = set(itertools.product(
+    ("fp16", "bf16", "fp32"), (1024, 65536, 1048576, 8388608),
+    ("concentrated", "spread"), ("ordinary", "exact", "exact_round", "round_only")))
+SAMPLES = 3
+FOUNDATION_FIELDS = "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations".split(",")
+FOUNDATION_CASES = {
+    (op, n, 1, 0, 0) for op in ("axpby", "dot") for n in (1024, 65536, 1048576, 8388608)
+} | {
+    ("scan", n, 1, 0, 0) for n in (1024, 65536, 1048576)
+} | {
+    ("radix", n, 1, 0, bits) for n in (1024, 65536, 1048576) for bits in (8, 16, 32)
+} | {
+    ("gemm", m, n, k, 0) for m, n, k in (
+        (32, 32, 32), (128, 128, 128), (512, 512, 512), (1024, 1024, 1024), (64, 1024, 128))
+} | {
+    ("gemv", m, n, 0, orientation) for m, n in (
+        (32, 128), (256, 4096), (4096, 256), (2048, 2048)) for orientation in (0, 1)
+} | {
+    ("spmv", n, n, width, lanes) for n in (1024, 32768, 65535)
+    for width in (3, 17, 129) for lanes in (1, 8, 32, 128)
+} | {
+    ("spmm", 1024, cols, width, 0) for cols in (16, 129, 257) for width in (3, 17)
+}
+FOUNDATION_CASES |= {
+    (op, n, n, 32, lanes) for op in ("cg", "pcg") for n in (1024, 32768, 65535)
+    for lanes in (1, 8, 128)
+} | {
+    (op, 1024, 1024, 32, 0) for op in ("cg", "pcg")
+} | {
+    ("cholesky", n, n, 0, 0) for n in (64, 256, 1024)
+} | {
+    ("cholesky_solve", n, cols, 0, 0) for n in (64, 256, 1024) for cols in (1, 32, 128)
+}
+
+FOUNDATION_SUITES = {
+    "all": {case[0] for case in FOUNDATION_CASES},
+    "vector": {"axpby", "dot"},
+    "ordering": {"scan", "radix"},
+    "gemm": {"gemm"},
+    "gemv": {"gemv"},
+    "sparse": {"spmv", "spmm"},
+    "iterative": {"cg", "pcg"},
+    "direct": {"cholesky", "cholesky_solve"},
+}
+
+
+def foundation_cases(suite):
+    return {case for case in FOUNDATION_CASES if case[0] in FOUNDATION_SUITES[suite]}
+
+
+MATRIX_FIELDS = "operation,rows,cols,inner,pattern,method,channels,scratch_bytes,sample,gpu_ms,wall_ms".split(",")
+MATRIX_CASES = set()
+SIGNIFICAND_CASES = set()
+SIGNIFICAND53_CASES = set()
+SIGNIFICAND53_NATIVE_CASES = set()
+NATIVE_CASES = set()
+FUSED_CASES = set()
+DOT4_CASES = set()
+for rows, cols, inner, pattern in (
+        *((32, 32, 128, p) for p in range(4)),
+        (64, 96, 128, 0), (256, 256, 512, 0), (512, 512, 512, 0),
+        (1024, 1024, 96, 0), (32, 32, 16384, 0)):
+    inputs = (rows + cols) * inner
+    plane = 4 * rows * cols
+    product = 1
+    for channels, modulus in enumerate((251, 241, 239, 233, 229, 227), 1):
+        product *= modulus
+        if product > 2 * inner * 16384**2:
+            break
+    for method in ("digits_fused", "digits_fused_blocked"):
+        FUSED_CASES.add((rows, cols, inner, pattern, method, 4, 2*inputs))
+    for method in ("packed_dot4", "packed_dot4_blocked"):
+        DOT4_CASES.add((rows, cols, inner, pattern, method, 4, 0))
+    for method, count, scratch in (("scalar", 1, 0), ("digits", 4, 2*inputs+plane),
+                                    ("crt", channels, inputs+plane)):
+        MATRIX_CASES.add((rows, cols, inner, pattern, method, count, scratch))
+    product = 1
+    for channels, modulus in enumerate((255, 253, 251, 247, 241, 239, 233, 229), 1):
+        product *= modulus
+        if product > 2 * inner * 0xffffff**2:
+            break
+    for method, count, scratch in (("scalar", 1, 0), ("digits", 16, 4*inputs+plane),
+                                    ("crt", channels, inputs+plane)):
+        SIGNIFICAND_CASES.add((rows, cols, inner, pattern, method, count, scratch))
+    product = 1
+    for channels, modulus in enumerate((251,241,239,233,229,227,223,211,199,197,193,191,181,179,173,167), 1):
+        product *= modulus
+        if product >= 1 << (107 + (inner - 1).bit_length()):
+            break
+    for method, count, scratch in (("scalar", 1, 0), ("digits", 49, 7*inputs+plane),
+                                    ("crt", channels, inputs+plane)):
+        SIGNIFICAND53_CASES.add((rows, cols, inner, pattern, method, count, scratch))
+    SIGNIFICAND53_NATIVE_CASES.add((rows, cols, inner, pattern, "native_int64", 1, 0))
+    for method in ("native_int64", "native_int64_blocked", "native_fp64_int64"):
+        NATIVE_CASES.add((rows, cols, inner, pattern, method, 1, 0))
+
+
+def summarize(stdout, directory, backend, matrix=False, matrix_cases=()):
+    fields = MATRIX_FIELDS if matrix else FIELDS
+    cases = matrix_cases if matrix else CASES
+    lines = stdout.read_text(encoding="utf-8").splitlines()
+    header = ",".join(fields)
+    start = lines.index(header)
+    if lines.count(header) != 1:
+        raise ValueError("duplicate benchmark header")
+    reader = csv.DictReader(lines[start:])
+    groups = {}
+    for row in reader:
+        if None in row or None in row.values() or row["operation"] != ("gemm" if matrix else "dot"):
+            raise ValueError("malformed benchmark row")
+        if matrix:
+            key = (*(int(row[f]) for f in fields[1:5]), row["method"],
+                   int(row["channels"]), int(row["scratch_bytes"]))
+            values = [float(row["gpu_ms"]), float(row["wall_ms"])]
+        else:
+            key = (row["format"], int(row["count"]), row["distribution"], row["method"])
+            values = [float(row[field]) for field in FIELDS[6:]]
+        sample = int(row["sample"])
+        if key not in cases or not 0 <= sample < SAMPLES or not all(map(math.isfinite, values)):
+            raise ValueError("invalid benchmark sample")
+        if values[0] <= 0 or values[1] <= 0:
+            raise ValueError("invalid benchmark timing")
+        if not matrix and (values[2] < 0 or values[4] < 0 or (key[-1] == "exact" and values[2] != 0)):
+            raise ValueError("invalid benchmark error")
+        samples = groups.setdefault(key, {})
+        if sample in samples:
+            raise ValueError("duplicate benchmark sample")
+        samples[sample] = values
+    if set(groups) != cases or any(len(samples) != SAMPLES for samples in groups.values()):
+        raise ValueError("incomplete benchmark matrix")
+
+    (directory / (backend + ".csv")).write_text("\n".join(lines[start:]) + "\n", encoding="utf-8")
+    summarize_runs(directory, backend, [groups], matrix)
+    return groups
+
+
+def summarize_runs(directory, backend, runs, matrix=False):
+    with (directory / (backend + ".summary.csv")).open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        keys = MATRIX_FIELDS[1:8] if matrix else FIELDS[1:5]
+        writer.writerow((*keys, "runs", "samples",
+                         "gpu_median_ms", "gpu_run_median_min_ms", "gpu_run_median_max_ms",
+                         "gpu_sample_min_ms", "gpu_sample_max_ms", "wall_median_ms",
+                         "gproducts_per_s", *(() if matrix else ("max_abs_error",))))
+        for key in sorted(runs[0]):
+            groups = [list(run[key].values()) for run in runs]
+            gpu = [statistics.median(v[0] for v in group) for group in groups]
+            wall = [statistics.median(v[1] for v in group) for group in groups]
+            median = statistics.median(gpu)
+            samples = [v for group in groups for v in group]
+            writer.writerow((*key, len(runs), len(samples), median, min(gpu), max(gpu),
+                             min(v[0] for v in samples), max(v[0] for v in samples),
+                             statistics.median(wall),
+                             math.prod(key[:3]) / (median * 1e6) if matrix else
+                             "" if key[-1] == "round_only" else key[1] / (median * 1e6),
+                             *(() if matrix else (max(v[2] for v in samples),))))
+
+
+def read_foundation(stdout, cases):
+    lines = stdout.read_text(encoding="utf-8").splitlines()
+    header = ",".join(FOUNDATION_FIELDS)
+    if lines.count(header) != 1:
+        raise ValueError("missing or duplicate foundation benchmark header")
+    data = lines[lines.index(header):]
+    groups = {}
+    for row in csv.DictReader(data):
+        if None in row or None in row.values():
+            raise ValueError("malformed foundation sample")
+        key = (row["operation"], *(int(row[f]) for f in FOUNDATION_FIELDS[1:5]))
+        sample = int(row["sample"])
+        timings = tuple(float(row[f]) for f in FOUNDATION_FIELDS[6:10])
+        iterations = int(row["iterations"])
+        gpu, record, submit, wall = timings
+        if (key not in cases or not 0 <= sample < SAMPLES
+                or not all(map(math.isfinite, timings))
+                or (not 1 <= iterations <= key[3] if key[0] in ("cg", "pcg") else iterations != 0)
+                or gpu <= 0 or record < 0 or submit <= 0 or wall <= 0
+                or not math.isclose(record + submit, wall, rel_tol=1e-9, abs_tol=1e-9)):
+            raise ValueError("invalid foundation sample")
+        samples = groups.setdefault(key, {})
+        if sample in samples:
+            raise ValueError("duplicate foundation sample")
+        samples[sample] = (*timings, iterations)
+    if set(groups) != cases or any(len(s) != SAMPLES for s in groups.values()):
+        raise ValueError("incomplete foundation benchmark matrix")
+    return groups, data
+
+
+def summarize_foundation(stdout, directory, name, cases):
+    groups, data = read_foundation(stdout, cases)
+    (directory / (name + ".csv")).write_text("\n".join(data) + "\n", encoding="utf-8")
+    summarize_foundation_runs(directory, name, [groups])
+    return groups
+
+
+def summarize_foundation_runs(directory, name, runs):
+    with (directory / (name + ".summary.csv")).open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow((*FOUNDATION_FIELDS[:5], "runs", "samples", "gpu_median_ms",
+                         "gpu_run_median_min_ms", "gpu_run_median_max_ms", "gpu_sample_min_ms",
+                         "gpu_sample_max_ms", "record_median_ms", "submit_wait_median_ms", "wall_median_ms",
+                         "iterations_min", "iterations_max"))
+        for key in sorted(runs[0]):
+            groups = [list(run[key].values()) for run in runs]
+            medians = [tuple(statistics.median(v[i] for v in group) for i in range(4)) for group in groups]
+            all_samples = [v for group in groups for v in group]
+            gpu = [m[0] for m in medians]
+            writer.writerow((*key, len(runs), len(all_samples), statistics.median(gpu), min(gpu), max(gpu),
+                             min(v[0] for v in all_samples), max(v[0] for v in all_samples),
+                             *(statistics.median(m[i] for m in medians) for i in (1, 2, 3)),
+                             min(v[4] for v in all_samples), max(v[4] for v in all_samples)))
+
+
+def compare_foundation(directory, baseline, backend, manifest, runs):
+    previous = json.loads((baseline / "manifest.json").read_text(encoding="utf-8"))
+    if not previous["complete"] or not previous["passed"] or previous["experiment"] != "foundation":
+        raise ValueError("baseline is not a successful foundation campaign")
+    for field in ("host", "configuration", "adapter", "warmup_submissions_per_case", "measured_submissions_per_case"):
+        if previous[field] != manifest[field]:
+            raise ValueError("baseline configuration mismatch: " + field)
+    capabilities = backend + "-capabilities.stdout.log"
+    if (baseline / capabilities).read_text(encoding="utf-8") != (directory / capabilities).read_text(encoding="utf-8"):
+        raise ValueError("baseline capability report differs: " + backend)
+    cases = foundation_cases(previous.get("suite", "all"))
+    keys = set(runs[0])
+    if not keys <= cases:
+        raise ValueError("baseline does not cover requested cases")
+    old_runs = [read_foundation(baseline / f"{backend}-run-{i+1}.csv", cases)[0]
+                for i in range(previous["runs"])]
+    if not old_runs:
+        raise ValueError("empty baseline campaign")
+
+    def median(runs, key, field):
+        return statistics.median(statistics.median(v[field] for v in run[key].values()) for run in runs)
+
+    with (directory / (backend + ".comparison.csv")).open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow((*FOUNDATION_FIELDS[:5], "baseline_gpu_ms", "gpu_ms", "gpu_speedup",
+                         "baseline_record_ms", "record_ms", "baseline_wall_ms", "wall_ms", "wall_speedup",
+                         "baseline_iterations_min", "baseline_iterations_max", "iterations_min", "iterations_max"))
+        for key in sorted(keys):
+            old_gpu, gpu = median(old_runs,key,0), median(runs,key,0)
+            old_wall, wall = median(old_runs,key,3), median(runs,key,3)
+            old_iterations = [v[4] for run in old_runs for v in run[key].values()]
+            iterations = [v[4] for run in runs for v in run[key].values()]
+            writer.writerow((*key, old_gpu, gpu, old_gpu/gpu, median(old_runs,key,1), median(runs,key,1),
+                             old_wall, wall, old_wall/wall, min(old_iterations), max(old_iterations),
+                             min(iterations), max(iterations)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build-dir", type=Path, default=ROOT / "build-gpu")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--experiment", choices=("foundation", "dot", "wide-matrix", "wide-matrix-cooperative",
+                                                "significand-matrix", "significand-matrix-cooperative",
+                                                "significand-matrix-native", "significand-matrix-native-cooperative",
+                                                "significand53-matrix", "significand53-matrix-cooperative",
+                                                "significand53-matrix-native", "significand53-matrix-native-cooperative"), default="dot")
+    parser.add_argument("--backend", choices=("d3d12", "vk", "both"))
+    parser.add_argument("--adapter", type=int, default=0)
+    parser.add_argument("--timeout", type=int, default=1800)
+    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--suite", choices=FOUNDATION_SUITES, default="all", help="foundation workload group")
+    parser.add_argument("--baseline", type=Path, help="successful foundation evidence directory to compare")
+    args = parser.parse_args()
+    if args.adapter < 0 or args.timeout < 1 or args.runs < 1:
+        parser.error("adapter must be nonnegative; timeout and runs must be positive")
+    foundation = args.experiment == "foundation"
+    if not foundation and (args.suite != "all" or args.baseline):
+        parser.error("--suite and --baseline require the foundation experiment")
+    selected_cases = foundation_cases(args.suite) if foundation else set()
+    matrix = args.experiment not in ("dot", "foundation")
+    cooperative = args.experiment.endswith("-cooperative")
+    full = args.experiment.startswith("significand-")
+    wide = args.experiment.startswith("significand53-")
+    native = args.experiment.endswith(("-native", "-native-cooperative"))
+    args.backend = args.backend or ("vk" if cooperative else "both")
+    if cooperative and args.backend != "vk":
+        parser.error("cooperative matrix experiments require Vulkan cooperative INT8")
+    build = args.build_dir.resolve()
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    directory = (args.output or ROOT / "build-evidence" / (args.experiment + "-" + stamp)).resolve()
+    directory.mkdir(parents=True, exist_ok=False)
+    revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT,
+                              capture_output=True, text=True, check=True).stdout.strip()
+    dirty = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT,
+                           capture_output=True, text=True, check=True).stdout
+    manifest = {"started_utc": stamp, "revision": revision, "worktree_changes": dirty,
+                "host": platform.platform(), "build_directory": str(build), "configuration": "Release",
+                "adapter": args.adapter, "backend": args.backend, "experiment": args.experiment, "runs": args.runs,
+                "warmup_submissions_per_case": 1, "measured_submissions_per_case": SAMPLES,
+                "stages": [], "complete": False}
+    if foundation:
+        manifest["suite"] = args.suite
+        if args.baseline:
+            manifest["baseline"] = str(args.baseline.resolve())
+    manifest_path = directory / "manifest.json"
+    write_json(manifest_path, manifest)
+    print("Evidence:", directory, flush=True)
+
+    def stage(name, command, benchmark=False, matrix_cases=()):
+        groups = None
+        result = run_stage(name, command, directory, args.timeout, os.environ.copy())
+        if benchmark and result["passed"]:
+            try:
+                groups = (summarize_foundation(directory / result["stdout"], directory, name, selected_cases) if foundation else
+                          summarize(directory / result["stdout"], directory, name, matrix, matrix_cases))
+                result["samples"] = name + ".csv"
+                result["summary"] = name + ".summary.csv"
+            except (OSError, ValueError, KeyError) as exc:
+                result["passed"] = False
+                result["error"] = str(exc)
+        manifest["stages"].append(result)
+        write_json(manifest_path, manifest)
+        print(name + (": PASS" if result["passed"] else ": FAIL (see logs)"), flush=True)
+        return result["passed"], groups
+
+    configured = not cooperative or stage("configure", ["cmake", "-S", str(ROOT), "-B", str(build),
+        "-DMATHURGY_COOPERATIVE_MATRIX_QUALIFICATION=ON"])[0]
+    if configured and stage("build", ["cmake", "--build", str(build), "--config", "Release", "--parallel"])[0]:
+        backends = ("d3d12", "vk") if args.backend == "both" else (args.backend,)
+        executables = {b: str(build / "Release" / ("mathurgy-qualify-" + b + ".exe"))
+                       for b in backends}
+        results = {b: [] for b in backends}
+        for backend in backends:
+            stage(backend + "-capabilities", [executables[backend], "--capabilities", str(args.adapter)])
+        for run in range(args.runs):
+            order = backends if run % 2 == 0 else backends[::-1]
+            for backend in order:
+                cases = SIGNIFICAND53_CASES.union(SIGNIFICAND53_NATIVE_CASES if native else ()) if wide else SIGNIFICAND_CASES.union(NATIVE_CASES if native else ()) if full else MATRIX_CASES.union(
+                    FUSED_CASES if cooperative else DOT4_CASES if matrix and backend == "d3d12" else ())
+                passed, groups = stage(f"{backend}-run-{run + 1}",
+                    [executables[backend], "--bench-" + args.experiment,
+                     str(build / "shaders"), str(args.adapter), *([args.suite] if foundation else [])], True, cases)
+                if passed:
+                    results[backend].append(groups)
+        for backend, runs in results.items():
+            if len(runs) == args.runs:
+                if foundation:
+                    summarize_foundation_runs(directory, backend, runs)
+                    if args.baseline:
+                        result = {"name": backend + "-comparison", "passed": True}
+                        try:
+                            compare_foundation(directory, args.baseline.resolve(), backend, manifest, runs)
+                        except (OSError, ValueError, KeyError) as exc:
+                            result.update(passed=False, error=str(exc))
+                        manifest["stages"].append(result)
+                        print(result["name"] + (": PASS" if result["passed"] else ": FAIL (see manifest)"), flush=True)
+                else:
+                    summarize_runs(directory, backend, runs, matrix)
+    manifest["complete"] = True
+    manifest["passed"] = all(s["passed"] for s in manifest["stages"])
+    write_json(manifest_path, manifest)
+    if not manifest["passed"]:
+        raise SystemExit("Benchmark failed; see " + str(manifest_path))
+
+
+if __name__ == "__main__":
+    main()

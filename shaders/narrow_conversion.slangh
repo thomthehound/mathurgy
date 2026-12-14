@@ -1,0 +1,40 @@
+// Encoded operands preserve signed zero and subnormals without floating-point modes.
+// NaNs are canonical positive quiet NaNs, as in the numerical reference.
+uint narrow_bits(uint x)
+{
+    uint magnitude = x & 0x7fffffffu;
+#ifdef MATHURGY_BF16
+    if (magnitude > 0x7f800000u) return 0x7fc0u;
+    return (x + 0x7fffu + ((x >> 16) & 1u)) >> 16;
+#else
+    uint sign = (x >> 16) & 0x8000u;
+    if (magnitude > 0x7f800000u) return 0x7e00u;
+    uint exponent = magnitude >> 23;
+    if (exponent > 142) return sign | 0x7c00u;
+    if (exponent >= 113)
+        return sign | ((magnitude - 0x38000000u + 0xfffu + ((magnitude >> 13) & 1u)) >> 13);
+    if (exponent < 102) return sign;
+    uint significand = (magnitude & 0x7fffffu) | 0x800000u;
+    uint shift = 126 - exponent;
+    uint rounded = (significand + ((1u << (shift - 1)) - 1u) + ((significand >> shift) & 1u)) >> shift;
+    return sign | rounded;
+#endif
+}
+
+uint widen_bits(uint x)
+{
+#ifdef MATHURGY_BF16
+    if ((x & 0x7fffu) > 0x7f80u) return 0x7fc00000u;
+    return x << 16;
+#else
+    uint sign = (x & 0x8000u) << 16;
+    uint exponent = (x >> 10) & 31u;
+    uint fraction = x & 1023u;
+    if (exponent == 31)
+        return fraction == 0 ? sign | 0x7f800000u : 0x7fc00000u;
+    if (exponent != 0) return sign | ((exponent + 112) << 23) | (fraction << 13);
+    if (fraction == 0) return sign;
+    uint highest = uint(firstbithigh(fraction));
+    return sign | ((103 + highest) << 23) | ((fraction << (23 - highest)) & 0x7fffffu);
+#endif
+}

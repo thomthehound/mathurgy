@@ -1,0 +1,31 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#pragma use_vulkan_memory_model
+
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0, std430) readonly buffer InputA { float16_t a[]; };
+layout(set = 0, binding = 1, std430) readonly buffer InputB { float16_t b[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Output { float c[]; };
+layout(push_constant, std430) uniform Dimensions {
+    uint rows, cols, inner, padding;
+};
+
+void main()
+{
+    uint row = gl_WorkGroupID.y * 16;
+    uint col = gl_WorkGroupID.x * 16;
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc =
+        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+    for (uint k = 0; k < inner; k += 16)
+    {
+        coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> lhs;
+        coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> rhs;
+        coopMatLoad(lhs, a, row * inner + k, inner, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(rhs, b, k * cols + col, cols, gl_CooperativeMatrixLayoutRowMajor);
+        acc = coopMatMulAdd(lhs, rhs, acc);
+    }
+    coopMatStore(acc, c, row * cols + col, cols, gl_CooperativeMatrixLayoutRowMajor);
+}

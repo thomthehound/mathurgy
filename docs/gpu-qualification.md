@@ -1,0 +1,271 @@
+# GPU qualification
+
+## FP32 tiled contraction — 2026-12-13
+
+Physical device: AMD Radeon 8060S integrated GPU (PCI 1002:1586), driver 26.11.2 (LLPC), Vulkan device API 1.4.359.
+
+| Tool | Version |
+| --- | --- |
+| MSVC x64 | 19.51.36263 |
+| Windows SDK | 10.0.28000.0 |
+| CMake | 4.5.1 |
+| Vulkan SDK | 1.4.363.1 |
+| Slang | 2026.17-25-gc7954ebd1 |
+| SPIR-V Tools | 2026.4 |
+| DXC | 1.9 (1.8.2505.32) |
+
+Release builds of both qualification executables and the shader targets succeeded. The host numerical test passed; SPIR-V validation for Vulkan 1.4 passed. Both native executables selected the physical Radeon adapter.
+
+| M | K | N | D3D12 maximum absolute error | Vulkan maximum absolute error |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 1 | 0 | 0 |
+| 17 | 19 | 33 | 0 | 0 |
+| 33 | 96 | 17 | 0 | 0 |
+| 37 | 384 | 96 | 8.04475e-6 | 8.04475e-6 |
+| 29 | 96 | 384 | 2.97184e-6 | 2.97184e-6 |
+| 23 | 9 | 96 | 4.28695e-7 | 4.28695e-7 |
+
+All six cases passed on each API against the independent host reference. Matching reported maxima do not establish elementwise bitwise equality.
+
+The subsequent persistent-resource qualification repeated all six cases and passed three dependent-contraction submissions with changing inputs and retained device-local weights on both APIs. No intermediate host readback was performed.
+
+## Mixed compute pipelines
+
+Both native backends passed all original contraction cases, all three persistent dependent-contraction submissions and five contraction-plus-row-normalization cases. Layer normalization uses population variance and epsilon 1e-5.
+
+| Rows × columns | D3D12 maximum absolute error | Vulkan maximum absolute error |
+| --- | ---: | ---: |
+| 17 × 1 | 0 | 0 |
+| 17 × 33 | 2.26381e-7 | 2.26381e-7 |
+| 17 × 96 | 2.52447e-7 | 2.52447e-7 |
+| 17 × 257 | 2.54680e-7 | 2.54680e-7 |
+| 17 × 384 | 2.28681e-7 | 2.28681e-7 |
+
+The host numerical test and SPIR-V validation of the normalization shader also passed.
+
+## Graph and optimizer operators
+
+All prior cases, the host numerical test and SPIR-V validation passed on both native backends. The additional activation, affine normalization, CSR aggregation and optimizer cases passed.
+
+| Workload | D3D12 maximum absolute error | Vulkan maximum absolute error |
+| --- | ---: | ---: |
+| Bias + SiLU | 5.64226e-7 | 5.64226e-7 |
+| Bias + GELU | 2.10810e-7 | 2.11508e-7 |
+| Bias + tanh | 9.62349e-8 | 9.88726e-8 |
+| Affine normalization + CSR mean | 1.29562e-6 | 1.29562e-6 |
+| Expanded graph block GELU | 2.00668e-7 | 2.00668e-7 |
+| Residual graph block | 1.65341e-7 | 1.65341e-7 |
+| History features (six cases, worst) | 5.56536e-7 | 9.07705e-7 |
+
+Bias identity was exact. Masked RMS and raw gradient checks passed for all six cases, including zero gradients, all-pinned and single-free-row inputs, and magnitudes of order 1e20 and 1e-20. Column pooling, step-scale control and direction scaling passed their reference checks.
+
+## Complete resident graph optimizer
+
+Three consecutive inferences with 257 vertices, width 96 and deterministic parameters passed on both physical APIs. The raw gradient was exact; log scale and displacement satisfied independent reference bounds. Parameters, topology and workspace remained resident.
+
+| Step | D3D12 maximum scale-normalized proposal error | Vulkan maximum scale-normalized proposal error |
+| ---: | ---: | ---: |
+| 1 | 1.03626e-6 | 1.43984e-6 |
+| 2 | 8.50242e-7 | 1.04635e-6 |
+| 3 | 1.18069e-6 | 1.61030e-6 |
+
+## Pretrained graph optimizer
+
+A trained width-96 single-block FP32 checkpoint exported on CPU passed three successive inferences over 257 vertices on both physical APIs. The raw masked gradient matched exactly.
+
+| Step | D3D12 maximum scale-normalized proposal error | Vulkan maximum scale-normalized proposal error | Maximum log scale error (both APIs) |
+| ---: | ---: | ---: | ---: |
+| 1 | 2.40772e-6 | 3.89623e-6 | 0 |
+| 2 | 5.14808e-6 | 4.03163e-6 | 1.90735e-6 |
+| 3 | 7.00877e-6 | 4.05859e-6 | 1.90735e-6 |
+
+The qualification limits are 2e-4 for scale-normalized proposal error and 1e-4 for absolute log scale error. This establishes model inference equivalence within those bounds, not physical solver equivalence.
+
+## Resident inference latency
+
+Baseline: 29 dispatches, width 96, 257 rows, pretrained parameters, fixed final-step input and history. Three warmups and 21 measured submissions; all qualification cases and final replay passed.
+
+| API | GPU minimum / median / maximum (ms) | Host record + submit + wait minimum / median / maximum (ms) |
+| --- | --- | --- |
+| D3D12 | 0.0944 / 0.09576 / 0.09784 | 0.183 / 0.1903 / 0.2541 |
+| Vulkan | 0.08552 / 0.08672 / 0.08824 | 0.1524 / 0.154 / 0.1899 |
+
+Fused contraction epilogues reduce the sequence to 20 dispatches. Both APIs passed the complete numerical qualification and replay with unchanged reported errors.
+
+| API | GPU minimum / median / maximum (ms) | Host record + submit + wait minimum / median / maximum (ms) |
+| --- | --- | --- |
+| D3D12 | 0.08868 / 0.09028 / 0.12928 | 0.1695 / 0.1728 / 0.3493 |
+| Vulkan | 0.07792 / 0.0794 / 0.08124 | 0.1415 / 0.1446 / 0.1788 |
+
+Specialized narrow and single-row contractions retain 20 dispatches. All four additional shape cases and all pretrained trajectories passed. Scaling results with the same width and sampling procedure:
+
+| Vertices | API | GPU minimum / median / maximum (ms) | Host minimum / median / maximum (ms) | Worst proposal error over three steps |
+| ---: | --- | --- | --- | ---: |
+| 257 | D3D12 | 0.08668 / 0.08816 / 0.09008 | 0.1646 / 0.1697 / 0.2191 | 5.06658e-6 |
+| 257 | Vulkan | 0.07608 / 0.07744 / 0.07932 | 0.1409 / 0.1424 / 0.1767 | 4.05859e-6 |
+| 1025 | D3D12 | 0.15748 / 0.16084 / 0.1646 | 0.2338 / 0.2434 / 0.2863 | 6.37545e-6 |
+| 1025 | Vulkan | 0.14292 / 0.14504 / 0.14856 | 0.2058 / 0.2101 / 0.282 | 7.08384e-6 |
+| 4097 | D3D12 | 0.433 / 0.43448 / 0.4362 | 0.514 / 0.5337 / 0.549 | 6.88795e-6 |
+| 4097 | Vulkan | 0.3894 / 0.39248 / 0.39608 | 0.4553 / 0.4621 / 0.4972 | 1.0414e-5 |
+| 16385 | D3D12 | 1.5648 / 1.57452 / 1.61232 | 1.7214 / 1.7725 / 1.8776 | 1.23597e-5 |
+| 16385 | Vulkan | 1.41876 / 1.44988 / 1.49196 | 1.5719 / 1.6213 / 1.7228 | 1.53035e-5 |
+
+All raw gradients matched exactly and all log-scale comparisons passed.
+
+Register blocking (32-by-32 output tile) passed all four workload sizes with unchanged reported numerical errors.
+
+| Vertices | D3D12 GPU median (ms) | Vulkan GPU median (ms) | D3D12 host median (ms) | Vulkan host median (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 257 | 0.089 | 0.08728 | 0.17 | 0.1509 |
+| 1025 | 0.12524 | 0.15276 | 0.2069 | 0.2179 |
+| 4097 | 0.34436 | 0.4648 | 0.4291 | 0.5319 |
+| 16385 | 1.03128 | 1.56228 | 1.1732 | 1.7008 |
+
+The 32-by-32 tile improves D3D12 at larger sizes and regresses Vulkan at all tested sizes. At that stage the backend builds used 32-by-32 and 16-by-16 output tiles respectively. The current layout-aware register-blocked implementation uses 32-by-32 output tiles on both APIs.
+
+The interval excludes input upload, output readback, pipeline creation and CPU reference evaluation. The host interval includes GPU execution and completion. These are single-graph latency measurements.
+
+## Native arithmetic capabilities
+
+The physical adapter exposes FP64, INT64, native 16-bit arithmetic and wave operations with widths 32–64 through D3D12. UMA is non-cache-coherent. The active runtime rejects the SM 6.10 query; subsequent queries establish SM 6.8 support. LinAlg operation availability is not established. Vulkan exposes FP64, INT64, FP16, INT8, 16-bit storage, subgroup arithmetic, default subgroup size 64 and size control from 32 to 64. The KHR cooperative matrix feature is available for compute, with eleven subgroup configurations of shape 16-by-16-by-16: FP16 inputs with FP32 accumulation (non-saturating), FP16 accumulation (both saturation modes), and all four INT8/UINT8 signedness combinations with INT32 accumulation (both saturation modes). BF16 shader types and dot products are advertised; BF16 cooperative matrices are not. This is capability evidence, not execution qualification.
+
+## Cooperative matrix experiment
+
+The scalar FP32 control passed all exact fixtures. Both independently compiled cooperative FP16/FP32 shaders passed zero products but failed the other exact cases, with matching reported mismatch counts and maximum absolute errors. All output values were finite.
+
+| Fixture (M, K, N) | Exact mismatches (each cooperative shader) | Maximum absolute error |
+| --- | ---: | ---: |
+| Zero (16, 16, 16) | 0/256 | 0 |
+| Left identity (16, 16, 16) | 64/256 | 1.19209e-7 |
+| Right identity (16, 16, 16) | 82/256 | 2.38419e-7 |
+| General (16, 16, 16) | 89/256 | 1.43051e-6 |
+| General (16, 32, 16) | 95/256 | 1.96695e-6 |
+| General (32, 32, 48) | 931/1536 | 1.90735e-6 |
+| General (64, 128, 96) | 1541/6144 | 5.96046e-6 |
+
+All operands and exact sums in these fixtures are representable. The advertised FP32 accumulator type does not establish internal rounding precision. Exact cooperative FP16/FP32 contraction is not qualified. A separate bounded-error experiment tests the conventional FP32 componentwise envelope gamma(2K) * sum(abs(Aik * Bkj)), where gamma(n) = n*u/(1-n*u), u = 2^-24. This is a comparison criterion, not a guaranteed error bound for cooperative matrix arithmetic. The scalar control remains exact, and exact mismatches remain visible in bounded mode. Both cooperative implementations passed all bounded fixtures on the physical adapter. The largest fraction of the envelope was 0.0624999 (right identity). Timing uses three warmups and 21 samples with resident operands; conversion and upload are excluded.
+
+| M, K, N | Scalar FP32 median (ms) | Slang cooperative median (ms) | GLSL cooperative median (ms) | Maximum absolute error | Maximum bound fraction |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 64, 128, 96 | 0.0038 | 0.00272 | 0.00272 | 5.96046e-6 | 0.00253649 |
+| 1024, 96, 384 | 0.02724 | 0.0068 | 0.0068 | 3.09944e-6 | 0.00230004 |
+| 4096, 384, 96 | 0.1024 | 0.02396 | 0.02384 | 1.71661e-5 | 0.000812091 |
+
+These results establish bounded execution for the tested inputs, not a general FP32-accuracy guarantee for arbitrary FP16 operands. Exact floating-point execution remains unqualified.
+
+## Integer matrix experiment
+
+Signed INT8 operands and non-saturating INT32 accumulation are requested independently of FP16 features. Scalar tiled integer arithmetic and cooperative matrix arithmetic consume identical packed INT8 buffers. The exact INT64 host reference checks every INT32 output. Complete 16-element tiles and K <= 131071 ensure every partial sum fits signed INT32 for any signed INT8 operands. The near-limit fixtures use K = 131056, with maximal positive products, maximal negative products and cancellation. Timing requires exact outputs before and after replay. The scalar and cooperative integer implementations passed every exact fixture on the physical adapter, including K = 131056 positive, negative and cancellation products.
+
+| M, K, N | Scalar INT8/INT32 median (ms) | Cooperative INT8/INT32 median (ms) |
+| --- | ---: | ---: |
+| 64, 128, 96 | 0.004 | 0.0026 |
+| 1024, 96, 384 | 0.03144 | 0.00584 |
+| 4096, 384, 96 | 0.11444 | 0.02116 |
+
+## Matrix register blocking
+
+The 16-by-16 cooperative kernel loads one A and one B fragment per matrix instruction and launches one subgroup per workgroup. A separate blocked variant uses four 32-lane subgroups per workgroup, each retaining a 2-by-2 array of accumulator tiles. The workgroup covers 64-by-64 outputs, with complete 32-by-32 subgroup tiles at partial workgroup boundaries. Each subgroup loads two A and two B fragments for four matrix instructions, halving logical operand loads per matrix instruction. Identical exact integer and bounded floating-point contracts apply; both variants are measured on the same operands. Both blocked variants passed on the physical adapter, with matching floating-point error summaries and exact integer outputs, including near-limit accumulation.
+
+| M, K, N | FP16 original / blocked median (ms) | INT8 original / blocked median (ms) |
+| --- | ---: | ---: |
+| 64, 128, 96 | 0.00276 / 0.00372 | 0.00260 / 0.00364 |
+| 1024, 96, 384 | 0.00676 / 0.00532 | 0.00572 / 0.00536 |
+| 4096, 384, 96 | 0.02404 / 0.01440 | 0.02088 / 0.01480 |
+
+These measurements establish a baseline for future optimization, not a hardware performance ceiling.
+
+## Resident representation conversion
+
+The packed FP16 experiment composes FP32-to-FP16 packing with explicit zero padding, a cooperative contraction, and FP32 cropping in one native batch. Exact packed encodings are compared with the numerical core, including normal halfway cases and zero padding. The bounded contraction is compared with the independently rounded operands; input-conversion error is reported separately against the original FP32 inputs. No intermediate host transfer is required for execution. The four resident cases passed on the physical Vulkan adapter with exact packed encodings and zero padding.
+
+| M, K, N | Maximum contraction error | Maximum input-conversion error |
+| --- | ---: | ---: |
+| 1, 1, 1 | 0 | 0.00193906 |
+| 17, 19, 33 | 4.76837e-7 | 0.00674319 |
+| 65, 31, 97 | 3.33786e-6 | 0.0108802 |
+| 257, 96, 384 | 1.19209e-5 | 0.0123143 |
+
+The full-range conversion implementation uses integer encoding operations with round-to-nearest-even, gradual underflow, signed zeros, infinities and canonical quiet NaNs. Both GPU targets qualify FP16 and BF16 independently of native narrow arithmetic support. Qualification expands every 16-bit encoding and tests narrowing at representable values, finite rounding boundaries and adjacent FP32 encodings, with explicit padding. Conversion returns encodings rather than exception flags. Both physical APIs passed all 65536 expansion encodings for each format, 256229 FP32 narrowing inputs for FP16 and 261626 for BF16, including dependent padded packing and unpacking. The four resident Vulkan contraction cases retained the reported errors after the conversion implementation changed.
+
+## Parallel primitives
+
+The shared scan and compaction qualification covers 1, 255, 256, 257, 65536, 65537 and 1000003 elements. Independent host prefix sums check modulo-2^32 addition and the final total. Stable compaction checks every selected payload and the untouched output tail for empty, full and irregular predicates, reusing scratch across submissions. Cases cross both hierarchy boundaries. Both physical APIs passed all seven sizes and all three selection patterns.
+
+The integer reduction and histogram qualification checks 1, 257, 4097, 65537 and 1000003 elements. Global sums use modulo-2^32 arithmetic; offset-defined segments include empty, short, uneven and long ranges. Histograms use 1, 17 and 256 bins with concentrated, distributed and wholly out-of-range keys. Counts feed an exclusive scan in the same batch; every count, prefix and final total is checked against the host reference across repeated submissions. Both physical APIs passed all five sizes, including repeated histogram-to-scan sequences.
+
+The stable uint32 key/payload ordering qualification checks 1, 31, 255, 256, 257, 4097, 65537 and 1000003 elements against a host stable sort. Both algorithms are tested on small extents; radix is also tested across tile and scan hierarchy boundaries. Equal maximal keys, reversed keys, ordered duplicates and irregular full-width keys exercise stability, padding and payload association across repeated submissions. Both physical APIs passed every size and distribution.
+
+Resident sparse construction and SpMV qualification composes ordinal generation, stable row sorting, offset construction, column/value gather and multiplication in one batch. Independent host stable sorting and direct COO accumulation verify the permutation, offsets, columns, coefficients and result for 1-by-1, 17-by-33, 257-by-97 and 1025-by-513 matrices. Fixtures exercise duplicate entries, empty rows, skewed row lengths, exact dyadic products and non-dyadic FP32 products compared with a componentwise dot-product error envelope. Both physical APIs passed all eight fixtures with identical reported errors.
+
+| Rows, columns, entries | Maximum bounded SpMV error |
+| --- | ---: |
+| 1, 1, 1 | 6.54996e-9 |
+| 17, 33, 255 | 1.8258e-7 |
+| 257, 97, 4097 | 8.99637e-7 |
+| 1025, 513, 65537 | 2.72096e-5 |
+
+All dyadic products and sums were exact.
+
+Segmented scan and run encoding qualification covers 1, 255, 256, 257, 65537 and 1000003 elements. Offset-defined segments include empty ranges and multi-tile ranges, with modulo-2^32 sums. Run encoding exercises one run, distinct keys and repeated nonconsecutive keys crossing tile boundaries. The run count, keys, offsets (including terminal offset) and untouched capacity tails are compared with sequential host results. Both physical APIs passed every size and pattern.
+
+Device-generated dispatch qualification composes flag scan, compaction, argument generation and native indirect dispatch. It checks 1, 256, 257 and 65537 elements with full, empty and irregular selections in one batch per extent, reusing the same argument allocation. Readback checks all three argument fields, every launched lane (including partial group padding), and the untouched output tail. Both physical APIs passed every extent and selection pattern.
+
+Dynamic reduce-by-key qualification stably sorts unsigned key/value pairs, encodes runs, generates a two-dimensional dispatch grid, and reduces each run modulo 2^32 in one batch. Independent host maps check unique keys, sums and counts at 1, 257, 65537 and 1000003 entries, with single-key, distinct-key and irregular distributions. The grid fields, untouched output capacity and zero-run reduction are also checked. Both physical APIs passed all twelve integer fixtures, including the million-distinct-key case.
+
+FP32 sums, dot products and segmented sums are qualified against independent FP64 references at 1, 255, 256, 257, 65536, 65537 and 1000003 elements. Dyadic fixtures require exact results; positive and signed non-dyadic fixtures and cancellation fixtures use a componentwise absolute error bound based on the reduction path length. The bound includes the FP64 reference summation error. Dynamic FP32 reduce-by-key checks the same key distributions and capacities as the integer path, with exact singleton sums and bounded irregular and cancellation sums. Nonfinite results fail qualification. These fixtures do not qualify exceptional values, underflow, overflow, order independence or correctly rounded summation. Both physical APIs passed all 28 reduction and 12 FP32 reduce-by-key fixtures with identical reported errors. Maximum bound fractions were 0.15633 for global/segmented sums and dots, and 0.10788 for reduce-by-key.
+
+Indexed spring qualification constructs incidence once on the device, then evaluates three poses per topology without rebuilding it. Per-edge energies and gradients are compared with independent FP64 analytic references; the smooth single-edge fixture additionally checks central differences. Total energy and vertex gradients account for local evaluation error and reduction depth. The fixtures include isolated vertices, repeated and self edges, zero stiffness, zero rest length, coincident endpoints and skewed incidence. Both physical APIs passed all twelve fixtures with identical reported errors.
+
+| Vertices, edges | Maximum total energy error | Maximum gradient error |
+| --- | ---: | ---: |
+| 3, 1 | 8.71384e-11 | 1.8242e-9 |
+| 17, 127 | 1.65305e-6 | 7.2571e-7 |
+| 257, 4097 | 4.26829e-4 | 5.04239e-5 |
+| 1025, 65537 | 8.36848e-2 | 1.02082e-2 |
+
+These are maximum absolute errors across the three poses, not normalized error or performance measurements.
+
+## Library integration
+
+Both native qualification suites passed after migration to the shared kernel catalog. A separate D3D12-only build generated the 45 library shaders and linked the native static library with Vulkan, GPU qualification and host tests disabled. Installed-package consumers for core, D3D12 and Vulkan passed independent build and execution.
+
+Contiguous view qualification performs partial uploads into a shared input allocation, GEMM into an offset output range, and a dependent reduction into another range of the input allocation. It checks every element of both allocations including untouched guard regions, repeats the batch, exercises an empty copy and rejects out-of-range subviews. Both physical APIs passed the composed view qualification and the complete preceding suites.
+
+The optional `--host-visible <shader-directory> <adapter-index>` qualification explicitly requests host-visible device allocations. It exercises three host-write/device-GEMM-and-reduction/host-read cycles over the same storage with exact outputs and guard regions, then modifies a GPU result through a read/write mapping and copies through device-only storage into a host-visible subrange and checks the complete allocation. Numerical evaluation requires no staging copies. This is a correctness test, not a comparison of memory bandwidth. D3D12 passed both fixtures on the physical adapter. Vulkan rejected the original conjunction of device-local, host-visible, host-coherent and host-cached flags. The revised host-visible coherent allocation contract passed both Vulkan fixtures. The physical adapter exposes separate device-local coherent uncached and non-device-local coherent cached memory types; no exposed type combines all four original properties. Placement performance remains unmeasured.
+
+The optional `--async <shader-directory> <adapter-index>` qualification creates three recording contexts and submits three dependent batches before waiting for the last. Four repetitions verify queue-local completion numbers, reuse of contexts, native timestamps, exact contractions and reductions, and cross-submission read/write dependencies. CPU preparation of independent upload storage occurs between submissions. Both physical APIs passed all twelve batches, and the full numerical and host-visible suites remained qualified.
+
+The same asynchronous qualification now exercises a two-entry compound workspace pool through sixteen numerical batches. It checks bounded acquisition, stable reuse after the final dependent submission rather than the initial producer, earlier retirement reuse without waiting for a later retirement, and exact readback of all contractions and the final consumer's reduction. A returned unused workspace requires no submission. Both physical APIs passed all sixteen workspace batches.
+
+The optional memory characterization compares explicit host placements at 1 and 32 MiB. It measures scoped CPU mapping and memcpy, native buffer copies, and a streaming uint32 XOR shader, using three warmups and seven samples per operation. Native GPU timestamps and host record/submit/wait time are reported separately. Repeated accesses characterize warm steady-state behavior rather than cold-cache or peak DRAM bandwidth. Rates count one payload, not aggregate read-plus-write traffic. The destination is seeded and every final output word is checked; validation, allocation and host publication are outside timed GPU batches. All five placements passed on the Radeon 8060S. At 32 MiB, measured CPU read rates were 38.60 GB/s (D3D12 write-back), 0.207 GB/s (write-combine), and 0.208, 0.046 and 37.94 GB/s for Vulkan memory types 1, 2 and 3 respectively. Same-placement GPU shader payload rates were 102.29, 102.21, 78.52, 117.29 and 79.50 GB/s. These are platform-specific warm measurements; small-buffer variability and actual DRAM traffic are not established. No universal placement ranking follows from them. The default Vulkan readback selection now prefers compatible host-cached memory; explicit placement remains unchanged. The physical Vulkan adapter selected cached readback memory type 3, and the full numerical qualification passed.
+
+Strided matrix qualification composes copy, tiled transpose and direct row sums on offset, independently pitched allocations. Exact dyadic inputs, signed zero and poison padding test 1x1, 3x19, 33x17 and 7x513 shapes, including tile tails and multi-iteration reductions. Copy and transpose compare every word bitwise; row sums and destination guard regions are checked. Empty copy records no work. Both physical APIs passed all four layouts and the preceding numerical suites.
+
+Grouped allocation qualification creates five nonoverlapping device buffers in one native allocation, moves the four used buffers out of the group, destroys the container and unused buffer, and composes GEMM and reduction across the remaining buffers. Exact output and preserved inputs are checked after submission completion. Both physical APIs passed the grouped allocation and preceding numerical suites.
+
+FP32 vector qualification composes immediate and device-produced coefficient linear combinations, in-place and out-of-place, over offset views in one submission. Dot and sum outputs supply the resident coefficients; intermediate and final vectors, input preservation and guard regions are verified. Sizes 1, 255, 256, 257 and 65537 exercise exact dyadic and bounded ordinary FP32 arithmetic. Empty views record no work. Both physical APIs passed all five vector lengths and preceding numerical suites.
+
+The initial resident FP32 conjugate-gradient qualification solves manufactured diagonally dominant SPD tridiagonal systems of 1, 17, 257 and 1025 rows with nonzero initial guesses. It records bounded batches without intermediate state readback, verifies recursive residual convergence against an independent FP64 true residual and known solution, and tests an initially solved system, negative and zero curvature, an exhausted iteration budget and terminal-state preservation. It also checks resident FP32 residual recomputation against the independent FP64 residual, including continued recurrence after recomputation and initially solved systems. Both native APIs passed all eight cases on the Radeon 8060S, with identical reported results and all preceding numerical suites passing.
+
+| Rows | Iterations | Recursive residual squared | Recomputed FP32 residual squared | Independent FP64 residual squared | Maximum solution error |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 0 | 0 | 0 | 0 |
+| 17 | 9 | 4.23710e-11 | 3.66876e-11 | 3.68231e-11 | 8.04663e-7 |
+| 257 | 11 | 2.82924e-11 | 4.19215e-11 | 4.36863e-11 | 8.94070e-7 |
+| 1025 | 11 | 2.51463e-11 | 7.27561e-11 | 7.56681e-11 | 8.34465e-7 |
+
+These manufactured systems qualify the recurrence and diagnostic under ordinary FP32 arithmetic; they do not establish general convergence guarantees or performance.
+
+Device-controlled CG scheduling passed exact full/zero indirect packet checks for initialization, curvature breakdown, convergence and reinitialization, including terminal suppression and residual recomputation. Guarded typed GEMM covers independent pitches and all four input orientations. Typed sum, dot and segmented reductions cover guarded subranges and empty domains. Both installed GPU consumers exercise these contracts through dependent numerical sequences.
+
+
+## Foundation integration
+
+The final ordinary GPU qualification passed on both APIs, including dense and CSR algebra, all four CSR row schedules, fused CG/PCG, independent residual checks, guarded direct solves and exact arithmetic. The host numerical test and independently installed core, D3D12 and Vulkan consumers passed. Each native backend passed 12 asynchronous batches with cross-submission dependencies and context reuse, 16 batches with two completion-aware workspaces, and both host-visible contraction/reduction cases with three access cycles and exact guards. See the [foundation performance baseline](../research/experiments/results/gpu-foundation.md) for validated resident timing results. The physical qualification covers the tested Radeon adapter and does not establish minimum-device compatibility.
+
+## Shader inspection
+
+The initial 16-by-16 output-tile intermediate representations specify 16-by-16 workgroups, two 256-element FP32 shared-memory tiles (2048 bytes total), two workgroup barriers per outer tile iteration, and matching 16-byte dimension layouts. DXIL expands the inner loop into 16 multiply/add pairs with fast-math flags; SPIR-V retains an inner loop with an explicit unroll hint and separate floating-point multiply and add operations.
+
+These observations concern intermediate representations, not final machine instructions. Final register allocation, occupancy and memory bandwidth remain unmeasured.

@@ -21,12 +21,23 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Qualify
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Qualify installed consumer
+        shell: pwsh
+        run: |
+          cmake --install build --config Release --prefix build-install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Move-Item -LiteralPath build-install -Destination build-install-relocated -ErrorAction Stop
+          cmake -S tests/consumer -B build-consumer -A x64 -DCMAKE_PREFIX_PATH="$PWD/build-install-relocated"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-consumer --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build-consumer -C Release --output-on-failure
       - name: Qualify residue arithmetic
         run: python tests/qualify_residue.py
       - name: Compare CRT algorithms
         run: python research/experiments/crt.py --samples 256 --iterations 1
       - name: Check experiment syntax
-        run: python -m py_compile tools/collect_platform.py tools/qualify_hardware.py backends/aie/characterize.py backends/aie/qualify.py backends/aie/gemm16.py research/experiments/scientific.py
+        run: python -m py_compile tools/collect_platform.py tools/qualify_hardware.py tools/benchmark_gpu.py backends/aie/characterize.py backends/aie/qualify.py backends/aie/gemm16.py research/experiments/scientific.py
       - name: Qualify evidence collection
         run: python tests/qualify_evidence.py
       - name: Qualify complex arithmetic and rounding
@@ -50,12 +61,19 @@ jobs:
         run: cmake --build build --parallel
       - name: Qualify
         run: ctest --test-dir build --output-on-failure
+      - name: Qualify installed consumer
+        run: |
+          cmake --install build --prefix build-install
+          mv build-install build-install-relocated
+          cmake -S tests/consumer -B build-consumer -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/build-install-relocated"
+          cmake --build build-consumer --parallel
+          ctest --test-dir build-consumer --output-on-failure
       - name: Qualify residue arithmetic
         run: python3 tests/qualify_residue.py
       - name: Compare CRT algorithms
         run: python3 research/experiments/crt.py --samples 256 --iterations 1
       - name: Check experiment syntax
-        run: python3 -m py_compile tools/collect_platform.py tools/qualify_hardware.py backends/aie/characterize.py backends/aie/qualify.py backends/aie/gemm16.py research/experiments/scientific.py
+        run: python3 -m py_compile tools/collect_platform.py tools/qualify_hardware.py tools/benchmark_gpu.py backends/aie/characterize.py backends/aie/qualify.py backends/aie/gemm16.py research/experiments/scientific.py
       - name: Qualify evidence collection
         run: python3 tests/qualify_evidence.py
       - name: Qualify complex arithmetic and rounding
