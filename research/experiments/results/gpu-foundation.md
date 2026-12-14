@@ -638,3 +638,39 @@ Selected single-transform GPU / complete submission times (µs):
 The local/staged comparisons above differ in length: they motivate a controlled same-length experiment, not a fixed crossover threshold. Small populations can benefit from decomposition even when the full transform fits in shared memory. At length 1024 and batch 64, local radix-2 takes 9.12/7.00 µs against local mixed-radix 17.36/16.04 µs (D3D12/Vulkan); the specialized butterfly schedule remains justified. For a single transform, the local mixed 1000 case takes 10.32/9.44 µs versus staged Bluestein 9.60/8.36 µs; at batch 64, local mixed takes 11.48/10.12 µs versus 81.96/65.36 µs. Population changes the relative economics.
 
 Large staged operations have substantial process-level variation: D3D12 mixed 65536 x 8 has a 3.81x maximum/minimum process-median ratio, and Vulkan radix-2 65536 x 8 has 5.51x. Neither is attributed to a particular kernel defect. The long strided access of the first and final stages motivates a tiled schedule with neighboring independent transforms in one group, retaining the same global workspace and pass count. Compare alternatives using both resident GPU and submission times.
+
+### Controlled local/staged and tiled comparisons
+
+The expanded campaign passed all 13 stages, 125 configurations per API and 3750 measured samples. The 88 common configurations have a median initial/current GPU-time ratio of 1.00 on both APIs; individual large cases vary substantially across processes and campaigns.
+
+GPU execution (µs), independent staging / four-transform tiled staging:
+
+| Length x batch | D3D12 | Vulkan |
+|---:|---:|---:|
+| 2048 x 8 | 7.84 / 3.96 | 6.32 / 6.04 |
+| 65536 x 1 | 20.72 / 9.08 | 19.04 / 16.24 |
+| 65536 x 8 | 137.68 / 112.80 | 226.56 / 172.72 |
+| 1048576 x 1 | 982.84 / 869.84 | 1664.92 / 911.28 |
+
+The million-point Vulkan process-median ranges are 1592.40–1741.68 µs independent and 805.84–927.92 µs tiled, with complete submission medians of 1853.1 and 1096.3 µs. D3D12 ranges overlap (952.36–1209.88 and 746.36–1013.16 µs). The tiled schedule uses 32 KiB shared memory rather than 8 KiB, without changing global scratch or dispatch count. Retain both access schedules.
+
+Same-length GPU execution (µs), local / independent staged radix-2:
+
+| Length x batch | D3D12 | Vulkan |
+|---:|---:|---:|
+| 512 x 1 | 4.52 / 2.12 | 3.80 / 3.04 |
+| 512 x 64 | 5.12 / 17.00 | 3.92 / 12.36 |
+| 1024 x 1 | 8.60 / 2.68 | 6.36 / 3.36 |
+| 1024 x 64 | 8.72 / 24.68 | 6.60 / 18.76 |
+
+The schedule preference reverses with transform population. At 1024 x 1 the staged schedule also reduces complete submission from 69.0 to 56.7 µs on D3D12 and 48.0 to 45.5 µs on Vulkan. At 1024 x 64 local wins in both timing domains.
+
+Same-length Bluestein GPU execution (µs), local / seven-pass staged:
+
+| Length x batch | D3D12 | Vulkan |
+|---:|---:|---:|
+| 127 x 1 | 5.20 / 7.84 | 4.08 / 6.76 |
+| 509 x 1 | 15.56 / 8.76 | 10.68 / 7.72 |
+| 512 x 64 | 16.16 / 51.00 | 10.84 / 36.20 |
+
+At length 509 x 1, complete submission still favors local (67.4 / 71.5 µs D3D12, 52.7 / 53.0 µs Vulkan). More parallel GPU work does not guarantee lower invocation latency. Fuse the standalone chirp/extension, spectral product and final chirp/truncation into the neighboring FFT passes to test whether reducing dispatch and global intermediate traffic changes this tradeoff.

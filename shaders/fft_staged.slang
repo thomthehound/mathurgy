@@ -2,13 +2,18 @@
 
 [[vk::binding(0, 0)]] StructuredBuffer<float2> input_values : register(t0);
 [[vk::binding(1, 0)]] StructuredBuffer<float2> roots : register(t1);
+#if defined(MATHURGY_BLUESTEIN_PREPARE) || defined(MATHURGY_BLUESTEIN_PRODUCT) || defined(MATHURGY_BLUESTEIN_FINISH)
+[[vk::binding(2, 0)]] StructuredBuffer<float2> coefficients : register(t2);
+[[vk::binding(3, 0)]] RWStructuredBuffer<float2> output_values : register(u0);
+#else
 [[vk::binding(2, 0)]] RWStructuredBuffer<float2> output_values : register(u0);
+#endif
 [[vk::push_constant]] cbuffer Dimensions
 {
     uint length, first_factor, second_factor, input_pitch;
-    uint output_pitch, conjugate_root;
+    uint output_pitch, conjugation;
     float scale;
-    uint padding;
+    uint signal_length;
 };
 
 #include "fft_butterfly.slangh"
@@ -38,6 +43,15 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     uint local_length=second_factor;
 #endif
     uint stages=uint(firstbithigh(local_length));
+    // The chirp endpoints conjugate the signal for inverse Bluestein;
+    // the convolution itself always uses forward then inverse FFTs.
+#if defined(MATHURGY_BLUESTEIN_PREPARE)
+    const uint root_sign=0u;
+#elif defined(MATHURGY_BLUESTEIN_FINISH)
+    const uint root_sign=0x80000000u;
+#else
+    const uint root_sign=conjugation;
+#endif
     const uint lanes_per_transform=128/MATHURGY_FFT_TILE;
     uint transform=lane.x%MATHURGY_FFT_TILE;
     uint element=lane.x/MATHURGY_FFT_TILE;
@@ -50,24 +64,47 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     for (uint i=load_lane;i<local_length;i+=lanes_per_transform)
     {
         float2 v=input_values[source+load_index*first_factor+i];
-        v=complex_product(v,fft_root(i*load_index,length,conjugate_root));
+        v=complex_product(v,fft_root(i*load_index,length,root_sign));
         values[(reversebits(i)>>(32u-stages))*MATHURGY_FFT_TILE+load_transform]=v;
     }
 #else
     uint load_index=group.x*MATHURGY_FFT_TILE+transform;
     for (uint i=element;i<local_length;i+=lanes_per_transform)
     {
-        float2 v=input_values[source+i*first_factor+load_index];
+        uint k=i*first_factor+load_index;
+#ifdef MATHURGY_BLUESTEIN_PREPARE
+        float2 v=0;
+        if (k<signal_length)
+        {
+            v=input_values[source+k];
+            v.y=asfloat(asuint(v.y)^conjugation);
+            v=complex_product(v,coefficients[k]);
+        }
+#else
+        float2 v=input_values[source+k];
+#endif
         values[(reversebits(i)>>(32u-stages))*MATHURGY_FFT_TILE+transform]=v;
     }
 #endif
-    fft_butterflies(element,local_length,length,conjugate_root,transform);
+    fft_butterflies(element,local_length,length,root_sign,transform);
     uint index=group.x*MATHURGY_FFT_TILE+transform;
     for (uint i=element;i<local_length;i+=lanes_per_transform)
     {
         float2 v=values[i*MATHURGY_FFT_TILE+transform];
 #ifdef MATHURGY_FFT_SECOND
-        output_values[destination+i*second_factor+index]=v*scale;
+        uint k=i*second_factor+index;
+#ifdef MATHURGY_BLUESTEIN_FINISH
+        if (k<signal_length)
+        {
+            v=complex_product(v,coefficients[k])*scale;
+            v.y=asfloat(asuint(v.y)^conjugation);
+            output_values[destination+k]=v;
+        }
+#elif defined(MATHURGY_BLUESTEIN_PRODUCT)
+        output_values[destination+k]=complex_product(v,coefficients[k]);
+#else
+        output_values[destination+k]=v*scale;
+#endif
 #else
         output_values[destination+i*first_factor+index]=v;
 #endif

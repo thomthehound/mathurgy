@@ -101,6 +101,9 @@ void benchmark_fourier(Device& device, const std::filesystem::path& shaders) {
     auto prepare=device.create_pipeline(gpu::kernel::fft_bluestein_prepare,shaders);
     auto product=device.create_pipeline(gpu::kernel::fft_bluestein_product,shaders);
     auto finish=device.create_pipeline(gpu::kernel::fft_bluestein_finish,shaders);
+    auto fused_prepare=device.create_pipeline(gpu::kernel::fft_bluestein_fused_prepare,shaders);
+    auto fused_product=device.create_pipeline(gpu::kernel::fft_bluestein_fused_product,shaders);
+    auto fused_finish=device.create_pipeline(gpu::kernel::fft_bluestein_fused_finish,shaders);
 
     const auto run=[&](unsigned n,unsigned batches,bool radix2,bool mixed_local,bool blue,
                        std::initializer_list<gpu::fft_factors> pairs) {
@@ -221,6 +224,11 @@ void benchmark_fourier(Device& device, const std::filesystem::path& shaders) {
             device.submit();
             measure("fft_bluestein_staged",m,[&] {
                 gpu::fft_bluestein_staged(device,prepare,product,finish,first,second,plan,
+                    chirp.view(),roots.view(),spectrum.view(),x.matrix(layout),y.matrix(layout),
+                    work.matrix(work_layout),scratch.matrix(work_layout),direction,normalization);
+            });
+            measure("fft_bluestein_fused",m,[&] {
+                gpu::fft_bluestein_fused(device,fused_prepare,fused_product,first,fused_finish,plan,
                     chirp.view(),roots.view(),spectrum.view(),x.matrix(layout),y.matrix(layout),
                     work.matrix(work_layout),scratch.matrix(work_layout),direction,normalization);
             });

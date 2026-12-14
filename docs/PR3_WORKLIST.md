@@ -31,7 +31,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Extend direct mixed-radix transforms beyond workgroup-local lengths.
 - [x] Qualify prime and other non-smooth lengths through an explicit convolution-based algorithm.
 - [x] Establish and record the initial resident Fourier performance campaign across six schedules.
-- [ ] Measure same-length local versus staged radix-2 and tiled staged access; retain only justified alternatives. Evaluate Bluestein pass fusion and preparation costs.
+- [x] Measure same-length local versus staged radix-2 and tiled staged access.
+- [ ] Qualify four-pass fused Bluestein and compare to the seven-pass schedule; retain only justified alternatives. Measure preparation costs.
 - [ ] Real-to-complex and complex-to-real transforms with explicit Hermitian packing and odd/even lengths. Support batched/pitched operands without compulsory whole-array conversion.
 - [ ] Compose independent axis transforms for 2D and 3D with explicit striding, transpose and workspace decisions. Include rectangular grids and batches. Avoid materializing intermediate permutations when a profitable native schedule can consume the existing layout.
 - [ ] Qualify direct DFT agreement, impulse and frequency fixtures, round trip, Parseval, conjugate symmetry, normalization, nontrivial pitches and repeat invocation. Measure coefficient preparation, transform throughput, global passes and workspace.

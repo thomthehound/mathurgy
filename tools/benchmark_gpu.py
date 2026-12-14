@@ -127,6 +127,12 @@ FOURIER_CASES = {
     for n in (127, 509) for batches in (1, 8)
 }
 
+FOURIER_CASES |= {
+    ("fft_bluestein_fused", n, batches, m, variant)
+    for op, n, batches, m, variant in FOURIER_CASES
+    if op == "fft_bluestein_staged"
+}
+
 COMPLEX_CASES = {
     (op, n, 1, 0, variant)
     for n in (1024, 65536, 1048576, 8388608)
