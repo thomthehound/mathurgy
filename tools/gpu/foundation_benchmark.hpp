@@ -370,9 +370,20 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         foundation_exact(device,fill,"gemv",m,n,0,0,dy,y,[&] {
             gpu::gemv(device,gemv,fill,da.matrix({m,n}),dx.view(),dy.view());
         });
-        foundation_exact(device,fill,"gemv",m,n,0,1,dt,yt,[&] {
-            gpu::gemv(device,gemv,fill,da.matrix({m,n}),dz.view(),dt.view(),gpu::matrix_op::transpose);
-        });
+        if (m >= 2048) {
+            auto column_partials=device.create_pipeline(gpu::kernel::gemv_column_partials,shaders);
+            auto matrix_sum=device.create_pipeline(gpu::kernel::matrix_sum_fp32,shaders);
+            const auto layout=gpu::column_partials_layout({m,n});
+            auto partials=gpu::allocate<float>(device,layout.span_size(),memory::device);
+            foundation_exact(device,fill,"gemv",m,n,0,1,dt,yt,[&] {
+                gpu::gemv_transpose_split(device,column_partials,matrix_sum,fill,da.matrix({m,n}),
+                                          dz.view(),dt.view(),partials.matrix(layout));
+            });
+        } else {
+            foundation_exact(device,fill,"gemv",m,n,0,1,dt,yt,[&] {
+                gpu::gemv(device,gemv,fill,da.matrix({m,n}),dz.view(),dt.view(),gpu::matrix_op::transpose);
+            });
+        }
     }
 
     if (suite == "all" || suite == "sparse") for (unsigned n : {1024u,32768u,65535u}) for (unsigned width : {3u,17u,129u}) {

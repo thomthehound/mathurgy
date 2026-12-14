@@ -194,7 +194,8 @@ int main(int argc, char** argv) {
         qualify_layouts(device, matrix_copy, matrix_transpose, matrix_sum, fill);
         auto gemv = device.create_pipeline(gpu::kernel::gemv_fp32, shaders);
         auto spmm = device.create_pipeline(gpu::kernel::csr_spmm, shaders);
-        qualify_linear_algebra(device, gemv, spmm, gemm, spmv);
+        auto column_partials = device.create_pipeline(gpu::kernel::gemv_column_partials, shaders);
+        qualify_linear_algebra(device, gemv, spmm, gemm, spmv, column_partials, matrix_sum);
         qualify_diagonal_algebra(device, shaders, matrix_sum, fill, fp32_dot, fp32_reduce);
         qualify_allocation_group(device, contraction, fp32_reduce, fill);
         auto combine = device.create_pipeline(gpu::kernel::vector_combine_fp32, shaders);

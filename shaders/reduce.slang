@@ -45,21 +45,30 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 #ifdef MATHURGY_STRIDED_ROWS
     // Column-oriented access: adjacent lanes own adjacent physical columns,
     // while eight lane rows independently traverse the reduction dimension.
-    if (element_stride > 1)
+#ifdef MATHURGY_SPLIT_COLUMNS
+    const uint first_row = group.y * 256u;
+    const uint last_row = min(width, first_row + 256u);
+    const uint output_base = group.y * count;
+    const bool columns = true;
+#else
+    const uint first_row = 0, last_row = width, output_base = 0;
+    const bool columns = element_stride > 1;
+#endif
+    if (columns)
     {
         uint output = group.x * 16 + (lane.x & 15u);
         uint local = lane.x >> 4;
         Value column_sum = 0;
         if (output < count)
         {
-            for (uint k = local; k < width;)
+            for (uint k = first_row + local; k < last_row;)
             {
 #ifdef MATHURGY_GEMV
                 column_sum += input_values[output + k * element_stride] * rhs[k];
 #else
                 column_sum += input_values[output + k * element_stride];
 #endif
-                if (width - k <= 8) break;
+                if (last_row - k <= 8) break;
                 k += 8;
             }
         }
@@ -70,7 +79,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
                               (partial[lane.x + 32] + partial[lane.x + 96]);
         GroupMemoryBarrierWithGroupSync();
         if (lane.x < 16 && output < count)
-            output_values[output] = partial[lane.x] + partial[lane.x + 16];
+            output_values[output_base + output] = partial[lane.x] + partial[lane.x + 16];
         return;
     }
     uint first = segment * row_stride;
