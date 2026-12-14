@@ -32,6 +32,30 @@ void fft_local(Device& device, Pipeline& pipeline, const radix2_fft_plan& plan,
                      std::bit_cast<std::uint32_t>(plan.scale(normalization)),0,0});
 }
 
+// Local DIF transforms over 2/3/5-smooth lengths. Distinct input and
+// output allocations; full-circle coefficients from mixed_radix_fft_plan.
+// All stages and digit permutation are local; no global workspace.
+template<class Device, class Pipeline, class Buffer>
+void fft_local(Device& device, Pipeline& pipeline, const mixed_radix_fft_plan& plan,
+               buffer_view<complex32,Buffer> coefficients,
+               matrix_view<complex32,Buffer> input, matrix_view<complex32,Buffer> output,
+               fft_direction direction, fft_normalization normalization) {
+    const auto a=input.layout(), b=output.layout();
+    const auto n=plan.length();
+    if (a.cols!=n || b.cols!=n || a.rows!=b.rows || a.rows>65535 ||
+        coefficients.size()!=plan.coefficient_count())
+        throw std::invalid_argument("invalid mixed-radix FFT extent");
+    if (!a.rows) return;
+    validate_matrix_indexing(input);
+    validate_matrix_indexing(output);
+    const buffer_range<Buffer> reads[]{input.bytes(),coefficients.bytes()}, writes[]{output.bytes()};
+    device.dispatch(pipeline,{static_cast<std::uint32_t>(a.rows)},reads,writes,
+                    {n,plan.radices(),static_cast<std::uint32_t>(a.row_stride),
+                     static_cast<std::uint32_t>(b.row_stride),
+                     direction==fft_direction::inverse?0x80000000u:0u,
+                     std::bit_cast<std::uint32_t>(plan.scale(normalization)),0,0});
+}
+
 // Two local factors with the first transforming the strided input
 // subsequences. The intermediate is compact [batch, second-frequency,
 // first-index]; no additional permutation or global butterfly passes.

@@ -7,148 +7,163 @@
 
 namespace mathurgy::qualification {
 
-template<class Device>
-void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
+template<class Device, class Plan, class Record>
+void qualify_fourier_case(Device& device, const Plan& plan, const char* name,
+                          bool reuse_input, Record record) {
     using gpu::memory;
-    auto pipeline=device.create_pipeline(gpu::kernel::fft_local,shaders);
-    auto first=device.create_pipeline(gpu::kernel::fft_staged_first,shaders);
-    auto second=device.create_pipeline(gpu::kernel::fft_staged_second,shaders);
     const auto start=std::max<std::size_t>(1,device.storage_alignment()/sizeof(complex32));
     constexpr complex32 guard{-12345.f,98765.f};
     constexpr unsigned batches=3;
     const auto wide=[](complex32 z){return std::complex<double>(z.real,z.imag);};
-    for (unsigned n:{1u,2u,4u,16u,128u,256u,512u,1024u,2048u,8192u,65536u,1048576u}) {
-        const radix2_fft_plan plan(n);
-        const row_major_layout a{batches,n,n+3}, b{batches,n,n+5};
-        std::vector<complex32> input(start+a.span_size()+3,guard), seed(start+b.span_size()+3,guard);
-        for (unsigned j=0;j<n;++j) {
-            input[start+j]=j==n/2?complex32{1.f,-0.5f}:complex32{};
-            const double angle=2*std::numbers::pi_v<double>*double(j)*double(n/4)/n;
-            input[start+a.row_stride+j]={float(std::cos(angle)),float(std::sin(angle))};
-            input[start+2*a.row_stride+j]={float(int((7*j+3)%17)-8)/11.f,
-                                          float(int((13*j+5)%19)-9)/13.f};
-        }
-        auto hx=gpu::allocate<complex32>(device,input.size(),memory::upload);
-        auto hz=gpu::allocate<complex32>(device,seed.size(),memory::upload);
-        auto hc=gpu::allocate<complex32>(device,plan.coefficient_count(),memory::upload);
-        auto dx=gpu::allocate<complex32>(device,input.size(),memory::device);
-        auto dy=gpu::allocate<complex32>(device,seed.size(),memory::device);
-        auto dz=gpu::allocate<complex32>(device,input.size(),memory::device);
-        auto dc=gpu::allocate<complex32>(device,plan.coefficient_count(),memory::device);
-        auto ry=gpu::allocate<complex32>(device,seed.size(),memory::readback);
-        auto rz=gpu::allocate<complex32>(device,input.size(),memory::readback);
-        const bool staged=n>1024;
-        const auto workspace=staged?gpu::fft_staged_workspace(plan,batches):row_major_layout{0,n};
-        auto scratch=gpu::allocate<complex32>(device,workspace.span_size(),memory::device);
-        const auto transform=[&](auto in,auto out,fft_direction direction,fft_normalization normalization) {
-            if (staged)
-                gpu::fft_staged(device,first,second,plan,dc.view(),in,out,scratch.matrix(workspace),
-                                direction,normalization);
-            else
-                gpu::fft_local(device,pipeline,plan,dc.view(),in,out,direction,normalization);
-        };
-        // Binary64 decimation-in-frequency reference, with natural input
-        // and bit-reversed output. For small lengths use direct DFT instead.
-        std::vector<std::complex<double>> reference(std::size_t(batches)*n);
-        for (unsigned batch=0;batch<batches;++batch) {
-            auto* ref=reference.data()+std::size_t(batch)*n;
-            if (!staged) {
-                for (unsigned k=0;k<n;++k)
-                    for (unsigned j=0;j<n;++j) {
-                        const double angle=-2*std::numbers::pi_v<double>*double(j)*double(k)/n;
-                        ref[k]+=wide(input[start+batch*a.row_stride+j])*
-                            std::complex<double>(std::cos(angle),std::sin(angle));
-                    }
-            } else {
-                for (unsigned j=0;j<n;++j) ref[j]=wide(input[start+batch*a.row_stride+j]);
-                for (unsigned width=n;width>1;width/=2) {
-                    const unsigned half=width/2;
-                    for (unsigned j=0;j<half;++j) {
-                        const double angle=-2*std::numbers::pi_v<double>*double(j)/width;
-                        const std::complex<double> w(std::cos(angle),std::sin(angle));
-                        for (unsigned i=j;i<n;i+=width) {
-                            const auto u=ref[i],v=ref[i+half];
-                            ref[i]=u+v;
-                            ref[i+half]=(u-v)*w;
-                        }
-                    }
+    const auto n=plan.length();
+    const row_major_layout a{batches,n,n+3}, b{batches,n,n+5};
+    std::vector<complex32> input(start+a.span_size()+3,guard), seed(start+b.span_size()+3,guard);
+    for (unsigned j=0;j<n;++j) {
+        input[start+j]=j==n/2?complex32{1.f,-0.5f}:complex32{};
+        const double angle=2*std::numbers::pi_v<double>*double(j)*double(n/4)/n;
+        input[start+a.row_stride+j]={float(std::cos(angle)),float(std::sin(angle))};
+        input[start+2*a.row_stride+j]={float(int((7*j+3)%17)-8)/11.f,
+                                      float(int((13*j+5)%19)-9)/13.f};
+    }
+    auto hx=gpu::allocate<complex32>(device,input.size(),memory::upload);
+    auto hz=gpu::allocate<complex32>(device,seed.size(),memory::upload);
+    auto hc=gpu::allocate<complex32>(device,plan.coefficient_count(),memory::upload);
+    auto dx=gpu::allocate<complex32>(device,input.size(),memory::device);
+    auto dy=gpu::allocate<complex32>(device,seed.size(),memory::device);
+    auto dz=gpu::allocate<complex32>(device,input.size(),memory::device);
+    auto dc=gpu::allocate<complex32>(device,plan.coefficient_count(),memory::device);
+    auto ry=gpu::allocate<complex32>(device,seed.size(),memory::readback);
+    auto rz=gpu::allocate<complex32>(device,input.size(),memory::readback);
+    const auto transform=[&](auto in,auto out,fft_direction direction,fft_normalization normalization) {
+        record(dc.view(),in,out,direction,normalization);
+    };
+    // Binary64 decimation-in-frequency reference, with natural input
+    // and bit-reversed output. For small lengths use direct DFT instead.
+    std::vector<std::complex<double>> reference(std::size_t(batches)*n);
+    for (unsigned batch=0;batch<batches;++batch) {
+        auto* ref=reference.data()+std::size_t(batch)*n;
+        if (n<=1024) {
+            for (unsigned k=0;k<n;++k)
+                for (unsigned j=0;j<n;++j) {
+                    const double angle=-2*std::numbers::pi_v<double>*double(j)*double(k)/n;
+                    ref[k]+=wide(input[start+batch*a.row_stride+j])*
+                        std::complex<double>(std::cos(angle),std::sin(angle));
                 }
-                for (unsigned i=1,j=0;i<n;++i) {
-                    unsigned bit=n/2;
-                    for (;j&bit;bit/=2) j^=bit;
-                    j^=bit;
-                    if (i<j) std::swap(ref[i],ref[j]);
+        } else {
+            for (unsigned j=0;j<n;++j) ref[j]=wide(input[start+batch*a.row_stride+j]);
+            for (unsigned width=n;width>1;width/=2) {
+                const unsigned half=width/2;
+                for (unsigned j=0;j<half;++j) {
+                    const double angle=-2*std::numbers::pi_v<double>*double(j)/width;
+                    const std::complex<double> w(std::cos(angle),std::sin(angle));
+                    for (unsigned i=j;i<n;i+=width) {
+                        const auto u=ref[i],v=ref[i+half];
+                        ref[i]=u+v;
+                        ref[i+half]=(u-v)*w;
+                    }
                 }
             }
+            for (unsigned i=1,j=0;i<n;++i) {
+                unsigned bit=n/2;
+                for (;j&bit;bit/=2) j^=bit;
+                j^=bit;
+                if (i<j) std::swap(ref[i],ref[j]);
+            }
         }
-        const auto roots=plan.coefficients();
-        hx.write(input); hz.write(seed); hc.write(roots);
+    }
+    const auto roots=plan.coefficients();
+    hx.write(input); hz.write(seed); hc.write(roots);
+    device.begin();
+    gpu::copy(device,hx.view(),dx.view());
+    gpu::copy(device,hz.view(),dy.view());
+    gpu::copy(device,hx.view(),dz.view());
+    gpu::copy(device,hc.view(),dc.view());
+    device.submit();
+    for (const auto normalization:{fft_normalization::none,fft_normalization::unitary,fft_normalization::by_length}) {
+        const double scale=normalization==fft_normalization::none?1.0:
+            normalization==fft_normalization::unitary?1.0/std::sqrt(double(n)):1.0/n;
+        const auto inverse_normalization=normalization==fft_normalization::none?fft_normalization::by_length:
+            normalization==fft_normalization::by_length?fft_normalization::none:fft_normalization::unitary;
         device.begin();
-        gpu::copy(device,hx.view(),dx.view());
         gpu::copy(device,hz.view(),dy.view());
         gpu::copy(device,hx.view(),dz.view());
-        gpu::copy(device,hc.view(),dc.view());
-        device.submit();
-        for (const auto normalization:{fft_normalization::none,fft_normalization::unitary,fft_normalization::by_length}) {
-            const double scale=normalization==fft_normalization::none?1.0:
-                normalization==fft_normalization::unitary?1.0/std::sqrt(double(n)):1.0/n;
-            const auto inverse_normalization=normalization==fft_normalization::none?fft_normalization::by_length:
-                normalization==fft_normalization::by_length?fft_normalization::none:fft_normalization::unitary;
-            device.begin();
-            gpu::copy(device,hz.view(),dy.view());
-            gpu::copy(device,hx.view(),dz.view());
-            if (staged && normalization==fft_normalization::unitary) {
-                transform(dz.matrix(a,start),dz.matrix(a,start),fft_direction::forward,normalization);
-                transform(dz.matrix(a,start),dz.matrix(a,start),fft_direction::inverse,inverse_normalization);
-                gpu::copy(device,dz.view(),rz.view());
-                transform(dx.matrix(a,start),dy.matrix(b,start),fft_direction::forward,normalization);
-            } else {
-                transform(dx.matrix(a,start),dy.matrix(b,start),fft_direction::forward,normalization);
-                transform(dy.matrix(b,start),dz.matrix(a,start),fft_direction::inverse,inverse_normalization);
-                gpu::copy(device,dz.view(),rz.view());
-            }
-            gpu::copy(device,dy.view(),ry.view());
-            device.submit();
-            std::vector<complex32> spectrum(seed.size()), roundtrip(input.size());
-            ry.read(spectrum); rz.read(roundtrip);
-            auto spectrum_guards=spectrum, roundtrip_guards=roundtrip, input_guards=input;
-            for (unsigned batch=0;batch<batches;++batch) {
-                double magnitude=0, energy=0, spectrum_energy=0, error_energy=0;
-                for (unsigned j=0;j<n;++j) {
-                    const auto z=wide(input[start+batch*a.row_stride+j]);
-                    magnitude+=std::abs(z); energy+=std::norm(z);
-                }
-                for (unsigned k=0;k<n;++k) {
-                    const auto expected=reference[std::size_t(batch)*n+k]*scale;
-                    const auto i=start+batch*b.row_stride+k, q=start+batch*a.row_stride+k;
-                    const auto error=std::abs(wide(spectrum[i])-expected);
-                    if (!std::isfinite(error) || error>3e-6*(1+plan.stages())*magnitude*scale)
-                        throw std::runtime_error("FFT reference mismatch");
-                    error_energy+=error*error;
-                    const auto back_error=std::abs(wide(roundtrip[q])-wide(input[q]));
-                    if (!std::isfinite(back_error) || back_error>4e-6*(1+plan.stages()))
-                        throw std::runtime_error("FFT round trip mismatch");
-                    spectrum_energy+=std::norm(wide(spectrum[i]));
-                    spectrum_guards[i]=guard; roundtrip_guards[q]=guard; input_guards[q]=guard;
-                }
-                if (error_energy>std::pow(4e-6*(1+plan.stages()),2)*energy*n*scale*scale)
-                    throw std::runtime_error("FFT relative L2 error exceeded bound");
-                if (std::abs(spectrum_energy-energy*n*scale*scale)>5e-6*(1+plan.stages())*energy*n*scale*scale)
-                    throw std::runtime_error("FFT Parseval mismatch");
-            }
-            if (spectrum_guards!=seed || roundtrip_guards!=input_guards)
-                throw std::runtime_error("FFT pitch or guard modified");
+        if (reuse_input && normalization==fft_normalization::unitary) {
+            transform(dz.matrix(a,start),dz.matrix(a,start),fft_direction::forward,normalization);
+            transform(dz.matrix(a,start),dz.matrix(a,start),fft_direction::inverse,inverse_normalization);
+            gpu::copy(device,dz.view(),rz.view());
+            transform(dx.matrix(a,start),dy.matrix(b,start),fft_direction::forward,normalization);
+        } else {
+            transform(dx.matrix(a,start),dy.matrix(b,start),fft_direction::forward,normalization);
+            transform(dy.matrix(b,start),dz.matrix(a,start),fft_direction::inverse,inverse_normalization);
+            gpu::copy(device,dz.view(),rz.view());
         }
-        device.begin();
-        if (staged)
-            gpu::fft_staged(device,first,second,plan,dc.view(),dx.matrix({0,n}),dy.matrix({0,n}),
-                scratch.matrix({0,n}),fft_direction::forward,fft_normalization::none);
-        else
-            gpu::fft_local(device,pipeline,plan,dc.view(),dx.matrix({0,n}),dy.matrix({0,n}),
-                           fft_direction::forward,fft_normalization::none);
+        gpu::copy(device,dy.view(),ry.view());
         device.submit();
-        std::cout << (staged?"Staged":"Local") << " complex FFT: " << n << " x " << batches
-                  << ", reference, round trip, normalization, Parseval and guards passed\n";
+        std::vector<complex32> spectrum(seed.size()), roundtrip(input.size());
+        ry.read(spectrum); rz.read(roundtrip);
+        auto spectrum_guards=spectrum, roundtrip_guards=roundtrip, input_guards=input;
+        for (unsigned batch=0;batch<batches;++batch) {
+            double magnitude=0, energy=0, spectrum_energy=0, error_energy=0;
+            for (unsigned j=0;j<n;++j) {
+                const auto z=wide(input[start+batch*a.row_stride+j]);
+                magnitude+=std::abs(z); energy+=std::norm(z);
+            }
+            for (unsigned k=0;k<n;++k) {
+                const auto expected=reference[std::size_t(batch)*n+k]*scale;
+                const auto i=start+batch*b.row_stride+k, q=start+batch*a.row_stride+k;
+                const auto error=std::abs(wide(spectrum[i])-expected);
+                if (!std::isfinite(error) || error>3e-6*(1+plan.stages())*magnitude*scale)
+                    throw std::runtime_error("FFT reference mismatch");
+                error_energy+=error*error;
+                const auto back_error=std::abs(wide(roundtrip[q])-wide(input[q]));
+                if (!std::isfinite(back_error) || back_error>4e-6*(1+plan.stages()))
+                    throw std::runtime_error("FFT round trip mismatch");
+                spectrum_energy+=std::norm(wide(spectrum[i]));
+                spectrum_guards[i]=guard; roundtrip_guards[q]=guard; input_guards[q]=guard;
+            }
+            if (error_energy>std::pow(4e-6*(1+plan.stages()),2)*energy*n*scale*scale)
+                throw std::runtime_error("FFT relative L2 error exceeded bound");
+            if (std::abs(spectrum_energy-energy*n*scale*scale)>5e-6*(1+plan.stages())*energy*n*scale*scale)
+                throw std::runtime_error("FFT Parseval mismatch");
+        }
+        if (spectrum_guards!=seed || roundtrip_guards!=input_guards)
+            throw std::runtime_error("FFT pitch or guard modified");
+    }
+    device.begin();
+    transform(dx.matrix({0,n}),dy.matrix({0,n}),fft_direction::forward,fft_normalization::none);
+    device.submit();
+    std::cout << name << " complex FFT: " << n << " x " << batches
+              << ", reference, round trip, normalization, Parseval and guards passed\n";
+}
+
+template<class Device>
+void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
+    using gpu::memory;
+    auto local=device.create_pipeline(gpu::kernel::fft_local,shaders);
+    auto mixed=device.create_pipeline(gpu::kernel::fft_mixed,shaders);
+    auto first=device.create_pipeline(gpu::kernel::fft_staged_first,shaders);
+    auto second=device.create_pipeline(gpu::kernel::fft_staged_second,shaders);
+    for (unsigned n:{1u,2u,4u,16u,128u,256u,512u,1024u}) {
+        const radix2_fft_plan plan(n);
+        qualify_fourier_case(device,plan,"Local",false,[&](auto roots,auto in,auto out,auto direction,auto normalization) {
+            gpu::fft_local(device,local,plan,roots,in,out,direction,normalization);
+        });
+    }
+    for (unsigned n:{2048u,8192u,65536u,1048576u}) {
+        const radix2_fft_plan plan(n);
+        const auto workspace=gpu::fft_staged_workspace(plan,3);
+        auto scratch=gpu::allocate<complex32>(device,workspace.span_size(),memory::device);
+        qualify_fourier_case(device,plan,"Staged",true,[&](auto roots,auto in,auto out,auto direction,auto normalization) {
+            gpu::fft_staged(device,first,second,plan,roots,in,out,
+                scratch.matrix(gpu::fft_staged_workspace(plan,in.layout().rows)),direction,normalization);
+        });
+    }
+    for (unsigned n:{1u,3u,5u,6u,9u,10u,15u,25u,45u,60u,75u,125u,243u,625u,900u,1000u,1024u}) {
+        const mixed_radix_fft_plan plan(n);
+        qualify_fourier_case(device,plan,"Mixed-radix",false,[&](auto roots,auto in,auto out,auto direction,auto normalization) {
+            gpu::fft_local(device,mixed,plan,roots,in,out,direction,normalization);
+        });
     }
 }
+
 }
