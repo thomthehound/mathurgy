@@ -43,6 +43,36 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     if (segment >= segment_count[0]) return;
 #endif
 #ifdef MATHURGY_STRIDED_ROWS
+    // Column-oriented access: adjacent lanes own adjacent physical columns,
+    // while eight lane rows independently traverse the reduction dimension.
+    if (element_stride > 1)
+    {
+        uint output = group.x * 16 + (lane.x & 15u);
+        uint local = lane.x >> 4;
+        Value column_sum = 0;
+        if (output < count)
+        {
+            for (uint k = local; k < width;)
+            {
+#ifdef MATHURGY_GEMV
+                column_sum += input_values[output + k * element_stride] * rhs[k];
+#else
+                column_sum += input_values[output + k * element_stride];
+#endif
+                if (width - k <= 8) break;
+                k += 8;
+            }
+        }
+        partial[lane.x] = column_sum;
+        GroupMemoryBarrierWithGroupSync();
+        if (lane.x < 32)
+            partial[lane.x] = (partial[lane.x] + partial[lane.x + 64]) +
+                              (partial[lane.x + 32] + partial[lane.x + 96]);
+        GroupMemoryBarrierWithGroupSync();
+        if (lane.x < 16 && output < count)
+            output_values[output] = partial[lane.x] + partial[lane.x + 16];
+        return;
+    }
     uint first = segment * row_stride;
     Value sum = 0;
     for (uint col = lane.x; col < width;)

@@ -25,8 +25,9 @@ void sum_matrix(Device& device, Pipeline& pipeline, Pipeline& fill,
     validate_matrix_indexing(source);
     const auto pitch = static_cast<std::uint32_t>(l.row_stride);
     const buffer_range<Buffer> reads[]{source.bytes()}, writes[]{destination.bytes()};
-    device.dispatch(pipeline, {static_cast<std::uint32_t>(n)}, reads, writes,
-                    {0, static_cast<std::uint32_t>(k), columns ? 1u : pitch,
+    const auto outputs = static_cast<std::uint32_t>(n);
+    device.dispatch(pipeline, {columns && pitch > 1 ? (outputs + 15) / 16 : outputs}, reads, writes,
+                    {outputs, static_cast<std::uint32_t>(k), columns ? 1u : pitch,
                      columns ? pitch : 1u});
 }
 

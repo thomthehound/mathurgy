@@ -120,6 +120,8 @@ CSR SpMV accepts explicit 1-, 8-, 32- or 128-lane row schedules; each 128-lane w
 
 Dense FP32 GEMM, including fused epilogues and pitched or transposed operands, uses a common 32-by-32 output tile and 16-element inner tile. Each lane retains a 2-by-2 output microtile. Transposed operands exchange their cooperative loading coordinates to read the physical contiguous dimension; shared rows are padded to avoid power-of-two bank strides. Layout conversion and global scratch are unnecessary.
 
+Transposed dense GEMV and column sums use 16 adjacent physical columns per workgroup with eight partial accumulators per column. This avoids strided loads across lanes without a materialized transpose. Row-oriented operations retain the contiguous row reduction. Scan and hierarchical sum scratch use grouped native allocation when multiple buffers are required, and radix sorting groups its six independently bound scratch buffers. No allocation or aliasing is introduced into recording.
+
 ## Native GPU foundation merge gates
 
 The initial GPU foundation includes the following library-level completion gates. The scope is a coherent FP32 scientific computing foundation, not an exhaustive catalogue of numerical algorithms. Each operation is qualified on physical D3D12 and Vulkan devices with explicit placement, ownership and numerical contracts.

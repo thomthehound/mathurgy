@@ -1,6 +1,7 @@
 #pragma once
 #include <mathurgy/gpu/scan.hpp>
 #include <bit>
+#include <array>
 
 namespace mathurgy::gpu {
 
@@ -21,18 +22,15 @@ class radix_sort_uint {
     using buffer = decltype(std::declval<Device&>().allocate(4, memory::device));
     Device& device;
     std::uint32_t count, tiles;
-    buffer alternate_keys, alternate_payloads, ranks, counts, offsets, total;
+    std::vector<buffer> scratch;
     exclusive_scan<Device> prefix;
 
 public:
     radix_sort_uint(Device& d, std::uint32_t elements)
         : device(d), count(elements), tiles(scan_tiles(elements)),
-          alternate_keys(d.allocate(std::size_t(count) * 4, memory::device)),
-          alternate_payloads(d.allocate(std::size_t(count) * 4, memory::device)),
-          ranks(d.allocate(std::size_t(count) * 4, memory::device)),
-          counts(d.allocate(std::size_t(tiles) * 16 * 4, memory::device)),
-          offsets(d.allocate(counts.size(), memory::device)),
-          total(d.allocate(4, memory::device)), prefix(d, tiles * 16) {}
+          scratch(d.allocate_group(std::array{std::size_t(count)*4, std::size_t(count)*4,
+              std::size_t(count)*4, std::size_t(tiles)*16*4, std::size_t(tiles)*16*4, std::size_t{4}})),
+          prefix(d, tiles * 16) {}
 
     // maximum_key bounds the resident keys by construction. Round the
     // significant bit count up to a pair of radix passes so the result
@@ -40,6 +38,12 @@ public:
     template<class Pipeline>
     void record(Pipeline& rank, Pipeline& scan, Pipeline& add, Pipeline& scatter,
                 buffer& keys, buffer& payloads, std::uint32_t maximum_key = UINT32_MAX) {
+        auto& alternate_keys = scratch[0];
+        auto& alternate_payloads = scratch[1];
+        auto& ranks = scratch[2];
+        auto& counts = scratch[3];
+        auto& offsets = scratch[4];
+        auto& total = scratch[5];
         if (keys.size() != alternate_keys.size() || payloads.size() != keys.size() ||
             &keys == &payloads)
             throw std::invalid_argument("invalid radix sorting buffers");

@@ -3,6 +3,8 @@
 #include <stdexcept>
 #include <utility>
 #include <vector>
+#include <array>
+#include <span>
 
 namespace mathurgy::gpu {
 
@@ -17,16 +19,20 @@ constexpr std::uint32_t scan_tiles(std::uint32_t count) {
 template<class Device>
 class exclusive_scan {
     using buffer = decltype(std::declval<Device&>().allocate(4, memory::device));
-    struct level { buffer sums, prefixes; };
     Device& device;
     std::uint32_t count;
-    std::vector<level> levels;
+    std::vector<buffer> levels;
 
 public:
     exclusive_scan(Device& d, std::uint32_t elements) : device(d), count(elements) {
-        for (auto tiles = scan_tiles(count); tiles > 1; tiles = scan_tiles(tiles))
-            levels.push_back({device.allocate(std::size_t(tiles) * 4, memory::device),
-                              device.allocate(std::size_t(tiles) * 4, memory::device)});
+        // At most 65535 first-level totals, hence two pairs of scratch buffers.
+        std::array<std::size_t,4> sizes{};
+        std::size_t used = 0;
+        for (auto tiles = scan_tiles(count); tiles > 1; tiles = scan_tiles(tiles)) {
+            sizes[used++] = std::size_t(tiles)*4;
+            sizes[used++] = std::size_t(tiles)*4;
+        }
+        levels = device.allocate_group(std::span(sizes).first(used));
     }
 
     template<class Pipeline>
@@ -38,21 +44,23 @@ public:
         auto* source = &input;
         auto* destination = &output;
         auto n = count;
-        for (auto& level : levels) {
+        for (std::size_t i = 0; i < levels.size(); i += 2) {
+            auto& sums = levels[i];
+            auto& prefixes = levels[i+1];
             buffer* reads[]{source};
-            buffer* writes[]{destination, &level.sums};
+            buffer* writes[]{destination, &sums};
             device.dispatch(scan, {scan_tiles(n)}, reads, writes, {n, 0, 0, 0});
             n = scan_tiles(n);
-            source = &level.sums;
-            destination = &level.prefixes;
+            source = &sums;
+            destination = &prefixes;
         }
         buffer* reads[]{source};
         buffer* writes[]{destination, &total};
         device.dispatch(scan, {1}, reads, writes, {n, 0, 0, 0});
 
-        for (std::size_t i = levels.size(); i > 0; --i) {
-            auto& parent = i == 1 ? output : levels[i - 2].prefixes;
-            auto& offsets = levels[i - 1].prefixes;
+        for (std::size_t i = levels.size(); i > 0; i -= 2) {
+            auto& parent = i == 2 ? output : levels[i - 3];
+            auto& offsets = levels[i - 1];
             const auto elements = static_cast<std::uint32_t>(parent.size() / 4);
             buffer* add_reads[]{&offsets};
             buffer* add_writes[]{&parent};

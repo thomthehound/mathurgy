@@ -148,7 +148,8 @@ void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm,
         return h;
     };
     for (const auto shape : {gpu::dimensions{1,1,1}, gpu::dimensions{17,129,33},
-                             gpu::dimensions{7,257,513}}) {
+                             gpu::dimensions{7,257,513}, gpu::dimensions{257,3,17},
+                             gpu::dimensions{513,1,1}}) {
         const auto m = shape.rows, n = shape.cols, k = shape.inner;
         const row_major_layout al{m,k,k+3}, bl{k,n,n+5}, cl{m,n,n+7};
         std::vector<float> a(start+al.span_size()+3, guard), b(start+bl.span_size()+3, guard),
@@ -251,6 +252,36 @@ void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm,
         }
         std::fill(et.begin()+start,et.begin()+start+k,0.f);
         check(rs,expected); check(ry,ev); check(rt,et);
+
+        if (m == 257) {
+            for (unsigned r=0;r<m;++r) {
+                z[start+r] = float(int(r%19)-9)/17.f;
+                for (unsigned i=0;i<k;++i)
+                    a[start+r*al.row_stride+i] = float(int((r*13+i*7)%29)-14)/11.f;
+            }
+            ha.write(a); hz.write(z);
+            device.begin();
+            gpu::copy(device,ha.view(),da.view()); gpu::copy(device,hz.view(),dz.view());
+            gpu::gemv(device,gemv,gemm.fill,da.matrix(al,start),dz.view(start,m),dt.view(start,k),
+                      gpu::matrix_op::transpose);
+            gpu::copy(device,dt.view(),rt.view()); device.submit();
+            std::vector<float> actual(et.size()); rt.read(actual);
+            const double u=std::numeric_limits<float>::epsilon()/2.0, gamma=2*m*u/(1-2*m*u);
+            for (std::size_t i=0;i<actual.size();++i) {
+                if (i<start || i>=start+k) {
+                    if (actual[i]!=et[i]) throw std::runtime_error("column GEMV guard mismatch");
+                    continue;
+                }
+                double reference=0, magnitude=0;
+                for (unsigned r=0;r<m;++r) {
+                    const double p=double(a[start+r*al.row_stride+i-start])*z[start+r];
+                    reference+=p; magnitude+=std::abs(p);
+                }
+                if (!std::isfinite(actual[i]) || std::abs(double(actual[i])-reference)>gamma*magnitude)
+                    throw std::runtime_error("column GEMV bounded-error mismatch");
+            }
+            std::cout << "Column GEMV: long pitched reduction, bounded and guarded\n";
+        }
         std::cout << "Dense GEMV / CSR SpMM: " << m << 'x' << k << 'x' << n
                   << ", exact cross-check, pitched guards and empty domains\n";
     }

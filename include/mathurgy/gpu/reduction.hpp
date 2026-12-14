@@ -10,6 +10,7 @@
 #include <optional>
 #include <utility>
 #include <vector>
+#include <array>
 
 namespace mathurgy::gpu {
 
@@ -118,8 +119,14 @@ public:
     sum32(Device& d, std::uint32_t elements) : device(d), count(elements) {
         if (count > 65535u * 256)
             throw std::invalid_argument("invalid reduction extent");
+        std::array<std::size_t,2> sizes{};
+        std::size_t used = 0;
         for (auto n = (count + 255) / 256; n > 1; n = (n + 255) / 256)
-            levels.push_back(device.allocate(std::size_t(n) * 4, memory::device));
+            sizes[used++] = std::size_t(n)*4;
+        if (used == 1)
+            levels.push_back(device.allocate(sizes.front(), memory::device));
+        else if (used == 2)
+            levels = device.allocate_group(sizes);
     }
 
     template<class Pipeline>
