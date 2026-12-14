@@ -114,6 +114,8 @@ The typed FP32 algebra includes dense GEMV and CSR SpMM, elementwise products, i
 
 CSR transpose retains a stable destination-to-source permutation and transposed offsets/indices. Topology preparation sorts a copy of the source column indices and resolves source row ownership from the original offsets. Temporary sorting storage has a separate lifetime; subsequent numerical updates gather only the changed values, without rebuilding topology or densifying the matrix. Duplicate entries retain their multiplicity and original order.
 
+Native dispatch records all required resource dependencies, including indirect argument consumption, in a single barrier command when dependencies exist. Vulkan uses core synchronization2 with individual buffer stage/access scopes. D3D12 uses implicit buffer promotion and decay at submission boundaries and explicit transitions or UAV ordering within a command list. Resource ownership and writable binding exclusivity remain unchanged.
+
 ## Native GPU foundation merge gates
 
 The initial GPU foundation includes the following library-level completion gates. The scope is a coherent FP32 scientific computing foundation, not an exhaustive catalogue of numerical algorithms. Each operation is qualified on physical D3D12 and Vulkan devices with explicit placement, ownership and numerical contracts.

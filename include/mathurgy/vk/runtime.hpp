@@ -61,7 +61,7 @@ class device {
     std::unique_ptr<implementation> impl;
     template<class Binding>
     void bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
-                       std::span<const Binding> writes, gpu::constants constants);
+                       std::span<const Binding> writes, gpu::constants constants, buffer* arguments = nullptr);
     template<class Binding>
     void dispatch_indirect_impl(pipeline& kernel, buffer& arguments, std::span<const Binding> reads,
                                 std::span<const Binding> writes, gpu::constants constants);

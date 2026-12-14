@@ -172,15 +172,15 @@ struct buffer::implementation {
     std::size_t bytes;
     gpu::memory kind;
     gpu::buffer_usage usage;
-    VkPipelineStageFlags writer_stage = 0, reader_stages = 0;
-    VkAccessFlags writer_access = 0, reader_access = 0;
+    VkPipelineStageFlags2 writer_stage = 0, reader_stages = 0;
+    VkAccessFlags2 writer_access = 0, reader_access = 0;
     bool host_mapped = false;
 
     implementation(VkDevice device, std::size_t size, gpu::memory type, gpu::buffer_usage purpose)
         : storage(device), bytes(size), kind(type), usage(purpose) {}
 
-    void use(VkCommandBuffer cmd, VkPipelineStageFlags next_stage, VkAccessFlags next_access) {
-        constexpr VkAccessFlags writes = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    void use(std::vector<VkBufferMemoryBarrier2>& barriers, VkPipelineStageFlags2 next_stage, VkAccessFlags2 next_access) {
+        constexpr VkAccessFlags2 writes = VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
         const bool writing = (next_access & writes) != 0;
         // A read/write binding does not itself make its writes visible to later readers.
         if (!writing && (reader_access & next_access) == next_access &&
@@ -189,13 +189,15 @@ struct buffer::implementation {
         const auto source_access = writing ? writer_access | reader_access : writer_access;
         const auto source_stage = writing ? writer_stage | reader_stages : writer_stage;
         if (source_access) {
-            VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+            barrier.srcStageMask = source_stage;
             barrier.srcAccessMask = source_access;
+            barrier.dstStageMask = next_stage;
             barrier.dstAccessMask = next_access;
             barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             barrier.buffer = storage.handle;
             barrier.size = VK_WHOLE_SIZE;
-            vkCmdPipelineBarrier(cmd, source_stage, next_stage, 0, 0, nullptr, 1, &barrier, 0, nullptr);
+            barriers.push_back(barrier);
         }
         if (writing) {
             writer_stage = next_stage;
@@ -291,6 +293,16 @@ struct device::implementation {
     float timestamp_period{};
     VkDeviceSize storage_limit{}, storage_offset_alignment{};
     unsigned binding_limit{}, parameter_limit{};
+    std::vector<VkBufferMemoryBarrier2> barriers;
+
+    void flush_barriers() {
+        if (barriers.empty()) return;
+        VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dependency.bufferMemoryBarrierCount = static_cast<uint32_t>(barriers.size());
+        dependency.pBufferMemoryBarriers = barriers.data();
+        vkCmdPipelineBarrier2(active->commands, &dependency);
+        barriers.clear();
+    }
     bool recording = false;
     bool cooperative = false;
     wide_arithmetic wide{};
@@ -328,6 +340,7 @@ struct device::implementation {
         binding_limit = std::min({props.limits.maxPerStageDescriptorStorageBuffers,
                                   props.limits.maxDescriptorSetStorageBuffers,
                                   props.limits.maxPerStageResources, push_limits.maxPushDescriptors});
+        barriers.reserve(std::max<std::size_t>(2, std::size_t(binding_limit) + 1));
         uint32_t count{};
         vkGetPhysicalDeviceQueueFamilyProperties(adapter, &count, nullptr);
         std::vector<VkQueueFamilyProperties> families(count);
@@ -358,12 +371,14 @@ struct device::implementation {
         info.pEnabledFeatures = &enabled;
         VkPhysicalDeviceVulkan14Features enabled14{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
         enabled14.pushDescriptor = VK_TRUE;
-        if (core_push) info.pNext = &enabled14;
         std::vector<const char*> extensions;
         if (!core_push) extensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
         VkPhysicalDeviceVulkan11Features enabled11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
         VkPhysicalDeviceVulkan12Features enabled12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
         VkPhysicalDeviceVulkan13Features enabled13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        enabled13.synchronization2 = VK_TRUE;
+        info.pNext = core_push ? static_cast<const void*>(&enabled14) : &enabled13;
+        if (core_push) enabled14.pNext = &enabled13;
         VkPhysicalDeviceCooperativeMatrixFeaturesKHR enabled_matrix{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
         if (cooperative) {
             const bool fp16 = matrix == matrix_arithmetic::fp16;
@@ -770,17 +785,20 @@ void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> de
         source.size() % 4 || s.kind == gpu::memory::readback || d.kind == gpu::memory::upload ||
         s.host_mapped || d.host_mapped)
         throw std::invalid_argument("invalid copy");
-    s.use(impl->active->commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-    d.use(impl->active->commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    s.use(impl->barriers, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    d.use(impl->barriers, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    impl->flush_barriers();
     const VkBufferCopy region{source.offset(), destination.offset(), source.size()};
     vkCmdCopyBuffer(impl->active->commands, s.storage.handle, d.storage.handle, 1, &region);
-    if (d.kind == gpu::memory::readback)
-        d.use(impl->active->commands, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+    if (d.kind == gpu::memory::readback) {
+        d.use(impl->barriers, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+        impl->flush_barriers();
+    }
 }
 
 template<class Binding>
 void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
-                           std::span<const Binding> writes, gpu::constants constants) {
+                           std::span<const Binding> writes, gpu::constants constants, buffer* arguments) {
     impl->require_recording();
     if (kernel.impl->owner != impl->device ||
         reads.size() != kernel.impl->layout.reads || writes.size() != kernel.impl->layout.writes ||
@@ -803,7 +821,8 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
         if constexpr (!std::is_same_v<Binding, buffer*>) {
             if (!binding.size() || binding.size() % 4 || binding.offset() % storage_alignment())
                 throw std::invalid_argument("invalid dispatch range");
-        }
+            if (binding.size() > impl->storage_limit) throw std::length_error("storage buffer range exceeded");
+        } else if (b->impl->bytes > impl->storage_limit) throw std::length_error("storage buffer range exceeded");
     };
     for (const auto& b : reads) validate(b);
     for (std::size_t i = 0; i < writes.size(); ++i) {
@@ -816,18 +835,19 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
     }
     auto& p = *kernel.impl;
     unsigned slot = 0;
-    const auto bind = [&](const Binding& b, VkAccessFlags access) {
+    const auto bind = [&](const Binding& b, VkAccessFlags2 access) {
         auto& x = *allocation(b)->impl;
         const auto bytes = [&] {
             if constexpr (std::is_same_v<Binding, buffer*>) return x.bytes;
             else return b.size();
         }();
-        if (bytes > impl->storage_limit) throw std::length_error("storage buffer range exceeded");
-        x.use(impl->active->commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, access);
+        x.use(impl->barriers, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, access);
         p.buffers[slot++] = {x.storage.handle, range_offset(b), bytes};
     };
-    for (const auto& b : reads) bind(b, VK_ACCESS_SHADER_READ_BIT);
-    for (const auto& b : writes) bind(b, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    for (const auto& b : reads) bind(b, VK_ACCESS_2_SHADER_READ_BIT);
+    for (const auto& b : writes) bind(b, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
+    if (arguments) arguments->impl->use(impl->barriers, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+    impl->flush_barriers();
     vkCmdBindPipeline(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.state);
     impl->push_descriptors(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline_layout,
                            0, static_cast<uint32_t>(p.writes.size()), p.writes.data());
@@ -864,9 +884,8 @@ void device::dispatch_indirect_impl(pipeline& kernel, buffer& arguments, std::sp
         std::any_of(reads.begin(), reads.end(), aliases) ||
         std::any_of(writes.begin(), writes.end(), aliases))
         throw std::invalid_argument("invalid indirect dispatch arguments");
-    bind_dispatch(kernel, reads, writes, constants);
+    bind_dispatch(kernel, reads, writes, constants, &arguments);
     static_assert(sizeof(VkDispatchIndirectCommand) == sizeof(gpu::groups));
-    packet.use(impl->active->commands, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
     vkCmdDispatchIndirect(impl->active->commands, packet.storage.handle, 0);
 }
 
@@ -886,7 +905,8 @@ void device::publish_host(buffer& storage) {
     auto& x = *storage.impl;
     if (x.storage.device != impl->device || x.kind != gpu::memory::host_visible || x.host_mapped)
         throw std::invalid_argument("invalid host publication");
-    x.use(impl->active->commands, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT);
+    x.use(impl->barriers, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_HOST_WRITE_BIT);
+    impl->flush_barriers();
 }
 
 std::uint64_t device::submit_async() {

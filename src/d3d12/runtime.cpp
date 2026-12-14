@@ -81,17 +81,29 @@ struct buffer::implementation {
     UINT64 epoch = 0;
     bool host_mapped = false;
 
-    void transition(ID3D12GraphicsCommandList* commands, UINT64 recording_epoch, D3D12_RESOURCE_STATES next) {
+    void transition(D3D12_RESOURCE_BARRIER* barriers, unsigned& count, UINT64 recording_epoch, D3D12_RESOURCE_STATES next) {
         // Buffer states decay to COMMON after ExecuteCommandLists completes.
         if (epoch != recording_epoch) {
             state = D3D12_RESOURCE_STATE_COMMON;
             epoch = recording_epoch;
         }
-        if (state == next) return;
-        D3D12_RESOURCE_BARRIER barrier{};
-        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        barrier.Transition = {resource.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, state, next};
-        commands->ResourceBarrier(1, &barrier);
+        if (state == next) {
+            if (next == D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
+                auto& barrier = barriers[count++];
+                barrier = {};
+                barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                barrier.UAV.pResource = resource.Get();
+            }
+            return;
+        }
+        // Buffers promote implicitly from COMMON. Within the command list,
+        // retain explicit transitions between incompatible access states.
+        if (state != D3D12_RESOURCE_STATE_COMMON) {
+            auto& barrier = barriers[count++];
+            barrier = {};
+            barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            barrier.Transition = {resource.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, state, next};
+        }
         state = next;
     }
 };
@@ -445,14 +457,17 @@ void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> de
         source.size() % 4 || s.kind == gpu::memory::readback || d.kind == gpu::memory::upload ||
         s.host_mapped || d.host_mapped)
         throw std::invalid_argument("invalid copy");
-    if (s.kind != gpu::memory::upload) s.transition(impl->active->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    if (d.kind != gpu::memory::readback) d.transition(impl->active->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_DEST);
+    D3D12_RESOURCE_BARRIER barriers[2];
+    unsigned count = 0;
+    if (s.kind != gpu::memory::upload) s.transition(barriers, count, impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    if (d.kind != gpu::memory::readback) d.transition(barriers, count, impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (count) impl->active->commands->ResourceBarrier(count, barriers);
     impl->active->commands->CopyBufferRegion(d.resource.Get(), destination.offset(), s.resource.Get(), source.offset(), source.size());
 }
 
 template<class Binding>
 void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
-                           std::span<const Binding> writes, gpu::constants constants) {
+                           std::span<const Binding> writes, gpu::constants constants, buffer* arguments) {
     impl->require_recording();
     if (kernel.impl->owner != impl->device.Get() ||
         reads.size() != kernel.impl->layout.reads || writes.size() != kernel.impl->layout.writes ||
@@ -489,23 +504,21 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
     auto* cmd = impl->active->commands.Get();
     cmd->SetPipelineState(kernel.impl->state.Get());
     cmd->SetComputeRootSignature(kernel.impl->root.Get());
-    unsigned slot = 0;
+    // At most 31 root buffer bindings and one indirect argument resource.
+    D3D12_RESOURCE_BARRIER barriers[32];
+    unsigned count = 0, slot = 0;
     for (const auto& b : reads) {
         auto& x = *allocation(b)->impl;
-        x.transition(cmd, impl->fence_value + 1, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        x.transition(barriers, count, impl->fence_value + 1, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         cmd->SetComputeRootShaderResourceView(slot++, x.resource->GetGPUVirtualAddress() + range_offset(b));
     }
     for (const auto& b : writes) {
         auto& x = *allocation(b)->impl;
-        if (x.epoch == impl->fence_value + 1 && x.state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
-            D3D12_RESOURCE_BARRIER barrier{};
-            barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-            barrier.UAV.pResource = x.resource.Get();
-            cmd->ResourceBarrier(1, &barrier);
-        }
-        x.transition(cmd, impl->fence_value + 1, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        x.transition(barriers, count, impl->fence_value + 1, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         cmd->SetComputeRootUnorderedAccessView(slot++, x.resource->GetGPUVirtualAddress() + range_offset(b));
     }
+    if (arguments) arguments->impl->transition(barriers, count, impl->fence_value + 1, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+    if (count) cmd->ResourceBarrier(count, barriers);
     cmd->SetComputeRoot32BitConstants(slot, static_cast<UINT>(constants.size()), constants.begin(), 0);
 }
 
@@ -538,8 +551,7 @@ void device::dispatch_indirect_impl(pipeline& kernel, buffer& arguments, std::sp
         std::any_of(reads.begin(), reads.end(), aliases) ||
         std::any_of(writes.begin(), writes.end(), aliases))
         throw std::invalid_argument("invalid indirect dispatch arguments");
-    bind_dispatch(kernel, reads, writes, constants);
-    packet.transition(impl->active->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+    bind_dispatch(kernel, reads, writes, constants, &arguments);
     impl->active->commands->ExecuteIndirect(impl->dispatch_signature.Get(), 1, packet.resource.Get(), 0, nullptr, 0);
 }
 
