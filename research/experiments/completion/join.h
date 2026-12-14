@@ -48,7 +48,11 @@ bool gather_partial(uint group,uint lane,inout Partial sum)
 {
     if (tiles==1) return true;
     if (!publish_partial(group,lane,sum)) return false;
+#ifdef MATHURGY_GLSL
     sum = Partial(0);
+#else
+    sum = (Partial)0;
+#endif
     for (uint i=lane; i<tiles; i+=128) sum += load_partial(i);
     sum = row_reduce(sum,lane,128);
     return true;
