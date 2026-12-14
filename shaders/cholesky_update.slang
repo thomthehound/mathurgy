@@ -38,8 +38,12 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     uint load_col = first+width+tile_col*32+lane.y;
     left_tile[lane.y][lane.x] = panel_value(row,lane.x);
     left_tile[lane.y+16][lane.x] = panel_value(row+16,lane.x);
-    right_tile[lane.y][lane.x] = panel_value(load_col,lane.x);
-    right_tile[lane.y+16][lane.x] = panel_value(load_col+16,lane.x);
+    const bool diagonal = tile_row == tile_col;
+    if (!diagonal)
+    {
+        right_tile[lane.y][lane.x] = panel_value(load_col,lane.x);
+        right_tile[lane.y+16][lane.x] = panel_value(load_col+16,lane.x);
+    }
     GroupMemoryBarrierWithGroupSync();
 
     float s00=0, s01=0, s10=0, s11=0;
@@ -47,7 +51,8 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     for (uint k=0; k<16; ++k)
     {
         float a0=left_tile[lane.y][k], a1=left_tile[lane.y+16][k];
-        float b0=right_tile[lane.x][k], b1=right_tile[lane.x+16][k];
+        float b0=diagonal ? left_tile[lane.x][k] : right_tile[lane.x][k];
+        float b1=diagonal ? left_tile[lane.x+16][k] : right_tile[lane.x+16][k];
         s00+=a0*b0; s01+=a0*b1;
         s10+=a1*b0; s11+=a1*b1;
     }

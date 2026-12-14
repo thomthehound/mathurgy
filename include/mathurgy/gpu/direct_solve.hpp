@@ -129,7 +129,7 @@ void cholesky_factor(Device& device, cholesky_pipelines<Pipeline>& pipelines,
         const constants params{n,static_cast<std::uint32_t>(a.row_stride),first,width};
         device.dispatch(pipelines.panel,{1},{},panel_writes,params);
         if (remaining) {
-            device.dispatch(pipelines.column,{(remaining+127)/128},reads,writes,params);
+            device.dispatch(pipelines.column,{(remaining+63)/64},reads,writes,params);
             const auto tiles = (remaining+31)/32;
             device.dispatch(pipelines.update,{tiles+1,(tiles+1)/2},reads,writes,params);
         }
