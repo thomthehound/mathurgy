@@ -4,6 +4,7 @@
 #include "indexed_cases.hpp"
 #include <mathurgy/gpu/gemm.hpp>
 #include <mathurgy/gpu/complex.hpp>
+#include <mathurgy/gpu/fourier.hpp>
 #include <complex>
 #include <mathurgy/gpu/csr.hpp>
 #include <mathurgy/gpu/sliced_csr.hpp>
@@ -82,6 +83,166 @@ void foundation_exact(Device& device, Pipeline& fill, std::string_view operation
         if (actual!=expected) throw std::runtime_error("foundation numerical mismatch: "+std::string(operation));
         return 0u;
     });
+}
+
+template<class Device>
+void benchmark_fourier(Device& device, const std::filesystem::path& shaders) {
+    using gpu::memory;
+    auto zero=device.create_pipeline(gpu::kernel::complex_zero,shaders);
+    auto local=device.create_pipeline(gpu::kernel::fft_local,shaders);
+    auto mixed=device.create_pipeline(gpu::kernel::fft_mixed,shaders);
+    auto first=device.create_pipeline(gpu::kernel::fft_staged_first,shaders);
+    auto second=device.create_pipeline(gpu::kernel::fft_staged_second,shaders);
+    auto mixed_first=device.create_pipeline(gpu::kernel::fft_mixed_first,shaders);
+    auto mixed_second=device.create_pipeline(gpu::kernel::fft_mixed_second,shaders);
+    auto blue_local=device.create_pipeline(gpu::kernel::fft_bluestein_local,shaders);
+    auto prepare=device.create_pipeline(gpu::kernel::fft_bluestein_prepare,shaders);
+    auto product=device.create_pipeline(gpu::kernel::fft_bluestein_product,shaders);
+    auto finish=device.create_pipeline(gpu::kernel::fft_bluestein_finish,shaders);
+
+    const auto run=[&](unsigned n,unsigned batches,bool radix2,bool mixed_local,bool blue,
+                       std::initializer_list<gpu::fft_factors> pairs) {
+        const row_major_layout layout{batches,n};
+        const auto count=layout.span_size();
+        std::vector<complex32> input(count);
+        std::vector<std::complex<double>> expected(count);
+        for (unsigned batch=0;batch<batches;++batch) {
+            const unsigned positions[]{0u,n/3,n-1};
+            const complex32 values[]{{1.f,float(int(batch%5)-2)/4.f},
+                                     {-0.5f,0.25f},{0.125f,-0.75f}};
+            for (unsigned j=0;j<3;++j)
+                input[std::size_t(batch)*n+positions[j]]=values[j];
+            for (unsigned k=0;k<n;++k) {
+                std::complex<double> sum{};
+                for (unsigned j=0;j<3;++j) {
+                    const auto phase=(std::uint64_t(positions[j])*k)%n;
+                    const double angle=-2*std::numbers::pi_v<double>*double(phase)/n;
+                    sum+=std::complex<double>(values[j].real,values[j].imag)*
+                         std::complex<double>(std::cos(angle),std::sin(angle));
+                }
+                expected[std::size_t(batch)*n+k]=sum;
+            }
+        }
+        auto x=foundation_upload(device,input);
+        auto y=gpu::allocate<complex32>(device,count,memory::device);
+        auto readback=gpu::allocate<complex32>(device,count,memory::readback);
+        std::vector<complex32> actual(count);
+        const double bound=8e-6*(1+std::bit_width(n));
+        const auto measure=[&](std::string_view op,unsigned geometry,auto record) {
+            foundation_samples(device,op,n,batches,geometry,0,[&] {
+                device.begin();
+                gpu::detail::fill_words(device,zero,y.view().bytes(),static_cast<std::uint32_t>(count),
+                    std::bit_cast<std::uint32_t>(-12345.f));
+                device.submit();
+            },record,[&] {
+                device.begin(); gpu::copy(device,y.view(),readback.view()); device.submit();
+                readback.read(actual);
+                for (unsigned batch=0;batch<batches;++batch) {
+                    double error_energy=0, energy=0;
+                    for (unsigned k=0;k<n;++k) {
+                        const auto i=std::size_t(batch)*n+k;
+                        const auto error=std::abs(std::complex<double>(actual[i].real,actual[i].imag)-expected[i]);
+                        if (!std::isfinite(error) || error>4*bound)
+                            throw std::runtime_error("FFT benchmark spectrum mismatch");
+                        error_energy+=error*error;
+                        energy+=std::norm(expected[i]);
+                    }
+                    if (error_energy>bound*bound*energy)
+                        throw std::runtime_error("FFT benchmark relative L2 mismatch");
+                }
+                return 0u;
+            });
+        };
+        constexpr auto direction=fft_direction::forward;
+        constexpr auto normalization=fft_normalization::none;
+        if (radix2) {
+            const radix2_fft_plan plan(n);
+            auto roots=foundation_upload(device,plan.coefficients());
+            if (n<=1024) {
+                measure("fft_radix2_local",0,[&] {
+                    gpu::fft_local(device,local,plan,roots.view(),x.matrix(layout),y.matrix(layout),
+                                   direction,normalization);
+                });
+            } else {
+                auto scratch=gpu::allocate<complex32>(device,count,memory::device);
+                measure("fft_radix2_staged",gpu::fft_staged_factors(plan).first,[&] {
+                    gpu::fft_staged(device,first,second,plan,roots.view(),x.matrix(layout),y.matrix(layout),
+                        scratch.matrix(layout),direction,normalization);
+                });
+            }
+        }
+        if (mixed_local) {
+            const mixed_radix_fft_plan plan(n);
+            auto roots=foundation_upload(device,plan.coefficients());
+            measure("fft_mixed_local",0,[&] {
+                gpu::fft_local(device,mixed,plan,roots.view(),x.matrix(layout),y.matrix(layout),
+                               direction,normalization);
+            });
+        }
+        if (pairs.size()) {
+            const staged_mixed_fft_plan initial(pairs.begin()->first,pairs.begin()->second);
+            auto roots=foundation_upload(device,initial.coefficients());
+            auto scratch=gpu::allocate<complex32>(device,count,memory::device);
+            for (auto factors:pairs) {
+                const staged_mixed_fft_plan plan(factors.first,factors.second);
+                if (plan.length()!=n) throw std::invalid_argument("invalid benchmark factor pair");
+                measure("fft_mixed_staged",factors.first,[&] {
+                    gpu::fft_staged(device,mixed_first,mixed_second,plan,roots.view(),
+                        x.matrix(layout),y.matrix(layout),scratch.matrix(layout),direction,normalization);
+                });
+            }
+        }
+        if (blue) {
+            const bluestein_fft_plan plan(n);
+            const auto convolution=plan.convolution_plan();
+            const auto m=convolution.length();
+            const bool staged=m>1024;
+            const auto host_chirp=plan.coefficients();
+            auto chirp=foundation_upload(device,host_chirp);
+            auto roots=foundation_upload(device,convolution.coefficients());
+            auto kernel=foundation_upload(device,plan.convolution_kernel(host_chirp));
+            auto spectrum=gpu::allocate<complex32>(device,m,memory::device);
+            const auto work_layout=staged?gpu::fft_bluestein_workspace(plan,batches):row_major_layout{0,m};
+            auto work=gpu::allocate<complex32>(device,work_layout.span_size(),memory::device);
+            auto scratch=gpu::allocate<complex32>(device,work_layout.span_size(),memory::device);
+            device.begin();
+            if (staged)
+                gpu::fft_staged(device,first,second,convolution,roots.view(),kernel.matrix({1,m}),
+                    spectrum.matrix({1,m}),scratch.matrix({1,m}),direction,normalization);
+            else
+                gpu::fft_local(device,local,convolution,roots.view(),kernel.matrix({1,m}),
+                               spectrum.matrix({1,m}),direction,normalization);
+            device.submit();
+            if (staged) {
+                measure("fft_bluestein_staged",m,[&] {
+                    gpu::fft_bluestein_staged(device,prepare,product,finish,first,second,plan,
+                        chirp.view(),roots.view(),spectrum.view(),x.matrix(layout),y.matrix(layout),
+                        work.matrix(work_layout),scratch.matrix(work_layout),direction,normalization);
+                });
+            } else {
+                measure("fft_bluestein_local",m,[&] {
+                    gpu::fft_bluestein_local(device,blue_local,plan,chirp.view(),roots.view(),
+                        spectrum.view(),x.matrix(layout),y.matrix(layout),direction,normalization);
+                });
+            }
+        }
+    };
+    for (unsigned n:{32u,256u,512u,1024u})
+        for (unsigned batches:{1u,64u}) run(n,batches,true,true,true,{});
+    for (unsigned n:{60u,125u,243u,625u,900u,1000u})
+        for (unsigned batches:{1u,64u}) run(n,batches,false,true,true,{});
+    for (unsigned batches:{1u,8u}) {
+        run(2700,batches,false,false,true,{{45,60},{60,45}});
+        run(10125,batches,false,false,true,{{81,125},{125,81}});
+        run(96000,batches,false,false,true,{{256,375},{375,256}});
+        run(2048,batches,true,false,false,{{32,64}});
+        run(65536,batches,true,false,false,{{256,256}});
+    }
+    run(1000000,1,false,false,false,{{1000,1000}});
+    run(1048576,1,true,false,false,{{1024,1024}});
+    for (unsigned n:{127u,509u,521u,2053u,65521u})
+        for (unsigned batches:{1u,8u}) run(n,batches,false,false,true,{});
+    run(524287,1,false,false,true,{});
 }
 
 template<class Device>
@@ -1090,14 +1251,16 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
 }
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,20> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex",
+    constexpr std::array<std::string_view,21> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
         "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
               << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
-    if (suite == "complex") {
+    if (suite == "fourier") {
+        benchmark_fourier(device,shaders);
+    } else if (suite == "complex") {
         benchmark_complex(device,shaders);
     } else if (suite == "campaign") {
         for (std::string_view part : {"all", "iterative-phases", "sparse-irregular",

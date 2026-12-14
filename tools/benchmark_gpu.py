@@ -77,6 +77,43 @@ BANDWIDTH_CASES = {
     for n in (65536, 1048576, 8388608, 65535*256)
 }
 
+def fourier_blue_case(n, batches):
+    m = 1 << (2*n - 2).bit_length()
+    return ("fft_bluestein_local" if m <= 1024 else "fft_bluestein_staged", n, batches, m, 0)
+
+
+FOURIER_CASES = {
+    (op, n, batches, 0, 0)
+    for n in (32, 256, 512, 1024)
+    for batches in (1, 64)
+    for op in ("fft_radix2_local", "fft_mixed_local")
+} | {
+    ("fft_mixed_local", n, batches, 0, 0)
+    for n in (60, 125, 243, 625, 900, 1000)
+    for batches in (1, 64)
+} | {
+    fourier_blue_case(n, batches)
+    for n in (32, 256, 512, 1024, 60, 125, 243, 625, 900, 1000)
+    for batches in (1, 64)
+} | {
+    ("fft_mixed_staged", n, batches, first, 0)
+    for n, factors in ((2700, (45, 60)), (10125, (81, 125)), (96000, (256, 375)),
+                       (2048, (32,)), (65536, (256,)))
+    for batches in (1, 8) for first in factors
+} | {
+    ("fft_radix2_staged", n, batches, first, 0)
+    for n, first in ((2048, 32), (65536, 256)) for batches in (1, 8)
+} | {
+    fourier_blue_case(n, batches)
+    for n in (2700, 10125, 96000, 127, 509, 521, 2053, 65521)
+    for batches in (1, 8)
+} | {
+    ("fft_mixed_staged", 1000000, 1, 1000, 0),
+    ("fft_mixed_staged", 1048576, 1, 1024, 0),
+    ("fft_radix2_staged", 1048576, 1, 1024, 0),
+    fourier_blue_case(524287, 1)
+}
+
 COMPLEX_CASES = {
     (op, n, 1, 0, variant)
     for n in (1024, 65536, 1048576, 8388608)
@@ -191,6 +228,7 @@ FOUNDATION_SUITES = {
     "radix-diagnostic": {case[0] for case in RADIX_DIAGNOSTIC_CASES},
     "bandwidth": {case[0] for case in BANDWIDTH_CASES},
     "complex": {case[0] for case in COMPLEX_CASES},
+    "fourier": {case[0] for case in FOURIER_CASES},
     "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
@@ -209,7 +247,7 @@ FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in
 def foundation_cases(suite):
     if suite in COMPLETION_CASES:
         return COMPLETION_CASES[suite]
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 
