@@ -4,13 +4,19 @@
 
 namespace mathurgy::gpu {
 
-// Continuous periodic -Laplacian pseudoinverse. Periods are in logical
-// axis order. The zero mode is projected out; the solution has zero mean.
+enum class poisson_operator { continuous, centered_difference };
+
+// Periodic -Laplacian pseudoinverse for the continuous or second-order
+// centered-difference operator. Periods are in logical axis order.
+// The zero mode is projected out; the solution has zero mean.
 // The real diagonal is shared by all grids and follows the prepared
 // physical frequency order, including Hermitian packing.
 template<class Contiguous>
 std::vector<float> periodic_poisson_diagonal(const fft_grid_plan<Contiguous>& plan,
-                                             std::span<const double> periods) {
+                                             std::span<const double> periods,
+                                             poisson_operator op=poisson_operator::continuous) {
+    if (op!=poisson_operator::continuous && op!=poisson_operator::centered_difference)
+        throw std::invalid_argument("invalid periodic Poisson operator");
     const auto outer=plan.outer_plans();
     const auto rank=outer.size()+1;
     if (periods.size()!=rank) throw std::invalid_argument("invalid periodic domain rank");
@@ -26,7 +32,9 @@ std::vector<float> periodic_poisson_diagonal(const fft_grid_plan<Contiguous>& pl
         table.resize(bins);
         for (std::uint32_t k=1;k<bins;++k) {
             const auto magnitude=std::min(k,n-k);
-            const double wave=2.0*std::numbers::pi_v<double>*magnitude/periods[a];
+            const double wave=op==poisson_operator::continuous
+                ?2.0*std::numbers::pi_v<double>*magnitude/periods[a]
+                :2.0*n*std::sin(std::numbers::pi_v<double>*magnitude/n)/periods[a];
             table[k]=wave*wave;
             if (!(table[k]>0.0) || !std::isfinite(table[k]))
                 throw std::invalid_argument("periodic wave number exceeds preparation range");

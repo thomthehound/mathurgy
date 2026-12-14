@@ -51,6 +51,9 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 
 ## T3 — Structured fields and spatial computation
 
+- [x] Qualify x-contiguous pitched field views and anisotropic resident FP32 negative Laplacian on both GPUs, including periodic and zero exterior boundaries, partial tiles and storage guards.
+- [ ] Qualify centered-difference spectral Poisson reference and its resident spatial residual.
+
 - [ ] Establish only the multidimensional view, pitch, indexing, boundary and halo contracts required by field and transform workloads. Represent logical extents separately from allocation and storage layout.
 - [ ] Resident local stencils, periodic and explicit nonperiodic boundary conditions, separable basis actions, grouped/depthwise spatial contractions and quantized spatial contraction with stated accumulator, rounding and saturation behavior.
 - [ ] Block-sparse contraction with reusable topology and independently refreshed coefficients; compare directly against dense and scalar sparse representations including setup and memory costs.

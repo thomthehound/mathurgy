@@ -1,5 +1,6 @@
 #pragma once
 #include <mathurgy/gpu/spectral.hpp>
+#include <mathurgy/gpu/field.hpp>
 #include <mathurgy/gpu/storage.hpp>
 #include <array>
 #include <numeric>
@@ -12,7 +13,7 @@ namespace mathurgy::qualification {
 // Anisotropic periodic manufactured solutions, including a constant-only
 // source, nonzero means, oblique modes and Nyquist modes. Both transforms
 // and the diagonal application remain in one resident command sequence.
-template<class Device,class Run>
+template<gpu::poisson_operator Operator=gpu::poisson_operator::continuous,class Device,class Run>
 void exercise_periodic_poisson(Device& device,const std::filesystem::path& shaders,
                                std::span<const unsigned> lengths,std::span<const double> periods,
                                std::span<const unsigned> schedules,unsigned batches,Run run) {
@@ -42,8 +43,14 @@ void exercise_periodic_poisson(Device& device,const std::filesystem::path& shade
                   extent>4?(a%2?2:-2):0,
                   static_cast<int>(std::min(extent/2,16u))};
         for (unsigned j=0;j<3;++j) {
-            const double k=2.0*std::numbers::pi_v<double>*modes[a][j]/periods[a];
-            lambda[j]+=k*k;
+            if constexpr (Operator==gpu::poisson_operator::centered_difference) {
+                const double angle=2.0*std::numbers::pi_v<double>*modes[a][j]/extent;
+                const double inv_h=double(extent)/periods[a];
+                lambda[j]+=2.0*(1.0-std::cos(angle))*inv_h*inv_h;
+            } else {
+                const double k=2.0*std::numbers::pi_v<double>*modes[a][j]/periods[a];
+                lambda[j]+=k*k;
+            }
         }
     }
     // Distinct mixtures on repeated invocations; the final grid in a
@@ -109,7 +116,7 @@ void exercise_periodic_poisson(Device& device,const std::filesystem::path& shade
         const gpu::fft_grid_plan<real_fft_plan> plan(real_fft_plan(n),axes,batches);
         const auto physical=plan.spectrum_layout();
         const row_major_layout spectrum{physical.rows,physical.cols,physical.cols+5};
-        const auto diagonal=gpu::periodic_poisson_diagonal(plan,periods);
+        const auto diagonal=gpu::periodic_poisson_diagonal(plan,periods,Operator);
         auto hd=gpu::allocate<float>(device,diagonal.size(),memory::upload);
         auto dd=gpu::allocate<float>(device,diagonal.size(),memory::device);
         std::vector<complex32> spectral_seed(cs+spectrum.span_size()+3,complex_guard),
@@ -167,7 +174,51 @@ void exercise_periodic_poisson(Device& device,const std::filesystem::path& shade
                 throw std::runtime_error("periodic Poisson storage guard modified");
             return 0u;
         };
-        run(schedule,prepare_source,prepare,record,verify);
+        if constexpr (Operator==gpu::poisson_operator::centered_difference) {
+            // Apply the independently implemented spatial operator to the
+            // resident solution. Reuse the consumed source allocation.
+            if (rank>3 || batches!=1)
+                throw std::invalid_argument("stencil cross-check requires one spatial field");
+            const field_layout layout{{n,rank>1?lengths[1]:1u,rank>2?lengths[2]:1u},
+                signal.row_stride,signal.row_stride*(rank>1?lengths[1]:1u)};
+            std::array<float,3> weights{};
+            for (std::size_t a=0;a<rank;++a) {
+                const double inv_h=double(lengths[a])/periods[a];
+                weights[a]=static_cast<float>(inv_h*inv_h);
+            }
+            auto lap=device.create_pipeline(gpu::kernel::negative_laplacian,shaders);
+            const auto record_checked=[&] {
+                record();
+                using enum field_boundary;
+                gpu::negative_laplacian(device,lap,
+                    gpu::field(du.view(start,layout.span_size()),layout),
+                    gpu::field(df.view(start,layout.span_size()),layout),
+                    weights,{periodic,periodic,periodic});
+            };
+            const auto verify_checked=[&] {
+                verify();
+                device.begin(); gpu::copy(device,df.view(),ru.view()); device.submit();
+                ru.read(observed);
+                double mean=0.0;
+                for (std::size_t i=0;i<cells;++i)
+                    mean+=source[start+i/n*signal.row_stride+i%n];
+                mean/=cells;
+                double residual=0.0,rhs_energy=0.0;
+                for (std::size_t i=0;i<cells;++i) {
+                    const auto k=start+i/n*signal.row_stride+i%n;
+                    const double rhs=source[k]-mean,err=observed[k]-rhs;
+                    residual+=err*err; rhs_energy+=rhs*rhs;
+                    observed[k]=source[k];
+                }
+                if (!std::isfinite(residual) || residual>1e-8*(std::max)(1.0,rhs_energy) ||
+                    observed!=source)
+                    throw std::runtime_error("discrete Poisson spatial residual or guard mismatch");
+                return 0u;
+            };
+            run(schedule,prepare_source,prepare,record_checked,verify_checked);
+        } else {
+            run(schedule,prepare_source,prepare,record,verify);
+        }
     }
 }
 
@@ -188,6 +239,28 @@ void qualify_periodic_poisson(Device& device,const std::filesystem::path& shader
     constexpr double l1[]{3.5}, l2[]{2.0,5.0}, l3[]{2.0,3.5,7.0}, l4[]{2.0,4.0,3.0,5.0};
     constexpr unsigned s1[]{0}, s2[]{0,1}, s3[]{0,1,2,3}, s4[]{5};
     exercise(one,l1,s1); exercise(two,l2,s2); exercise(three,l3,s3); exercise(four,l4,s4);
+}
+
+template<class Device>
+void qualify_discrete_poisson(Device& device,const std::filesystem::path& shaders) {
+    const auto exercise=[&](std::span<const unsigned> lengths,std::span<const double> periods,
+                            std::span<const unsigned> schedules) {
+        exercise_periodic_poisson<gpu::poisson_operator::centered_difference>(
+            device,shaders,lengths,periods,schedules,1,
+            [&](unsigned schedule,auto prepare_source,auto prepare,auto record,auto verify) {
+                for (unsigned repetition=0;repetition<2;++repetition) {
+                    prepare_source(repetition); prepare(); device.begin(); record(); device.submit(); verify();
+                }
+                std::cout << "Discrete Poisson: rank " << lengths.size() << ", schedule " << schedule
+                          << ", manufactured solution and spatial residual passed\n";
+            });
+    };
+    constexpr unsigned singleton[]{1},one[]{15},two[]{12,25},three[]{32,15,8};
+    constexpr unsigned thin[]{8,1,15};
+    constexpr double l1[]{3.5},l2[]{2.0,5.0},l3[]{2.0,3.5,7.0};
+    constexpr unsigned s1[]{0},s2[]{0,1},s3[]{0,1,2,3};
+    exercise(singleton,l1,s1); exercise(one,l1,s1); exercise(two,l2,s2);
+    exercise(three,l3,s3); exercise(thin,l3,s3);
 }
 
 }
