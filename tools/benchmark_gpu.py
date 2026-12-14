@@ -17,7 +17,7 @@ CASES = set(itertools.product(
     ("fp16", "bf16", "fp32"), (1024, 65536, 1048576, 8388608),
     ("concentrated", "spread"), ("ordinary", "exact", "exact_round", "round_only")))
 SAMPLES = 3
-FOUNDATION_FIELDS = "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms".split(",")
+FOUNDATION_FIELDS = "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations".split(",")
 FOUNDATION_CASES = {
     (op, n, 1, 0, 0) for op in ("axpby", "dot") for n in (1024, 65536, 1048576, 8388608)
 } | {
@@ -35,6 +35,16 @@ FOUNDATION_CASES = {
     for width in (3, 17, 129) for lanes in (1, 8, 32, 128)
 } | {
     ("spmm", 1024, cols, width, 0) for cols in (16, 129, 257) for width in (3, 17)
+}
+FOUNDATION_CASES |= {
+    (op, n, n, 32, lanes) for op in ("cg", "pcg") for n in (1024, 32768, 65535)
+    for lanes in (1, 8, 128)
+} | {
+    (op, 1024, 1024, 32, 0) for op in ("cg", "pcg")
+} | {
+    ("cholesky", n, n, 0, 0) for n in (64, 256, 1024)
+} | {
+    ("cholesky_solve", n, cols, 0, 0) for n in (64, 256, 1024) for cols in (1, 32, 128)
 }
 
 MATRIX_FIELDS = "operation,rows,cols,inner,pattern,method,channels,scratch_bytes,sample,gpu_ms,wall_ms".split(",")
@@ -157,17 +167,19 @@ def summarize_foundation(stdout, directory, name):
             raise ValueError("malformed foundation sample")
         key = (row["operation"], *(int(row[f]) for f in FOUNDATION_FIELDS[1:5]))
         sample = int(row["sample"])
-        timings = tuple(float(row[f]) for f in FOUNDATION_FIELDS[6:])
+        timings = tuple(float(row[f]) for f in FOUNDATION_FIELDS[6:10])
+        iterations = int(row["iterations"])
         gpu, record, submit, wall = timings
         if (key not in FOUNDATION_CASES or not 0 <= sample < SAMPLES
                 or not all(map(math.isfinite, timings))
+                or (not 1 <= iterations <= key[3] if key[0] in ("cg", "pcg") else iterations != 0)
                 or gpu <= 0 or record < 0 or submit <= 0 or wall <= 0
                 or not math.isclose(record + submit, wall, rel_tol=1e-9, abs_tol=1e-9)):
             raise ValueError("invalid foundation sample")
         samples = groups.setdefault(key, {})
         if sample in samples:
             raise ValueError("duplicate foundation sample")
-        samples[sample] = timings
+        samples[sample] = (*timings, iterations)
     if set(groups) != FOUNDATION_CASES or any(len(s) != SAMPLES for s in groups.values()):
         raise ValueError("incomplete foundation benchmark matrix")
     (directory / (name + ".csv")).write_text("\n".join(data) + "\n", encoding="utf-8")
@@ -180,7 +192,8 @@ def summarize_foundation_runs(directory, name, runs):
         writer = csv.writer(out)
         writer.writerow((*FOUNDATION_FIELDS[:5], "runs", "samples", "gpu_median_ms",
                          "gpu_run_median_min_ms", "gpu_run_median_max_ms", "gpu_sample_min_ms",
-                         "gpu_sample_max_ms", "record_median_ms", "submit_wait_median_ms", "wall_median_ms"))
+                         "gpu_sample_max_ms", "record_median_ms", "submit_wait_median_ms", "wall_median_ms",
+                         "iterations_min", "iterations_max"))
         for key in sorted(FOUNDATION_CASES):
             groups = [list(run[key].values()) for run in runs]
             medians = [tuple(statistics.median(v[i] for v in group) for i in range(4)) for group in groups]
@@ -188,7 +201,8 @@ def summarize_foundation_runs(directory, name, runs):
             gpu = [m[0] for m in medians]
             writer.writerow((*key, len(runs), len(all_samples), statistics.median(gpu), min(gpu), max(gpu),
                              min(v[0] for v in all_samples), max(v[0] for v in all_samples),
-                             *(statistics.median(m[i] for m in medians) for i in (1, 2, 3))))
+                             *(statistics.median(m[i] for m in medians) for i in (1, 2, 3)),
+                             min(v[4] for v in all_samples), max(v[4] for v in all_samples)))
 
 
 def main():
