@@ -47,7 +47,11 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
             values[i]=0.5f*(a+b+rotate_minus_i(twiddle(a-b,i)));
         }
         else
-            values[i]=i<=length/2u?half_bin(source,i):conjugated(half_bin(source,length-i));
+        {
+            bool positive=i<=length/2u;
+            float2 z=half_bin(source,positive?i:length-i);
+            values[i]=positive?z:conjugated(z);
+        }
 #else
         if (even)
             values[i]=float2(input_values[source+2*i],input_values[source+2*i+1]);

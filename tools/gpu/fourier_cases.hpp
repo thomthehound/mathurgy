@@ -32,6 +32,7 @@ void qualify_fourier_case(Device& device, const Plan& plan, const char* name,
                 float(int(j%7)-3)/8.f,float(int(j%5)-2)/8.f};
     auto hx=gpu::allocate<complex32>(device,input.size(),memory::upload);
     auto hz=gpu::allocate<complex32>(device,seed.size(),memory::upload);
+    auto hi=gpu::allocate<complex32>(device,input.size(),memory::upload);
     auto hc=gpu::allocate<complex32>(device,plan.coefficient_count(),memory::upload);
     auto dx=gpu::allocate<complex32>(device,input.size(),memory::device);
     auto dy=gpu::allocate<complex32>(device,seed.size(),memory::device);
@@ -94,10 +95,10 @@ void qualify_fourier_case(Device& device, const Plan& plan, const char* name,
     }
     const auto roots=plan.coefficients();
     hx.write(input); hz.write(seed); hc.write(roots);
+    hi.write(std::vector<complex32>(input.size(),guard));
     device.begin();
     gpu::copy(device,hx.view(),dx.view());
     gpu::copy(device,hz.view(),dy.view());
-    gpu::copy(device,hx.view(),dz.view());
     gpu::copy(device,hc.view(),dc.view());
     device.submit();
     for (const auto normalization:{fft_normalization::none,fft_normalization::unitary,fft_normalization::by_length}) {
@@ -107,13 +108,14 @@ void qualify_fourier_case(Device& device, const Plan& plan, const char* name,
             normalization==fft_normalization::by_length?fft_normalization::none:fft_normalization::unitary;
         device.begin();
         gpu::copy(device,hz.view(),dy.view());
-        gpu::copy(device,hx.view(),dz.view());
         if (reuse_input && normalization==fft_normalization::unitary) {
+            gpu::copy(device,hx.view(),dz.view());
             transform(dz.matrix(a,start),dz.matrix(a,start),fft_direction::forward,normalization);
             transform(dz.matrix(a,start),dz.matrix(a,start),fft_direction::inverse,inverse_normalization);
             gpu::copy(device,dz.view(),rz.view());
             transform(dx.matrix(a,start),dy.matrix(b,start),fft_direction::forward,normalization);
         } else {
+            gpu::copy(device,hi.view(),dz.view());
             transform(dx.matrix(a,start),dy.matrix(b,start),fft_direction::forward,normalization);
             transform(dy.matrix(b,start),dz.matrix(a,start),fft_direction::inverse,inverse_normalization);
             gpu::copy(device,dz.view(),rz.view());
