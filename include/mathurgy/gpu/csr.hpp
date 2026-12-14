@@ -117,6 +117,15 @@ void spmv(Device& device, Pipeline& pipeline, Pipeline& fill, csr_view<float, st
     else device.dispatch(pipeline, {groups}, reads, writes, params);
 }
 
+// Use csr_spmv_adaptive for short-row populations with occasional long rows.
+// One group owns 128 rows; long rows use its full reduction width.
+template<class Device, class Pipeline, class Buffer>
+void spmv_adaptive(Device& device, Pipeline& pipeline, Pipeline& fill,
+                   csr_view<float, std::uint32_t, Buffer> matrix,
+                   buffer_view<float, Buffer> x, buffer_view<float, Buffer> y) {
+    spmv(device, pipeline, fill, matrix, x, y, nullptr, csr_row_lanes::scalar);
+}
+
 // Missing diagonal entries yield zero; duplicates are summed in CSR order.
 template<class Device, class Pipeline, class Buffer>
 void diagonal(Device& device, Pipeline& pipeline, Pipeline& fill,

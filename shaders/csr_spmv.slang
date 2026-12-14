@@ -14,6 +14,11 @@
 typealias ReductionValue = float;
 #include "row_reduce.slangh"
 
+#ifdef MATHURGY_CSR_ADAPTIVE
+groupshared uint long_count;
+groupshared uint long_rows[128];
+#endif
+
 float row_dot(uint row, uint local, uint width)
 {
     float sum = 0.0f;
@@ -41,6 +46,32 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     {
         sum = row_reduce(sum, lane.x, 128);
         if (lane.x == 0) dot_partials[group.x] = sum;
+    }
+#elif defined(MATHURGY_CSR_ADAPTIVE)
+    // Short rows stay scalar; outliers share the group without a global
+    // row permutation or a second output pass.
+    if (lane.x == 0) long_count = 0;
+    GroupMemoryBarrierWithGroupSync();
+    uint row = group.x * 128 + lane.x;
+    if (row < rows)
+    {
+        if (offsets[row+1] - offsets[row] <= 16)
+            output_values[row] = row_dot(row, 0, 1);
+        else
+        {
+            uint slot;
+            InterlockedAdd(long_count, 1u, slot);
+            long_rows[slot] = row;
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    for (uint i = 0; i < long_count; ++i)
+    {
+        uint long_row = long_rows[i];
+        float sum = row_reduce(row_dot(long_row, lane.x, 128), lane.x, 128);
+        if (lane.x == 0) output_values[long_row] = sum;
+        // The row leader must finish reading partials before they are reused.
+        if (i+1 < long_count) GroupMemoryBarrierWithGroupSync();
     }
 #else
     uint row_lanes = 1u << row_shift;

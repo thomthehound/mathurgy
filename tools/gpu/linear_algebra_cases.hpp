@@ -138,7 +138,7 @@ void qualify_diagonal_algebra(Device& device, const std::filesystem::path& shade
 template<class Device, class Pipeline>
 void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm,
                             gpu::gemm_pipelines<Pipeline>& gemm, Pipeline& spmv,
-                            Pipeline& column_partials, Pipeline& matrix_sum) {
+                            Pipeline& column_partials, Pipeline& matrix_sum, Pipeline& adaptive) {
     using gpu::memory;
     const auto start = device.storage_alignment() / sizeof(float);
     constexpr float guard = -12345.f;
@@ -163,7 +163,7 @@ void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm,
         for (unsigned row=0; row<m; ++row) {
             for (unsigned col=0; col<k; ++col) a[start+row*al.row_stride+col]=0;
             if (row%3 != 1)
-                for (unsigned j=0; j<k+2; ++j) {
+                for (unsigned j=0; j<(m==257 && row%5!=0 ? row%7 : k+2); ++j) {
                     const unsigned col=(j*17u+row)%k;
                     const float v=float(int(j%7)-3)/8;
                     columns.push_back(col); values.push_back(v);
@@ -238,10 +238,13 @@ void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm,
         check(rc,expected); check(rs,expected); check(ry,ev); check(rv,ev); check(rt,et);
         device.begin();
         gpu::copy(device,ht.view(),dt.view());
+        gpu::copy(device,hy.view(),dv.view());
+        gpu::spmv_adaptive(device,adaptive,gemm.fill,csr,dx.view(start,k),dv.view(start,m));
+        gpu::copy(device,dv.view(),rv.view());
         gpu::gemv_transpose_split(device,column_partials,matrix_sum,gemm.fill,da.matrix(al,start),
                                   dz.view(start,m),dt.view(start,k),partials.matrix(partial_layout));
         gpu::copy(device,dt.view(),rt.view()); device.submit();
-        check(rt,et);
+        check(rt,et); check(rv,ev);
 
         // An empty sparse domain and empty dense inner dimension overwrite
         // logical elements only, including the pitched output's guards.

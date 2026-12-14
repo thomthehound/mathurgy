@@ -301,7 +301,7 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
 
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,9> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "iterative", "direct", "iterative-phases"};
+    constexpr std::array<std::string_view,10> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "iterative", "direct", "iterative-phases", "sparse-irregular"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     using gpu::memory;
@@ -503,6 +503,38 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
             auto dc=gpu::allocate<float>(device,c.size(),memory::device);
             foundation_exact(device,fill,"spmm",n,cols,width,0,dc,c,[&] {
                 gpu::spmm(device,spmm,fill,matrix,db.matrix({n,cols}),dc.matrix({n,cols}));
+            });
+        }
+    }
+    if (suite == "sparse-irregular") {
+        auto adaptive = device.create_pipeline(gpu::kernel::csr_spmv_adaptive,shaders);
+        for (unsigned n : {32768u,65535u}) for (unsigned pattern : {0u,1u,2u}) {
+            std::vector<std::uint32_t> offsets(n+1),indices;
+            std::vector<float> values,x(n),expected(n);
+            for (unsigned i=0;i<n;++i) x[i]=float(int(i%13)-6);
+            for (unsigned r=0;r<n;++r) {
+                const unsigned width = pattern==0 ? (r%127==0 ? 1024u : r%9) :
+                    pattern==1 ? ((r/128)%8==0 ? 129u : r%8) : (r%2 ? 129u : 0u);
+                for (unsigned j=0;j<width;++j) {
+                    const auto col=(r*17u+j*31u)%n;
+                    const float v=float(int((r+j)%7)-3);
+                    indices.push_back(col); values.push_back(v);
+                    expected[r]+=v*x[col];
+                }
+                offsets[r+1]=static_cast<std::uint32_t>(indices.size());
+            }
+            gpu::validate_csr(n,n,offsets,indices);
+            auto o=foundation_upload(device,offsets),i=foundation_upload(device,indices);
+            auto v=foundation_upload(device,values),dx=foundation_upload(device,x);
+            auto dy=gpu::allocate<float>(device,n,memory::device);
+            const gpu::csr_view matrix(n,o.view(),i.view(),v.view());
+            for (auto schedule : {gpu::csr_row_lanes::scalar,gpu::csr_row_lanes::eight,
+                                  gpu::csr_row_lanes::thirty_two,gpu::csr_row_lanes::workgroup})
+                foundation_exact(device,fill,"spmv_irregular",n,n,pattern,static_cast<unsigned>(schedule),dy,expected,[&] {
+                    gpu::spmv(device,spmv,fill,matrix,dx.view(),dy.view(),nullptr,schedule);
+                });
+            foundation_exact(device,fill,"spmv_irregular",n,n,pattern,0,dy,expected,[&] {
+                gpu::spmv_adaptive(device,adaptive,fill,matrix,dx.view(),dy.view());
             });
         }
     }

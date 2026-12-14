@@ -200,6 +200,8 @@ Dense matrices use a pitched matrix view and the `gemv_fp32` pipeline instead. O
 
 The caller retains the collection, borrowed pipelines, buffers and solver through completion. See the installed consumer fixture for upload, readback and convergence checks.
 
+For SpMV with predominantly short rows and occasional long outliers, `spmv_adaptive` uses the `csr_spmv_adaptive` pipeline. It groups short rows and cooperatively processes long rows without repacking or global scratch. Fixed-width schedules remain available.
+
 The direct solver interface in `mathurgy/gpu/direct_solve.hpp` provides in-place lower Cholesky factorization, repeated SPD solves using the resident factor, and standalone lower/upper triangular solves with optional transposition. Both factor and RHS accept independent row pitches. A resident `uint32_t` status reports the first invalid pivot; `gpu::no_invalid_pivot` denotes success. Failed factorization does not regularize the input and suppresses subsequent solves using that status.
 
 The reusable CSR transpose interface in `mathurgy/gpu/csr_transpose.hpp` prepares transposed topology and a stable value permutation separately from numerical updates. Sorting workspace can be released after preparation completes. Values can be refreshed without repeating the sort.
@@ -285,5 +287,7 @@ Every sample checks numerical output. Preparation, allocation and validation are
 | `direct` | Cholesky factorization and repeated-factor solves, timed separately |
 
 The CSV `variant` identifies radix key width, GEMV orientation (0/1), CSR lanes per row or dense CG/PCG (0). For CSR contractions, `inner` is stored entries per row; for CG/PCG it is the recording budget. Completed iterations are reported separately from terminal slots.
+
+The separate `sparse-irregular` suite compares four fixed-width SpMV schedules with the adaptive schedule (variant 0). Its `inner` field identifies isolated long rows (0), clustered long rows (1), or alternating empty and long rows (2).
 
 The separate `iterative-phases` suite measures initialization, one active iteration and 32 terminal slots independently. Each phase validates the initial state, the first iteration against an independent reference, or exact preservation of terminal state and solution. The iteration field counts completed iterations in the measured interval. This suite is excluded from `all` to preserve baseline compatibility.
