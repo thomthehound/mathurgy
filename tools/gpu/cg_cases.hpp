@@ -17,15 +17,25 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline>& kernels, Pipeline& 
         auto rows = device.allocate(sizeof(gpu::groups), memory::device, gpu::buffer_usage::indirect);
         auto tiles = device.allocate(sizeof(gpu::groups), memory::device, gpu::buffer_usage::indirect);
         auto tail = device.allocate(sizeof(gpu::groups), memory::device, gpu::buffer_usage::indirect);
-        struct phase_case { unsigned phase; float value; bool running; };
+        struct phase_case { unsigned phase; float value; bool running; float coefficient; };
         constexpr phase_case cases[]{
-            {0, 4.f, true}, {1, 0.f, false}, {1, 2.f, false},
-            {0, 4.f, true}, {1, 2.f, true}, {2, 0.f, false}, {0, 0.f, false}};
-        std::vector<decltype(scalar)> uploads, snapshots;
+            {0, 4.f, true, 0.f}, {1, 0.f, false, 0.f}, {1, 2.f, false, 0.f},
+            {0, 4.f, true, 0.f}, {1, 2.f, true, 2.f}, {2, 0.f, false, 2.f},
+            {0, 0.f, false, 0.f},
+            {0, 54768672.f, true, 0.f}, {1, 54768672.f, true, 1.f},
+            {2, 54768672.f, true, 1.f},
+            {0, 1.f, true, 0.f}, {1, 3.f, true, 1.f/3.f}, {2, 3.f, true, 3.f},
+            {0, 7.f, true, 0.f}, {1, 11.f, true, 7.f/11.f}, {2, 11.f, true, 11.f/7.f},
+            {0, 0x1.fffffep-126f, true, 0.f}, {1, 0x1.fffffep+0f, true, 0x1p-126f},
+            {0, 0x1.fffffep-126f, true, 0.f}, {1, 2.f, true, 0x1p-126f},
+            {0, 0x1p-126f, true, 0.f}, {1, 2.f, false, 0.f},
+            {0, 0x1.fffffep+127f, true, 0.f}, {1, 0.5f, false, 0.f}};
+        std::vector<decltype(scalar)> uploads, snapshots, states;
         for (const auto& c : cases) {
             auto upload = device.allocate(4, memory::upload);
             upload.write(std::as_bytes(std::span(&c.value, 1)));
             uploads.push_back(std::move(upload));
+            states.push_back(device.allocate(sizeof(iteration_state), memory::readback));
             for (unsigned i = 0; i < 3; ++i)
                 snapshots.push_back(device.allocate(sizeof(gpu::groups), memory::readback));
         }
@@ -38,9 +48,14 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline>& kernels, Pipeline& 
             device.copy(rows, snapshots[3*i]);
             device.copy(tiles, snapshots[3*i+1]);
             device.copy(tail, snapshots[3*i+2]);
+            device.copy(state, states[i]);
         }
         device.submit();
         for (unsigned i = 0; i < std::size(cases); ++i) {
+            iteration_state observed{};
+            states[i].read(std::as_writable_bytes(std::span(&observed, 1)));
+            if (observed.coefficient != cases[i].coefficient)
+                throw std::runtime_error("CG scalar coefficient mismatch");
             const std::array<std::uint32_t, 3> full{1025, 5, 1};
             for (unsigned j = 0; j < full.size(); ++j) {
                 std::array<std::uint32_t, 3> packet{};
@@ -49,7 +64,7 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline>& kernels, Pipeline& 
                     throw std::runtime_error("CG dispatch packet mismatch");
             }
         }
-        std::cout << "CG dispatch packets: full/zero grids and reinitialization passed\n";
+        std::cout << "CG scalar coefficients and dispatch packets: exact ratios, breakdown, full/zero grids and reinitialization passed\n";
     }
     struct fixture { unsigned n; float diagonal; bool exact_initial, limited; };
     for (const auto test : {fixture{1,4,false,false}, fixture{17,4,false,false},

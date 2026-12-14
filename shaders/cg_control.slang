@@ -25,6 +25,50 @@ bool nonnegative_finite(float value)
     return asuint(value) < 0x7f800000u || asuint(value) == 0x80000000u;
 }
 
+// Round positive normal binary32 operands to a nearest-even normal quotient.
+// Out-of-range results cannot advance the recurrence; retain the boundary
+// rounding that can produce the smallest normal value.
+// Three radix-256 steps produce 24 fractional bits and an exact remainder.
+// The remainder is smaller than a 24-bit divisor, so each step fits uint32.
+float positive_ratio_rne(float numerator, float denominator)
+{
+    uint a = asuint(numerator), b = asuint(denominator);
+    int exponent = int(a >> 23) - int(b >> 23) + 127;
+    uint x = (a & 0x7fffffu) | 0x800000u;
+    uint y = (b & 0x7fffffu) | 0x800000u;
+    if (x < y)
+    {
+        x <<= 1;
+        --exponent;
+    }
+    if (exponent > 254) return asfloat(0x7f800000u);
+    if (exponent < 0) return 0.0f;
+
+    uint remainder = x - y, quotient = 1;
+    [unroll]
+    for (uint i = 0; i < 3; ++i)
+    {
+        uint dividend = remainder << 8;
+        uint digit = dividend / y;
+        remainder = dividend - digit * y;
+        quotient = (quotient << 8) | digit;
+    }
+
+    uint shift = exponent == 0 ? 2u : 1u;
+    uint halfway = 1u << (shift - 1);
+    uint discarded = quotient & ((halfway << 1) - 1u);
+    uint rounded = quotient >> shift;
+    rounded += uint(discarded > halfway ||
+        (discarded == halfway && (remainder != 0 || (rounded & 1u) != 0)));
+    return asfloat((uint(max(exponent, 1) - 1) << 23) + rounded);
+}
+
+bool positive_normal(float value)
+{
+    uint bits = asuint(value);
+    return bits >= 0x00800000u && bits < 0x7f800000u;
+}
+
 void advance()
 {
     float value = scalar_value[0];
@@ -36,7 +80,7 @@ void advance()
         state[3] = 0;
 #ifdef MATHURGY_PRECONDITIONED
         float rho = rho_value[0];
-        if (state[0] == 0 && (!nonnegative_finite(rho) || rho <= 0.0f))
+        if (state[0] == 0 && !positive_normal(rho))
             state[0] = 2;
         state[4] = asuint(rho);
 #endif
@@ -50,13 +94,13 @@ void advance()
     if (phase == 1)
     {
         // A positive curvature is required before modifying the solution.
-        if (!nonnegative_finite(value) || value <= 0.0f)
+        if (!positive_normal(rho) || !positive_normal(value))
         {
             state[0] = 2;
             return;
         }
-        float alpha = rho / value;
-        if (!nonnegative_finite(alpha) || alpha <= 0.0f)
+        float alpha = positive_ratio_rne(rho, value);
+        if (!positive_normal(alpha))
         {
             state[0] = 2;
             return;
@@ -80,17 +124,22 @@ void advance()
     }
 #ifdef MATHURGY_PRECONDITIONED
     float next_rho = rho_value[0];
-    if (!nonnegative_finite(next_rho) || next_rho <= 0.0f)
+    if (!positive_normal(next_rho))
     {
         state[0] = 2;
         return;
     }
     state[4] = asuint(next_rho);
-    float beta = next_rho / rho;
+    float beta = positive_ratio_rne(next_rho, rho);
 #else
-    float beta = value / rho;
+    if (!positive_normal(value))
+    {
+        state[0] = 2;
+        return;
+    }
+    float beta = positive_ratio_rne(value, rho);
 #endif
-    if (!nonnegative_finite(beta) || beta <= 0.0f)
+    if (!positive_normal(beta))
     {
         state[0] = 2;
         return;

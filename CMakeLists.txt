@@ -203,11 +203,6 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
         if(shader MATCHES "^(pack|unpack)_(fp16|bf16)$" OR shader MATCHES "^dot_(fp16|bf16)_fp32$")
             list(APPEND shader_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/shaders/narrow_conversion.slangh")
         endif()
-        set(fp_options)
-        # Recurrence coefficients and inverse diagonals retain division semantics.
-        if(shader MATCHES "^(cg_control|pcg_control|vector_reciprocal_fp32)$")
-            set(fp_options -fp-mode precise)
-        endif()
         set(dxil_defines ${defines})
         if(dxil_tile_${shader} STREQUAL "32")
             list(APPEND dxil_defines -DMATHURGY_REGISTER_BLOCKED=1)
@@ -218,7 +213,7 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
                 OUTPUT "${dxil}"
                 COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
                 COMMAND "${SLANGC_EXECUTABLE}" "${source}" ${dxil_defines} -entry main -stage compute
-                        -target dxil -profile "${MATHURGY_DXIL_PROFILE}" ${fp_options} -o "${dxil}"
+                        -target dxil -profile "${MATHURGY_DXIL_PROFILE}" -o "${dxil}"
                 DEPENDS ${shader_dependencies} "${kernel_catalog}"
                 VERBATIM)
             list(APPEND dxil_outputs "${dxil}")
@@ -232,7 +227,7 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
                 OUTPUT "${spirv}"
                 COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
                 COMMAND "${SLANGC_EXECUTABLE}" "${source}" ${defines} -entry main -stage compute
-                        -target spirv -profile spirv_1_5 ${fp_options} -o "${spirv}"
+                        -target spirv -profile spirv_1_5 -o "${spirv}"
                 DEPENDS ${shader_dependencies} "${kernel_catalog}"
                 VERBATIM)
             list(APPEND spirv_outputs "${spirv}")

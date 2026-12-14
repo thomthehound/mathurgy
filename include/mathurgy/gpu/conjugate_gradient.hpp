@@ -54,6 +54,8 @@ struct diagonal_preconditioner {
 // The caller owns the iteration budget (at most UINT32_MAX completed iterations)
 // and submission/completion policy. Ordinary FP32 arithmetic requires finite
 // normal or zero inputs and no overflow or nonzero subnormal intermediates.
+// Positive normal recurrence coefficients are rounded to nearest-even;
+// nonnormal or nonpositive recurrence ratios cause breakdown.
 template<class Device, class Pipeline, class Matrix>
 class conjugate_gradient {
     using buffer = decltype(std::declval<Device&>().allocate(4, memory::device));
