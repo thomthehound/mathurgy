@@ -4,6 +4,7 @@
 #include <mathurgy/vk/runtime.hpp>
 #endif
 #include <mathurgy/gpu/gemm.hpp>
+#include <mathurgy/gpu/storage.hpp>
 #include <mathurgy/gpu/conjugate_gradient.hpp>
 #include <mathurgy/gpu/reduction.hpp>
 #include <array>
@@ -49,65 +50,76 @@ int main(int argc, char** argv) {
                 expected_sum += float(sum);
             }
         const auto upload = [&](const auto& values) {
-            const auto bytes = std::as_bytes(std::span(values));
-            auto storage = device.allocate(bytes.size(), memory::upload);
-            storage.write(bytes);
+            using T = typename std::decay_t<decltype(values)>::value_type;
+            auto storage = gpu::allocate<T>(device, values.size(), memory::upload);
+            storage.write(values);
             return storage;
         };
         auto ha = upload(a), hb = upload(b);
-        auto da = device.allocate(ha.size(), memory::device);
-        auto db = device.allocate(hb.size(), memory::device);
-        auto dc = device.allocate(expected.size() * sizeof(float), memory::device);
-        auto total = device.allocate(sizeof(float), memory::device);
-        auto read_matrix = device.allocate(dc.size(), memory::readback);
-        auto read_total = device.allocate(total.size(), memory::readback);
+        auto da = gpu::allocate<float>(device, ha.size(), memory::device);
+        auto db = gpu::allocate<float>(device, hb.size(), memory::device);
+        auto dc = gpu::allocate<float>(device, expected.size(), memory::device);
+        auto total = gpu::allocate<float>(device, 1, memory::device);
+        auto read_matrix = gpu::allocate<float>(device, dc.size(), memory::readback);
+        auto read_total = gpu::allocate<float>(device, 1, memory::readback);
+        auto read_window = gpu::allocate<float>(device, 3, memory::readback);
+        try {
+            (void)gpu::allocate<float>(device,
+                (std::numeric_limits<std::size_t>::max)() / sizeof(float) + 2, memory::device);
+            throw std::runtime_error("typed allocation accepted overflowing extent");
+        } catch (const std::length_error&) {
+        }
         gpu::sum32 sum(device, d.rows * d.cols);
 
         device.begin();
-        device.copy(ha, da);
-        device.copy(hb, db);
+        gpu::copy(device, ha.view(), da.view());
+        gpu::copy(device, hb.view(), db.view());
         gpu::gemm(device, gemm,
-            gpu::matrix<float>(da, {d.rows, d.inner, a_pitch}),
-            gpu::matrix<float>(db, {d.inner, d.cols}),
-            gpu::matrix<float>(dc, {d.rows, d.cols}));
-        sum.record(cg.reduce, fill, gpu::view<float>(dc, 0, expected.size()), gpu::view<float>(total, 0, 1));
-        device.copy(dc, read_matrix);
-        device.copy(total, read_total);
+            da.matrix({d.rows, d.inner, a_pitch}),
+            db.matrix({d.inner, d.cols}),
+            dc.matrix({d.rows, d.cols}));
+        sum.record(cg.reduce, fill, dc.view(), total.view());
+        gpu::copy(device, dc.view(), read_matrix.view());
+        gpu::copy(device, dc.view(1, 3), read_window.view());
+        gpu::copy(device, total.view(), read_total.view());
         device.submit();
 
         std::array<float, 1> observed{};
-        read_matrix.read(std::as_writable_bytes(std::span(actual)));
-        read_total.read(std::as_writable_bytes(std::span(observed)));
-        if (actual != expected || observed[0] != expected_sum)
+        std::array<float, 3> window{};
+        read_matrix.read(actual);
+        read_total.read(observed);
+        read_window.read(window);
+        if (actual != expected || observed[0] != expected_sum ||
+            window != std::array{expected[1], expected[2], expected[3]})
             throw std::runtime_error("installed GPU contraction/reduction mismatch");
         std::cout << "Installed GPU consumer: exact dependent pitched GEMM and reduction passed\n";
 
         // The empty domain overwrites a nonzero resident scalar with the sum identity.
         const std::array<std::uint32_t, 2> empty_offsets{0, 0};
         auto he = upload(empty_offsets);
-        auto de = device.allocate(he.size(), memory::device);
-        auto read_seed = device.allocate(sizeof(float), memory::readback);
+        auto de = gpu::allocate<std::uint32_t>(device, he.size(), memory::device);
+        auto read_seed = gpu::allocate<float>(device, 1, memory::readback);
         device.begin();
-        device.copy(he, de);
-        gpu::fill32(device, segmented.fill, gpu::view<float>(total, 0, 1), 12345.f);
-        device.copy(total, read_seed);
-        gpu::segmented_sum(device, segmented, gpu::view<float>(dc, 0, 0),
-            gpu::view<std::uint32_t>(de, 0, 2), gpu::view<float>(total, 0, 1));
-        device.copy(total, read_total);
+        gpu::copy(device, he.view(), de.view());
+        gpu::fill32(device, segmented.fill, total.view(), 12345.f);
+        gpu::copy(device, total.view(), read_seed.view());
+        gpu::segmented_sum(device, segmented, dc.view(0, 0),
+            de.view(), total.view());
+        gpu::copy(device, total.view(), read_total.view());
         device.submit();
-        read_total.read(std::as_writable_bytes(std::span(observed)));
+        read_total.read(observed);
         std::array<float, 1> seed{};
-        read_seed.read(std::as_writable_bytes(std::span(seed)));
+        read_seed.read(seed);
         if (seed[0] != 12345.f || observed[0] != 0.f)
             throw std::runtime_error("installed fill/empty segmented sum mismatch");
 
         gpu::sum32 empty_sum(device, 0);
         device.begin();
-        gpu::fill32(device, fill, gpu::view<float>(total, 0, 1), 12345.f);
-        empty_sum.record(cg.reduce, fill, gpu::view<float>(dc, 0, 0), gpu::view<float>(total, 0, 1));
-        device.copy(total, read_total);
+        gpu::fill32(device, fill, total.view(), 12345.f);
+        empty_sum.record(cg.reduce, fill, dc.view(0, 0), total.view());
+        gpu::copy(device, total.view(), read_total.view());
         device.submit();
-        read_total.read(std::as_writable_bytes(std::span(observed)));
+        read_total.read(observed);
         if (observed[0] != 0.f) throw std::runtime_error("installed empty sum mismatch");
 
         // Solve a diagonal system across a reduction tile boundary.
@@ -128,34 +140,34 @@ int main(int argc, char** argv) {
             data.push_back(T{12345});
             return data;
         };
-        auto ho = upload(guarded(offsets)), hc = upload(guarded(columns)), hv = upload(guarded(values)),
-             hr = upload(guarded(rhs)), hx = upload(guarded(x));
-        auto o = device.allocate(ho.size(), memory::device);
-        auto c = device.allocate(hc.size(), memory::device);
-        auto v = device.allocate(hv.size(), memory::device);
-        auto r = device.allocate(hr.size(), memory::device);
-        auto dx = device.allocate(hx.size(), memory::device);
-        auto rx = device.allocate(hx.size(), memory::readback);
+        auto ho = upload(guarded(offsets)), hc = upload(guarded(columns));
+        auto hv = upload(guarded(values)), hr = upload(guarded(rhs)), hx = upload(guarded(x));
+        auto o = gpu::allocate<std::uint32_t>(device, ho.size(), memory::device);
+        auto c = gpu::allocate<std::uint32_t>(device, hc.size(), memory::device);
+        auto v = gpu::allocate<float>(device, hv.size(), memory::device);
+        auto r = gpu::allocate<float>(device, hr.size(), memory::device);
+        auto dx = gpu::allocate<float>(device, hx.size(), memory::device);
+        auto rx = gpu::allocate<float>(device, hx.size(), memory::readback);
         auto rs = device.allocate(sizeof(iteration_state), memory::readback);
-        const gpu::csr_view matrix(n, gpu::view<std::uint32_t>(o, start, n + 1),
-            gpu::view<std::uint32_t>(c, start, n), gpu::view<float>(v, start, n));
-        const auto rhs_view = gpu::view<float>(r, start, n);
-        gpu::conjugate_gradient solver(device, cg, matrix, 0.f, gpu::view<float>(dx, start, n));
+        const gpu::csr_view matrix(n, o.view(start, n + 1), c.view(start, n), v.view(start, n));
+        const auto rhs_view = r.view(start, n);
+        gpu::conjugate_gradient solver(device, cg, matrix, 0.f, dx.view(start, n));
         device.begin();
-        device.copy(ho, o); device.copy(hc, c); device.copy(hv, v);
-        device.copy(hr, r); device.copy(hx, dx);
+        gpu::copy(device, ho.view(), o.view()); gpu::copy(device, hc.view(), c.view());
+        gpu::copy(device, hv.view(), v.view()); gpu::copy(device, hr.view(), r.view());
+        gpu::copy(device, hx.view(), dx.view());
         solver.record_init(rhs_view);
         for (unsigned i = 0; i < 3; ++i) solver.record_step();
-        solver.record_residual_sq(rhs_view, gpu::view<float>(total, 0, 1));
-        device.copy(dx, rx);
+        solver.record_residual_sq(rhs_view, total.view());
+        gpu::copy(device, dx.view(), rx.view());
         device.copy(solver.status_buffer(), rs);
-        device.copy(total, read_total);
+        gpu::copy(device, total.view(), read_total.view());
         device.submit();
         std::array<iteration_state, 1> state{};
         x.resize(start + n + 1);
-        rx.read(std::as_writable_bytes(std::span(x)));
+        rx.read(x);
         rs.read(std::as_writable_bytes(std::span(state)));
-        read_total.read(std::as_writable_bytes(std::span(observed)));
+        read_total.read(observed);
         if (x != guarded(solution) || state[0].status != iteration_status::residual_converged ||
             state[0].iterations != 1 || state[0].residual_squared != 0 || observed[0] != 0)
             throw std::runtime_error("installed GPU CG mismatch");

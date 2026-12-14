@@ -1,0 +1,55 @@
+#pragma once
+#include <mathurgy/gpu/matrix_view.hpp>
+#include <limits>
+#include <span>
+#include <utility>
+
+namespace mathurgy::gpu {
+
+// Owns native storage in units of its stored element representation.
+// Views borrow the native allocation; retain it unmoved through completion.
+template<class T, class Buffer>
+class typed_buffer {
+    static_assert(std::is_trivially_copyable_v<T> && !std::is_const_v<T> && !std::is_volatile_v<T>);
+    Buffer storage;
+
+    static std::size_t byte_count(std::size_t count) {
+        if (count > (std::numeric_limits<std::size_t>::max)() / sizeof(T))
+            throw std::length_error("typed allocation exceeds byte extent");
+        return count * sizeof(T);
+    }
+
+public:
+    template<class Device, class... Args>
+    explicit typed_buffer(Device& device, std::size_t count, memory kind, Args&&... args)
+        : storage(device.allocate(byte_count(count), kind, std::forward<Args>(args)...)) {}
+
+    std::size_t size() const noexcept { return storage.size() / sizeof(T); }
+    Buffer& native() noexcept { return storage; }
+
+    buffer_view<T, Buffer> view(std::size_t first, std::size_t count) {
+        return {storage, first, count};
+    }
+    buffer_view<T, Buffer> view() { return view(0, size()); }
+
+    matrix_view<T, Buffer> matrix(row_major_layout layout, std::size_t first = 0) {
+        return {storage, layout, first};
+    }
+
+    void write(std::span<const T> values) { storage.write(std::as_bytes(values)); }
+    void read(std::span<T> values) const { storage.read(std::as_writable_bytes(values)); }
+};
+
+template<class T, class Device, class... Args>
+auto allocate(Device& device, std::size_t count, memory kind, Args&&... args) {
+    using Buffer = decltype(device.allocate(std::size_t{}, kind, std::forward<Args>(args)...));
+    return typed_buffer<T, Buffer>(device, count, kind, std::forward<Args>(args)...);
+}
+
+// Both views describe the same stored representation; native copy enforces
+// equal byte extents, placement, alignment and recording requirements.
+template<class Device, class T, class Buffer>
+void copy(Device& device, buffer_view<T, Buffer> source, buffer_view<T, Buffer> destination) {
+    device.copy(source.bytes(), destination.bytes());
+}
+}
