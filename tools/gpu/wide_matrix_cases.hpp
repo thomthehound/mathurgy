@@ -3,6 +3,7 @@
 #include <chrono>
 #include <random>
 #include <iomanip>
+#include <optional>
 
 namespace mathurgy::qualification {
 
@@ -19,6 +20,9 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
     auto matrix = device.create_pipeline(byte_kernel, shaders);
     auto digits = device.create_pipeline(gpu::kernel::matrix_accumulate_digit, shaders);
     auto residues = device.create_pipeline(gpu::kernel::matrix_accumulate_residue, shaders);
+    std::optional<decltype(matrix)> fused;
+    if (byte_kernel == gpu::kernel::cooperative_int8_blocked)
+        fused.emplace(device.create_pipeline(gpu::kernel::wide_int15_cooperative, shaders));
     std::cout << std::setprecision(17)
               << "operation,rows,cols,inner,pattern,method,channels,scratch_bytes,sample,gpu_ms,wall_ms\n";
 
@@ -35,7 +39,8 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
                     b[k*d.cols+col] = pattern == 1 ? -16384 : pattern == 2 ? 16383 :
                         (k < d.inner/2 ? -16383 : 16383);
         }
-        std::vector<std::int64_t> expected(nc), actual(nc);
+        std::vector<std::int64_t> expected(nc);
+        std::vector<std::uint32_t> actual(2 * nc);
         for (unsigned row = 0; row < d.rows; ++row)
             for (unsigned k = 0; k < d.inner; ++k)
                 for (unsigned col = 0; col < d.cols; ++col)
@@ -47,12 +52,12 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
         auto output = device.allocate(nc*8ull, memory::device);
         auto readback = device.allocate(nc*8ull, memory::readback);
         auto seed = device.allocate(nc*8ull, memory::upload);
-        std::fill(actual.begin(), actual.end(), INT64_MIN);
+        std::fill(actual.begin(), actual.end(), 0x55555555u);
         seed.write(std::as_bytes(std::span(actual)));
         ha.write(std::as_bytes(std::span(a))); hb.write(std::as_bytes(std::span(b)));
         device.begin(); device.copy(ha, da); device.copy(hb, db); device.submit();
 
-        const auto measure = [&](const char* name, unsigned channels, std::size_t scratch, auto&& record) {
+        const auto measure = [&](const char* name, unsigned channels, std::size_t scratch, auto&& record, bool planar = false) {
             for (unsigned i = 0; i < 4; ++i) {
                 device.begin(); device.copy(seed, output); device.submit();
                 const auto start = clock::now();
@@ -63,7 +68,13 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
                     throw std::runtime_error("invalid wide matrix timing");
                 device.begin(); device.copy(output, readback); device.submit();
                 readback.read(std::as_writable_bytes(std::span(actual)));
-                if (actual != expected) throw std::runtime_error(std::string(name) + " exact matrix mismatch");
+                for (unsigned j = 0; j < nc; ++j) {
+                    const auto lo = actual[planar ? j : 2*j];
+                    const auto hi = actual[planar ? nc+j : 2*j+1];
+                    const auto bits = std::uint64_t(lo) | (std::uint64_t(hi) << 32);
+                    if (bits != static_cast<std::uint64_t>(expected[j]))
+                        throw std::runtime_error(std::string(name) + " exact matrix mismatch at " + std::to_string(j));
+                }
                 if (i != 0)
                     std::cout << "gemm," << d.rows << ',' << d.cols << ',' << d.inner << ',' << pattern
                               << ',' << name << ',' << channels << ',' << scratch << ',' << i-1
@@ -86,6 +97,15 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
         {
             auto a0 = device.allocate(na, memory::device), a1 = device.allocate(na, memory::device);
             auto b0 = device.allocate(nb, memory::device), b1 = device.allocate(nb, memory::device);
+            if (fused) {
+                measure("digits_fused", 4, 2ull*(na+nb), [&] {
+                    pack(da,a0,na,0,0); pack(da,a1,na,0,1);
+                    pack(db,b0,nb,0,0); pack(db,b1,nb,0,1);
+                    buffer* reads[]{&a0,&a1,&b0,&b1};
+                    buffer* writes[]{&output};
+                    device.dispatch(*fused,{d.cols/16,d.rows/16},reads,writes,{d.rows,d.cols,d.inner,0});
+                }, true);
+            }
             auto partial = device.allocate(nc*4ull, memory::device);
             measure("digits", 4, 2ull*(na+nb)+4ull*nc, [&] {
                 pack(da,a0,na,0,0); pack(da,a1,na,0,1);

@@ -19,6 +19,7 @@ CASES = set(itertools.product(
 SAMPLES = 3
 MATRIX_FIELDS = "operation,rows,cols,inner,pattern,method,channels,scratch_bytes,sample,gpu_ms,wall_ms".split(",")
 MATRIX_CASES = set()
+FUSED_CASES = set()
 for rows, cols, inner, pattern in (
         *((32, 32, 128, p) for p in range(4)),
         (64, 96, 128, 0), (256, 256, 512, 0), (512, 512, 512, 0),
@@ -30,14 +31,15 @@ for rows, cols, inner, pattern in (
         product *= modulus
         if product > 2 * inner * 16384**2:
             break
+    FUSED_CASES.add((rows, cols, inner, pattern, "digits_fused", 4, 2*inputs))
     for method, count, scratch in (("scalar", 1, 0), ("digits", 4, 2*inputs+plane),
                                     ("crt", channels, inputs+plane)):
         MATRIX_CASES.add((rows, cols, inner, pattern, method, count, scratch))
 
 
-def summarize(stdout, directory, backend, matrix=False):
+def summarize(stdout, directory, backend, matrix=False, cooperative=False):
     fields = MATRIX_FIELDS if matrix else FIELDS
-    cases = MATRIX_CASES if matrix else CASES
+    cases = (MATRIX_CASES | FUSED_CASES if cooperative else MATRIX_CASES) if matrix else CASES
     lines = stdout.read_text(encoding="utf-8").splitlines()
     header = ",".join(fields)
     start = lines.index(header)
@@ -82,7 +84,7 @@ def summarize_runs(directory, backend, runs, matrix=False):
                          "gpu_median_ms", "gpu_run_median_min_ms", "gpu_run_median_max_ms",
                          "gpu_sample_min_ms", "gpu_sample_max_ms", "wall_median_ms",
                          "gproducts_per_s", *(() if matrix else ("max_abs_error",))))
-        for key in sorted(MATRIX_CASES if matrix else CASES):
+        for key in sorted(runs[0]):
             groups = [list(run[key].values()) for run in runs]
             gpu = [statistics.median(v[0] for v in group) for group in groups]
             wall = [statistics.median(v[1] for v in group) for group in groups]
@@ -135,7 +137,7 @@ def main():
         result = run_stage(name, command, directory, args.timeout, os.environ.copy())
         if benchmark and result["passed"]:
             try:
-                groups = summarize(directory / result["stdout"], directory, name, matrix)
+                groups = summarize(directory / result["stdout"], directory, name, matrix, cooperative)
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"
             except (OSError, ValueError, KeyError) as exc:

@@ -42,7 +42,7 @@ To measure the same decomposition and reconstruction with native cooperative INT
 python tools/benchmark_gpu.py --experiment wide-matrix-cooperative
 ```
 
-This separate experiment enables the optional matrix shaders and requires physical cooperative INT8 support. It retains the same scalar baseline, input sets, output contract and scratch accounting; only the byte contraction changes.
+This separate experiment enables the optional matrix shaders and requires physical cooperative INT8 support. It retains the same scalar baseline, input sets, exact numerical contract and scratch accounting. The streamed byte and CRT methods use the blocked cooperative contraction. The additional fused byte method retains three INT32 coefficients per 16x16 subgroup tile, combines the cross products in one coefficient, and reconstructs the exact low and high words before storing them in two contiguous INT32 planes. It uses the same four packed operand planes but no intermediate result plane. The planar result occupies the same number of bytes as interleaved INT64; verification reads both layouts according to their contracts. The experiment does not measure a subsequent conversion to interleaved storage.
 
 ## Numerical studies
 
