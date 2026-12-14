@@ -118,8 +118,8 @@ void spmv(Device& device, Pipeline& pipeline, Pipeline& fill, csr_view<float, st
 }
 
 // Use csr_spmv_adaptive for short-row populations with occasional long rows.
-// One group owns 128 rows; long rows share its reduction lanes according
-// to the number of local outliers.
+// One group owns 128 rows; four local lists classify long rows, which
+// share reduction lanes according to the total number of local outliers.
 template<class Device, class Pipeline, class Buffer>
 void spmv_adaptive(Device& device, Pipeline& pipeline, Pipeline& fill,
                    csr_view<float, std::uint32_t, Buffer> matrix,

@@ -1,8 +1,12 @@
-float row_dot(uint row, uint local, uint width)
+float row_dot_range(uint first, uint last, uint local, uint width)
 {
     float sum = 0.0f;
-    uint first = offsets[row], last = offsets[row + 1];
     for (uint i = first + local; i < last; i += width)
         sum += coefficients[i] * vector_values[columns[i]];
     return sum;
+}
+
+float row_dot(uint row, uint local, uint width)
+{
+    return row_dot_range(offsets[row],offsets[row+1],local,width);
 }

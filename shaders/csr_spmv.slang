@@ -15,7 +15,7 @@ typealias ReductionValue = float;
 #include "row_reduce.slangh"
 
 #ifdef MATHURGY_CSR_ADAPTIVE
-groupshared uint long_count;
+groupshared uint long_counts[4];
 groupshared uint long_rows[128];
 #endif
 
@@ -43,32 +43,49 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 #elif defined(MATHURGY_CSR_ADAPTIVE)
     // Short rows stay scalar; outliers share the group without a global
     // row permutation or a second output pass.
-    if (lane.x == 0) long_count = 0;
+    if (lane.x < 4) long_counts[lane.x] = 0;
     GroupMemoryBarrierWithGroupSync();
     uint row = group.x * 128 + lane.x;
     if (row < rows)
     {
-        if (offsets[row+1] - offsets[row] <= 16)
-            output_values[row] = row_dot(row, 0, 1);
+        uint first = offsets[row], last = offsets[row+1];
+        if (last-first <= 16)
+            output_values[row] = row_dot_range(first,last,0,1);
         else
         {
-            uint slot;
-            InterlockedAdd(long_count, 1u, slot);
-            long_rows[slot] = row;
+            // Each 32-row range has an independent counter and list.
+            uint bucket = lane.x >> 5, slot;
+            InterlockedAdd(long_counts[bucket],1u,slot);
+            long_rows[bucket*32+slot] = row;
         }
     }
     GroupMemoryBarrierWithGroupSync();
     // A single outlier owns the full group; clustered outliers share
     // independent reduction rows. All lanes follow the same batch schedule.
-    uint count = long_count;
+    uint end0 = long_counts[0];
+    uint end1 = end0+long_counts[1];
+    uint end2 = end1+long_counts[2];
+    uint count = end2+long_counts[3];
     uint lanes = count <= 1 ? 128u : count <= 4 ? 32u : 8u;
     uint local = lane.x & (lanes-1);
     uint slot = lane.x / lanes;
     uint batch = 128u / lanes;
     for (uint i = 0; i < count; i += batch)
     {
-        bool valid = i+slot < count;
-        uint long_row = valid ? long_rows[i+slot] : 0;
+        uint rank = i+slot;
+        bool valid = rank < count;
+        uint long_row = 0;
+        if (valid)
+        {
+            // With a full long-row population, the dense row order is
+            // already the schedule; the local lists need not be read.
+            if (count == 128)
+                long_row = group.x*128+rank;
+            else if (rank < end0) long_row = long_rows[rank];
+            else if (rank < end1) long_row = long_rows[32+rank-end0];
+            else if (rank < end2) long_row = long_rows[64+rank-end1];
+            else long_row = long_rows[96+rank-end2];
+        }
         float sum = valid ? row_dot(long_row,local,lanes) : 0.0f;
         sum = row_reduce(sum,lane.x,lanes);
         if (valid && local == 0) output_values[long_row] = sum;

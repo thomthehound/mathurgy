@@ -150,7 +150,7 @@ void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm, Pipe
     };
     for (const auto shape : {gpu::dimensions{1,1,1}, gpu::dimensions{17,129,33},
                              gpu::dimensions{7,257,513}, gpu::dimensions{257,3,17},
-                             gpu::dimensions{513,1,1}, gpu::dimensions{19,16,33},
+                             gpu::dimensions{513,1,1}, gpu::dimensions{513,1,33}, gpu::dimensions{19,16,33},
                              gpu::dimensions{19,17,33}, gpu::dimensions{5,64,17},
                              gpu::dimensions{5,65,17}, gpu::dimensions{5,128,17}, gpu::dimensions{129,1,33}}) {
         const auto m = shape.rows, n = shape.cols, k = shape.inner;
@@ -162,14 +162,23 @@ void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm, Pipe
         std::vector<float> values;
         for (unsigned row=0; row<m; ++row) {
             for (unsigned col=0; col<k; ++col) a[start+row*al.row_stride+col]=0;
-            if (row%3 != 1)
-                for (unsigned j=0; j<(m==257 && row%5!=0 ? row%7 :
-                                     m==129 && row%41!=0 ? row%7 : k+2); ++j) {
-                    const unsigned col=(j*17u+row)%k;
-                    const float v=float(int(j%7)-3)/8;
-                    columns.push_back(col); values.push_back(v);
-                    a[start+row*al.row_stride+col]+=v;
-                }
+            unsigned width = row%3 == 1 ? 0 :
+                m==257 && row%5!=0 ? row%7 : m==129 && row%41!=0 ? row%7 : k+2;
+            if (m==513 && k==33) {
+                // Long-row populations 128, 32, 4, 5 and 1, including
+                // empty lists, uneven lists and the final partial group.
+                const unsigned local=row%128, group=row/128;
+                const bool long_row=group==0 || (group==1 && local>=64 && local<96) ||
+                    (group==2 && local%32==31) || (group==3 && (local<4 || local==127)) ||
+                    group==4;
+                width=long_row ? 129 : row%9;
+            }
+            for (unsigned j=0; j<width; ++j) {
+                const unsigned col=(j*17u+row)%k;
+                const float v=float(int(j%7)-3)/8;
+                columns.push_back(col); values.push_back(v);
+                a[start+row*al.row_stride+col]+=v;
+            }
             offsets[row+1]=static_cast<std::uint32_t>(columns.size());
             z[start+row]=float(int(row%9)-4)/4;
         }
