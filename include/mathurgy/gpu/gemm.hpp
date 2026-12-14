@@ -1,7 +1,7 @@
 #pragma once
 #include <mathurgy/gpu/runtime.hpp>
 #include <mathurgy/gpu/matrix.hpp>
-#include <mathurgy/gpu/matrix_view.hpp>
+#include <mathurgy/gpu/fill.hpp>
 #include <mathurgy/gpu/kernels.hpp>
 #include <filesystem>
 
@@ -28,12 +28,13 @@ void validate_gemm(dimensions d, unsigned tile, const Buffer& a, const Buffer& b
 template<class Pipeline>
 struct gemm_pipelines {
     Pipeline compact, strided;
+    Pipeline& fill;
 };
 
-template<class Device>
-auto make_gemm_pipelines(Device& device, const std::filesystem::path& shaders) {
+template<class Device, class Pipeline>
+auto make_gemm_pipelines(Device& device, const std::filesystem::path& shaders, Pipeline& fill) {
     return gemm_pipelines{device.create_pipeline(kernel::gemm, shaders),
-                          device.create_pipeline(kernel::gemm_strided, shaders)};
+                          device.create_pipeline(kernel::gemm_strided, shaders), fill};
 }
 
 enum class matrix_op { none, transpose };
@@ -52,6 +53,11 @@ void gemm(Device& device, gemm_pipelines<Pipeline>& pipelines, matrix_view<float
     if (k != (tb ? bl.cols : bl.rows) || cl.rows != m || cl.cols != n ||
         m > UINT32_MAX || n > UINT32_MAX || k > UINT32_MAX)
         throw std::invalid_argument("invalid GEMM shape");
+    if (!m || !n) return;
+    if (!k) {
+        fill32(device, pipelines.fill, c, 0.f);
+        return;
+    }
     const dimensions d{static_cast<std::uint32_t>(m), static_cast<std::uint32_t>(n),
                        static_cast<std::uint32_t>(k)};
     if (!valid_dispatch(d, Device::gemm_tile))

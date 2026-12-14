@@ -1,8 +1,7 @@
 #pragma once
 #include <mathurgy/gpu/indirect.hpp>
-#include <mathurgy/gpu/view.hpp>
+#include <mathurgy/gpu/fill.hpp>
 #include <mathurgy/gpu/kernels.hpp>
-#include <bit>
 #include <filesystem>
 #include <stdexcept>
 #include <span>
@@ -62,18 +61,24 @@ class sum32 {
     }
 
     template<class Pipeline>
-    void sum_ranges(Pipeline& reduce, range input, range total) {
+    void sum_ranges(Pipeline& reduce, Pipeline& fill, range input, range total) {
         if (input.size() != std::size_t(count) * 4 || total.size() != 4)
             throw std::invalid_argument("invalid sum buffers");
-        finish(reduce, input, count, 0, total);
+        if (!count) detail::fill_words(device, fill, total, 1, 0);
+        else finish(reduce, input, count, 0, total);
     }
 
     template<class Pipeline>
-    void dot_ranges(Pipeline& dot, Pipeline& reduce, range a, range b, range total,
+    void dot_ranges(Pipeline& dot, Pipeline& reduce, Pipeline& fill, range a, range b, range total,
                     std::span<buffer* const> arguments) {
         if (a.size() != std::size_t(count) * 4 || b.size() != a.size() || total.size() != 4 ||
             (!arguments.empty() && arguments.size() != levels.size() + 1))
             throw std::invalid_argument("invalid dot product buffers");
+        if (!count) {
+            detail::fill_words(device, fill, total, 1, 0, 0, 0,
+                               arguments.empty() ? nullptr : arguments.front());
+            return;
+        }
         const auto tiles = (count + 255) / 256;
         const auto destination = levels.empty() ? total : range(levels.front());
         const range reads[]{a, b}, writes[]{destination};
@@ -85,65 +90,54 @@ class sum32 {
 
 public:
     sum32(Device& d, std::uint32_t elements) : device(d), count(elements) {
-        if (!count || count > 65535u * 256)
+        if (count > 65535u * 256)
             throw std::invalid_argument("invalid reduction extent");
         for (auto n = (count + 255) / 256; n > 1; n = (n + 255) / 256)
             levels.push_back(device.allocate(std::size_t(n) * 4, memory::device));
     }
 
     template<class Pipeline>
-    void record(Pipeline& reduce, buffer& input, buffer& total) {
-        sum_ranges(reduce, range(input), range(total));
+    void record(Pipeline& reduce, Pipeline& fill, buffer& input, buffer& total) {
+        sum_ranges(reduce, fill, range(input), range(total));
     }
 
     // The pipeline must match the representation: ordinary FP32 or modulo uint32.
     template<class Pipeline, class T>
         requires (std::is_same_v<T, float> || std::is_same_v<T, std::uint32_t>)
-    void record(Pipeline& reduce, buffer_view<T, buffer> input, buffer_view<T, buffer> total) {
-        sum_ranges(reduce, input.bytes(), total.bytes());
+    void record(Pipeline& reduce, Pipeline& fill, buffer_view<T, buffer> input, buffer_view<T, buffer> total) {
+        sum_ranges(reduce, fill, input.bytes(), total.bytes());
     }
 
     // FP32 dot products fuse the initial product with the first reduction level.
     // Subsequent levels use the ordinary FP32 sum pipeline.
     // Optional indirect packets, one nonnull buffer per level, must all select
-    // the full grid or zero X groups. A disabled reduction leaves its output unchanged.
+    // the full grid or zero X groups. An empty dot uses one fill group.
+    // A disabled reduction leaves its output unchanged.
     template<class Pipeline>
-    void record_dot(Pipeline& dot, Pipeline& reduce, buffer& a, buffer& b, buffer& total,
+    void record_dot(Pipeline& dot, Pipeline& reduce, Pipeline& fill, buffer& a, buffer& b, buffer& total,
                     std::span<buffer* const> arguments = {}) {
-        dot_ranges(dot, reduce, range(a), range(b), range(total), arguments);
+        dot_ranges(dot, reduce, fill, range(a), range(b), range(total), arguments);
     }
 
     template<class Pipeline>
-    void record_dot(Pipeline& dot, Pipeline& reduce, buffer_view<float, buffer> a,
+    void record_dot(Pipeline& dot, Pipeline& reduce, Pipeline& fill, buffer_view<float, buffer> a,
                     buffer_view<float, buffer> b, buffer_view<float, buffer> total,
                     std::span<buffer* const> arguments = {}) {
-        dot_ranges(dot, reduce, a.bytes(), b.bytes(), total.bytes(), arguments);
+        dot_ranges(dot, reduce, fill, a.bytes(), b.bytes(), total.bytes(), arguments);
     }
 };
-
-// Fill a logical range with a bit-preserving 32-bit value.
-template<class Device, class Pipeline, class T, class Buffer>
-    requires (sizeof(T) == 4)
-void fill32(Device& device, Pipeline& pipeline, buffer_view<T, Buffer> output, T value) {
-    if (output.size() > 65535u * 256)
-        throw std::invalid_argument("invalid fill extent");
-    if (!output.size()) return;
-    const auto count = static_cast<std::uint32_t>(output.size());
-    const buffer_range<Buffer> writes[]{output.bytes()};
-    device.dispatch(pipeline, {(count + 255) / 256}, {}, writes,
-                    {count, std::bit_cast<std::uint32_t>(value), 0, 0});
-}
 
 template<class Pipeline>
 struct segmented_sum_pipelines {
-    Pipeline uint_sum, fp32_sum, fill;
+    Pipeline uint_sum, fp32_sum;
+    Pipeline& fill;
 };
 
-template<class Device>
-auto make_segmented_sum_pipelines(Device& device, const std::filesystem::path& shaders) {
+template<class Device, class Pipeline>
+auto make_segmented_sum_pipelines(Device& device, const std::filesystem::path& shaders, Pipeline& fill) {
     return segmented_sum_pipelines{device.create_pipeline(kernel::segmented_sum_uint, shaders),
                                    device.create_pipeline(kernel::segmented_sum_fp32, shaders),
-                                   device.create_pipeline(kernel::fill32, shaders)};
+                                   fill};
 }
 
 // Offsets are relative to the logical input, monotone, start at zero and

@@ -1,7 +1,7 @@
 #pragma once
 #include <mathurgy/gpu/scan.hpp>
 #include <mathurgy/gpu/matrix.hpp>
-#include <mathurgy/gpu/view.hpp>
+#include <mathurgy/gpu/fill.hpp>
 #include <span>
 
 namespace mathurgy::gpu {
@@ -35,7 +35,7 @@ public:
 inline void validate_csr(std::uint32_t rows, std::uint32_t source_rows,
                          std::span<const std::uint32_t> offsets,
                          std::span<const std::uint32_t> neighbors) {
-    if (!rows || !source_rows || offsets.size() != std::size_t(rows) + 1 ||
+    if (offsets.size() != std::size_t(rows) + 1 ||
         offsets.front() != 0 || offsets.back() != neighbors.size())
         throw std::invalid_argument("invalid CSR extent");
     for (std::size_t i = 1; i < offsets.size(); ++i)
@@ -76,15 +76,21 @@ void csr_offsets(Device& device, Pipeline& pipeline, std::uint32_t rows,
 // Row-grouped CSR; columns need not be ordered and duplicates contribute separately.
 // Offsets and column indices are valid by construction. FP32 products and accumulation;
 // the workgroup reduction order is not a correctly rounded dot-product contract.
-// An indirect packet must select the full row grid or zero X groups.
+// An indirect packet selects the full row grid for nonempty storage, the
+// full fill grid for an all-zero matrix, or zero X groups.
 template<class Device, class Pipeline, class Buffer>
-void spmv(Device& device, Pipeline& pipeline, csr_view<float, std::uint32_t, Buffer> matrix,
+void spmv(Device& device, Pipeline& pipeline, Pipeline& fill, csr_view<float, std::uint32_t, Buffer> matrix,
           buffer_view<float, Buffer> x, buffer_view<float, Buffer> y,
           Buffer* arguments = nullptr) {
-    if (!matrix.rows() || matrix.rows() > 65535 || !matrix.cols() || matrix.cols() > UINT32_MAX ||
-        !matrix.nnz() || matrix.nnz() > 65535u * 256 ||
+    if (matrix.rows() > 65535 || matrix.cols() > UINT32_MAX ||
+        matrix.nnz() > 65535u * 256 || (matrix.nnz() && (!matrix.rows() || !matrix.cols())) ||
         x.size() != matrix.cols() || y.size() != matrix.rows())
         throw std::invalid_argument("invalid CSR SpMV extent");
+    if (!matrix.rows()) return;
+    if (!matrix.nnz()) {
+        fill32(device, fill, y, 0.f, arguments);
+        return;
+    }
     const auto rows = static_cast<std::uint32_t>(matrix.rows());
     const buffer_range<Buffer> reads[]{matrix.offsets().bytes(), matrix.indices().bytes(),
                                       matrix.values().bytes(), x.bytes()}, writes[]{y.bytes()};

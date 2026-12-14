@@ -6,7 +6,7 @@
 namespace mathurgy::qualification {
 
 template<class Device, class Pipeline>
-void qualify_allocation_group(Device& device, Pipeline& contraction, Pipeline& reduce) {
+void qualify_allocation_group(Device& device, Pipeline& contraction, Pipeline& reduce, Pipeline& fill) {
     using gpu::memory;
     constexpr gpu::dimensions d{17, 13, 19};
     const std::array sizes{gpu::matrix_bytes(d.rows, d.inner),
@@ -45,7 +45,7 @@ void qualify_allocation_group(Device& device, Pipeline& contraction, Pipeline& r
     device.begin();
     device.copy(ha, a); device.copy(hb, b);
     gpu::gemm(device, contraction, d, a, b, c);
-    reduction.record(reduce, c, total);
+    reduction.record(reduce, fill, c, total);
     const auto submitted = device.submit_async();
     device.wait(submitted);
     device.begin();

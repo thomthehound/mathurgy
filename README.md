@@ -100,7 +100,8 @@ Select `vk` or `core` with a separate consumer build directory to exercise those
 FP32 GEMM derives contraction dimensions from matrix views. Row-major layouts default to compact storage; explicit row pitches, element offsets and input transposition are supported directly. The pipeline collection selects the compact specialization when applicable.
 
 ```cpp
-auto contraction = mathurgy::gpu::make_gemm_pipelines(device, shader_directory);
+auto fill = device.create_pipeline(mathurgy::gpu::kernel::fill32, shader_directory);
+auto contraction = mathurgy::gpu::make_gemm_pipelines(device, shader_directory, fill);
 auto a = mathurgy::gpu::matrix<float>(a_buffer, {m, k, a_pitch});
 auto b = mathurgy::gpu::matrix<float>(b_buffer, {k, n});
 auto c = mathurgy::gpu::matrix<float>(c_buffer, {m, n});
@@ -112,17 +113,17 @@ Pass `gpu::matrix_op::transpose` for either input operation to consume its trans
 Segmented sums consume typed values, uint32 offsets and output views. Offsets are relative to the logical values and the producer guarantees valid monotone boundaries. The output extent determines the segment count.
 
 ```cpp
-auto reductions = mathurgy::gpu::make_segmented_sum_pipelines(device, shader_directory);
+auto reductions = mathurgy::gpu::make_segmented_sum_pipelines(device, shader_directory, fill);
 mathurgy::gpu::segmented_sum(device, reductions, values, offsets, sums);
 ```
 
-FP32 and uint32 sums support empty segments and entirely empty logical inputs. A zero-segment output records no work. The shared `fill32` operation writes a 32-bit value over a typed destination range.
+FP32 and uint32 sums support empty segments and entirely empty logical inputs. A zero-segment output records no work. The shared `fill32` operation writes a 32-bit value over a typed vector or pitched matrix. The operator collections borrow the same fill pipeline; retain it through their recorded uses. Empty sum and dot produce zero, and zero-inner-dimension GEMM overwrites its logical result with zero while preserving padding.
 
-For sparse computation, a CSR view combines typed row offsets, column indices and values. Its row and entry counts come from those views; the column count is explicit. The producer guarantees valid topology. SpMV and CG consume the same matrix representation without repacking. The current kernels require nonempty FP32 values and uint32 indices.
+For sparse computation, a CSR view combines typed row offsets, column indices and values. Its row and entry counts come from those views; the column count is explicit. The producer guarantees valid topology. SpMV and CG consume the same matrix representation without repacking. The current kernels use FP32 values and uint32 indices. SpMV supports all-zero matrices; CG requires a nonempty square SPD matrix.
 
 ```cpp
 mathurgy::gpu::csr_view a(cols, offsets, columns, values);
-auto kernels = mathurgy::gpu::make_cg_pipelines(device, shader_directory);
+auto kernels = mathurgy::gpu::make_cg_pipelines(device, shader_directory, fill);
 mathurgy::gpu::conjugate_gradient solver(device, kernels, a, tolerance_squared, x);
 
 device.begin();

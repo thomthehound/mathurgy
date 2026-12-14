@@ -11,7 +11,7 @@ namespace mathurgy::qualification {
 template<class Device, class Pipeline>
 void qualify_springs(Device& device, Pipeline& iota, Pipeline& network, Pipeline& rank,
                      Pipeline& scan, Pipeline& add, Pipeline& scatter, Pipeline& offset_kernel,
-                     Pipeline& energy_kernel, Pipeline& gradient_kernel, Pipeline& reduce) {
+                     Pipeline& energy_kernel, Pipeline& gradient_kernel, Pipeline& reduce, Pipeline& fill) {
     using gpu::memory;
     const auto stage = [&](const auto& values) {
         auto bytes = std::as_bytes(std::span(values));
@@ -82,7 +82,7 @@ void qualify_springs(Device& device, Pipeline& iota, Pipeline& network, Pipeline
             device.copy(hx, x); device.copy(se, e); device.copy(sg, g);
             device.copy(sr, result); device.copy(st, total);
             gpu::spring_energy(device, energy_kernel, n, m, x, edges, params, e, g);
-            energy_sum.record(reduce, e, total);
+            energy_sum.record(reduce, fill, e, total);
             gpu::edge_gradient_sum(device, gradient_kernel, n, m, offsets, incidence, g, result);
             device.copy(e, re); device.copy(g, rg); device.copy(result, rr); device.copy(total, rt);
             device.submit();

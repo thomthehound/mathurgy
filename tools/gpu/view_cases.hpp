@@ -2,6 +2,7 @@
 #include "gemm_cases.hpp"
 #include <mathurgy/gpu/view.hpp>
 #include <mathurgy/gpu/reduction.hpp>
+#include <mathurgy/gpu/csr.hpp>
 
 namespace mathurgy::qualification {
 
@@ -67,8 +68,8 @@ void qualify_views(Device& device, gpu::gemm_pipelines<Pipeline>& contraction, P
             gpu::matrix<float>(arena, {d.rows, d.inner}, a_start),
             gpu::matrix<float>(arena, {d.inner, d.cols}, b_start),
             gpu::matrix<float>(result, {d.rows, d.cols}, c_start));
-        reduction.record(reduce, cv, total);
-        reduction.record_dot(dot, reduce, cv, cv, product);
+        reduction.record(reduce, contraction.fill, cv, total);
+        reduction.record_dot(dot, reduce, contraction.fill, cv, cv, product);
         device.copy(arena, ri); device.copy(result, ro);
         device.submit();
         ri.read(std::as_writable_bytes(std::span(input)));
@@ -165,5 +166,81 @@ void qualify_strided_gemm(Device& device, gpu::gemm_pipelines<Pipeline>& kernels
                     throw std::runtime_error("strided GEMM or guard mismatch");
             }
     std::cout << "Pitched GEMM: 12 exact contractions, all input orientations and guards passed\n";
+}
+
+template<class Device, class Pipeline>
+void qualify_empty_matrices(Device& device, gpu::gemm_pipelines<Pipeline>& kernels, Pipeline& spmv) {
+    using gpu::memory;
+    const auto start = device.storage_alignment() / sizeof(float);
+    constexpr float guard = -12345.f;
+    const row_major_layout layout{17, 33, 39};
+    std::vector<float> values(start + layout.span_size() + 1, guard);
+    auto seed = device.allocate(values.size() * sizeof(float), memory::upload);
+    seed.write(std::as_bytes(std::span(values)));
+    auto storage = device.allocate(seed.size(), memory::device);
+    auto readback = device.allocate(seed.size(), memory::readback);
+    const std::vector<std::uint32_t> offsets(layout.rows + 1, 0);
+    gpu::validate_csr(static_cast<unsigned>(layout.rows), 0, offsets, {});
+    gpu::validate_csr(0, 3, std::span(offsets).first(1), {});
+    auto ho = device.allocate(offsets.size() * 4, memory::upload);
+    ho.write(std::as_bytes(std::span(offsets)));
+    auto o = device.allocate(ho.size(), memory::device);
+    auto matrix = gpu::matrix<float>(storage, layout, start);
+    auto empty = gpu::view<float>(storage, 0, 0);
+    auto indices = gpu::view<std::uint32_t>(o, 0, 0);
+    device.begin();
+    device.copy(seed, storage);
+    device.copy(ho, o);
+    gpu::gemm(device, kernels, gpu::matrix<float>(storage, {layout.rows, 0}),
+              gpu::matrix<float>(storage, {0, layout.cols}), matrix);
+    // These empty outputs must not bind any storage or modify the result.
+    gpu::gemm(device, kernels, gpu::matrix<float>(storage, {0, 3}),
+              gpu::matrix<float>(storage, {3, 0}), gpu::matrix<float>(storage, {0, 0}));
+    gpu::spmv(device, spmv, kernels.fill,
+              gpu::csr_view(3, gpu::view<std::uint32_t>(o, 0, 1), indices, empty),
+              gpu::view<float>(storage, 0, 3), empty);
+    device.copy(storage, readback);
+    device.submit();
+    auto expected = values;
+    for (std::size_t row = 0; row < layout.rows; ++row)
+        std::fill_n(expected.begin() + start + row * layout.row_stride, layout.cols, 0.f);
+    readback.read(std::as_writable_bytes(std::span(values)));
+    if (values != expected) throw std::runtime_error("zero-inner GEMM or zero-output guard mismatch");
+
+    device.begin();
+    device.copy(seed, storage);
+    auto y = gpu::view<float>(storage, start, layout.rows);
+    gpu::spmv(device, spmv, kernels.fill,
+              gpu::csr_view(0, gpu::view<std::uint32_t>(o, 0, offsets.size()), indices, empty), empty, y);
+    device.copy(storage, readback);
+    device.submit();
+    std::fill(expected.begin(), expected.end(), guard);
+    std::fill_n(expected.begin() + start, layout.rows, 0.f);
+    readback.read(std::as_writable_bytes(std::span(values)));
+    if (values != expected) throw std::runtime_error("all-zero CSR product mismatch");
+    std::cout << "Empty GEMM/SpMV: zero inner extent, zero entries, zero output and padding guards passed\n";
+}
+
+template<class Device, class Pipeline>
+void qualify_large_fill(Device& device, Pipeline& fill) {
+    using gpu::memory;
+    // Cross the one-dimensional native dispatch limit by one element.
+    constexpr std::uint32_t count = 65535u * 256 + 1, value = 0x87654321u;
+    const auto start = device.storage_alignment() / 4;
+    const auto bytes = (start + count + 1) * 4;
+    auto storage = device.allocate(bytes, memory::device);
+    auto readback = device.allocate(bytes, memory::readback);
+    device.begin();
+    gpu::fill32(device, fill, gpu::view<std::uint32_t>(storage, 0, start + count + 1), 0u);
+    gpu::fill32(device, fill, gpu::view<std::uint32_t>(storage, start, count), value);
+    device.copy(storage, readback);
+    device.submit();
+    std::vector<std::uint32_t> actual(start + count + 1);
+    readback.read(std::as_writable_bytes(std::span(actual)));
+    if (!std::all_of(actual.begin(), actual.begin() + start, [](auto v) { return v == 0; }) ||
+        !std::all_of(actual.begin() + start, actual.end() - 1, [=](auto v) { return v == value; }) ||
+        actual.back() != 0)
+        throw std::runtime_error("multi-row fill or guard mismatch");
+    std::cout << "Multi-row fill: " << count << " elements, exact guards passed\n";
 }
 }

@@ -13,12 +13,13 @@ namespace mathurgy::gpu {
 template<class Pipeline>
 struct cg_pipelines {
     Pipeline spmv, combine, dot, reduce, control, update, direction, combine_inplace;
+    Pipeline& fill;
 };
 
 // Create once per device; share the pipelines across solver instances and
 // other numerical operations. Retain the collection until all uses complete.
-template<class Device>
-auto make_cg_pipelines(Device& device, const std::filesystem::path& shaders) {
+template<class Device, class Pipeline>
+auto make_cg_pipelines(Device& device, const std::filesystem::path& shaders, Pipeline& fill) {
     return cg_pipelines{
         device.create_pipeline(kernel::csr_spmv, shaders),
         device.create_pipeline(kernel::vector_combine_fp32, shaders),
@@ -27,7 +28,7 @@ auto make_cg_pipelines(Device& device, const std::filesystem::path& shaders) {
         device.create_pipeline(kernel::cg_control, shaders),
         device.create_pipeline(kernel::cg_update, shaders),
         device.create_pipeline(kernel::cg_direction, shaders),
-        device.create_pipeline(kernel::vector_update_fp32, shaders)};
+        device.create_pipeline(kernel::vector_update_fp32, shaders), fill};
 }
 
 // Unpreconditioned FP32 conjugate gradient for a square SPD matrix.
@@ -63,7 +64,7 @@ class conjugate_gradient {
     }
 
     void multiply(vector input, buffer* arguments = nullptr) {
-        spmv(device, kernels.spmv, matrix, input, view<float>(product, 0, rows), arguments);
+        spmv(device, kernels.spmv, kernels.fill, matrix, input, view<float>(product, 0, rows), arguments);
     }
 
     void control(std::uint32_t phase) {
@@ -94,7 +95,7 @@ public:
         axpby(device, kernels.combine, 1.0f, rhs,
               -1.0f, view<float>(product, 0, rows), view<float>(residual, 0, rows));
         device.copy(residual, direction);
-        reduction.record_dot(kernels.dot, kernels.reduce, residual, residual, scalar);
+        reduction.record_dot(kernels.dot, kernels.reduce, kernels.fill, residual, residual, scalar);
         control(0);
     }
 
@@ -103,12 +104,12 @@ public:
         // At most 256 first-level tiles, followed by one final reduction group.
         buffer* packets[]{&tile_args, &scalar_args};
         const std::span<buffer* const> dot_args(packets, scan_tiles(rows) > 1 ? 2 : 1);
-        reduction.record_dot(kernels.dot, kernels.reduce, direction, product, scalar, dot_args);
+        reduction.record_dot(kernels.dot, kernels.reduce, kernels.fill, direction, product, scalar, dot_args);
         control(1);
         const range reads[]{range(direction), range(product), range(state)},
                     writes[]{solution.bytes(), range(residual)};
         device.dispatch_indirect(kernels.update, tile_args, reads, writes, {rows, 0, 0, 0});
-        reduction.record_dot(kernels.dot, kernels.reduce, residual, residual, scalar, dot_args);
+        reduction.record_dot(kernels.dot, kernels.reduce, kernels.fill, residual, residual, scalar, dot_args);
         control(2);
         buffer* direction_reads[]{&residual, &state};
         buffer* direction_writes[]{&direction};
@@ -124,7 +125,7 @@ public:
         multiply(solution);
         const auto difference = view<float>(product, 0, rows);
         axpby_inplace(device, kernels.combine_inplace, 1.0f, rhs, -1.0f, difference);
-        reduction.record_dot(kernels.dot, kernels.reduce, difference, difference, total);
+        reduction.record_dot(kernels.dot, kernels.reduce, kernels.fill, difference, difference, total);
     }
 
     // Copy to readback after any recorded batch. The caller must not write it.

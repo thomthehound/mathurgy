@@ -27,9 +27,10 @@ int main(int argc, char** argv) {
 #else
         vk::device device(adapter);
 #endif
-        auto gemm = gpu::make_gemm_pipelines(device, argv[1]);
-        auto cg = gpu::make_cg_pipelines(device, argv[1]);
-        auto segmented = gpu::make_segmented_sum_pipelines(device, argv[1]);
+        auto fill = device.create_pipeline(gpu::kernel::fill32, argv[1]);
+        auto gemm = gpu::make_gemm_pipelines(device, argv[1], fill);
+        auto cg = gpu::make_cg_pipelines(device, argv[1], fill);
+        auto segmented = gpu::make_segmented_sum_pipelines(device, argv[1], fill);
         constexpr gpu::dimensions d{17, 33, 19};
         constexpr unsigned a_pitch = d.inner + 3;
         std::vector<float> a(d.rows * a_pitch, -12345.f), b(d.inner * d.cols), expected(d.rows * d.cols),
@@ -69,7 +70,7 @@ int main(int argc, char** argv) {
             gpu::matrix<float>(da, {d.rows, d.inner, a_pitch}),
             gpu::matrix<float>(db, {d.inner, d.cols}),
             gpu::matrix<float>(dc, {d.rows, d.cols}));
-        sum.record(cg.reduce, gpu::view<float>(dc, 0, expected.size()), gpu::view<float>(total, 0, 1));
+        sum.record(cg.reduce, fill, gpu::view<float>(dc, 0, expected.size()), gpu::view<float>(total, 0, 1));
         device.copy(dc, read_matrix);
         device.copy(total, read_total);
         device.submit();
@@ -99,6 +100,15 @@ int main(int argc, char** argv) {
         read_seed.read(std::as_writable_bytes(std::span(seed)));
         if (seed[0] != 12345.f || observed[0] != 0.f)
             throw std::runtime_error("installed fill/empty segmented sum mismatch");
+
+        gpu::sum32 empty_sum(device, 0);
+        device.begin();
+        gpu::fill32(device, fill, gpu::view<float>(total, 0, 1), 12345.f);
+        empty_sum.record(cg.reduce, fill, gpu::view<float>(dc, 0, 0), gpu::view<float>(total, 0, 1));
+        device.copy(total, read_total);
+        device.submit();
+        read_total.read(std::as_writable_bytes(std::span(observed)));
+        if (observed[0] != 0.f) throw std::runtime_error("installed empty sum mismatch");
 
         // Solve a diagonal system across a reduction tile boundary.
         constexpr unsigned n = 257;

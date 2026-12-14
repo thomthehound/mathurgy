@@ -8,7 +8,7 @@ namespace mathurgy::qualification {
 template<class Device, class Pipeline>
 void qualify_vector(Device& device, Pipeline& combine, Pipeline& update,
                     Pipeline& resident_combine, Pipeline& resident_update,
-                    Pipeline& dot, Pipeline& reduce) {
+                    Pipeline& dot, Pipeline& reduce, Pipeline& fill) {
     using gpu::memory;
     const auto start = device.storage_alignment() / sizeof(float);
     constexpr float guard = -12345.0f;
@@ -56,8 +56,8 @@ void qualify_vector(Device& device, Pipeline& combine, Pipeline& update,
             device.begin();
             device.copy(hx, dx); device.copy(hy, dy); device.copy(hs, dz);
             device.copy(hu, du); device.copy(hv, dv);
-            scalar_sum.record_dot(dot, reduce, du, du, alpha);
-            scalar_sum.record(reduce, dv, beta);
+            scalar_sum.record_dot(dot, reduce, fill, du, du, alpha);
+            scalar_sum.record(reduce, fill, dv, beta);
             gpu::axpby(device, combine, a, xv, b, yv, zv);
             gpu::axpby_inplace(device, update, b, xv, a, yv);
             device.copy(dz, r_initial_z); device.copy(dy, r_initial_y);

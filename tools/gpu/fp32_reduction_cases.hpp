@@ -60,8 +60,8 @@ void qualify_fp32_reduction(Device& device, Pipeline& reduce, Pipeline& dot,
             device.begin();
             device.copy(ha, da); device.copy(hb, db); device.copy(hr, offsets);
             device.copy(hs, sum); device.copy(hs, product); device.copy(hseg, results);
-            workspace.record(reduce, da, sum);
-            workspace.record_dot(dot, reduce, da, db, product);
+            workspace.record(reduce, segmented.fill, da, sum);
+            workspace.record_dot(dot, reduce, segmented.fill, da, db, product);
             gpu::segmented_sum(device, segmented, gpu::view<float>(da, 0, n),
                 gpu::view<std::uint32_t>(offsets, 0, segments + 1), gpu::view<float>(results, 0, segments));
             device.copy(sum, rs); device.copy(product, rp); device.copy(results, rr);

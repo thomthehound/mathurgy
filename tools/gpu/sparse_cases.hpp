@@ -14,7 +14,7 @@ namespace mathurgy::qualification {
 template<class Device, class Pipeline>
 void qualify_sparse(Device& device, Pipeline& iota, Pipeline& network, Pipeline& rank,
                     Pipeline& scan, Pipeline& add, Pipeline& scatter, Pipeline& offsets_kernel,
-                    Pipeline& gather, Pipeline& spmv) {
+                    Pipeline& gather, Pipeline& spmv, Pipeline& fill) {
     using gpu::memory;
     const auto stage = [&](const auto& values) {
         auto bytes = std::as_bytes(std::span(values));
@@ -90,7 +90,7 @@ void qualify_sparse(Device& device, Pipeline& iota, Pipeline& network, Pipeline&
             gpu::gather_uint(device, gather, n, coefficients, permutation, csr_values);
             const gpu::csr_view matrix(d.cols, gpu::view<std::uint32_t>(offsets, 0, d.rows + 1),
                 gpu::view<std::uint32_t>(csr_columns, 0, n), gpu::view<float>(csr_values, 0, n));
-            gpu::spmv(device, spmv, matrix, gpu::view<float>(vector, 0, d.cols),
+            gpu::spmv(device, spmv, fill, matrix, gpu::view<float>(vector, 0, d.cols),
                       gpu::view<float>(output, 0, d.rows));
             device.copy(offsets, ro); device.copy(csr_columns, rc);
             device.copy(csr_values, rv); device.copy(output, ry); device.copy(permutation, rp);

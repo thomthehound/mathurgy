@@ -41,7 +41,7 @@ void qualify_reduction(Device& device, Pipeline& reduce, gpu::segmented_sum_pipe
         device.begin();
         device.copy(hv, input); device.copy(ho, ranges);
         device.copy(ht, total); device.copy(seed, results);
-        sum.record(reduce, input, total);
+        sum.record(reduce, segmented.fill, input, total);
         gpu::segmented_sum(device, segmented, gpu::view<std::uint32_t>(input, 0, n),
             gpu::view<std::uint32_t>(ranges, 0, segments + 1), gpu::view<std::uint32_t>(results, 0, segments));
         device.copy(total, read_total); device.copy(results, read_results);
@@ -146,5 +146,50 @@ void qualify_segmented_views(Device& device, gpu::segmented_sum_pipelines<Pipeli
     }
     std::cout << "Typed segmented sum: " << (std::is_same_v<T, float> ? "FP32" : "uint32")
               << ", guarded subranges, all-empty input and zero segments passed\n";
+}
+
+template<class Device, class Pipeline>
+void qualify_empty_reductions(Device& device, Pipeline& uint_sum, Pipeline& fp32_sum,
+                              Pipeline& dot, Pipeline& fill) {
+    using gpu::memory;
+    const auto start = device.storage_alignment() / 4;
+    constexpr std::uint32_t guard = 0xdeadbeefu;
+    std::vector<std::uint32_t> values(start * 4 + 1, guard);
+    auto seed = device.allocate(values.size() * 4, memory::upload);
+    seed.write(std::as_bytes(std::span(values)));
+    auto data = device.allocate(seed.size(), memory::device);
+    auto readback = device.allocate(seed.size(), memory::readback);
+    auto args = device.allocate(sizeof(gpu::groups), memory::device, gpu::buffer_usage::indirect);
+    const std::array full{gpu::groups{1}}, disabled{gpu::groups{0}};
+    auto full_upload = device.allocate(sizeof(gpu::groups), memory::upload);
+    auto zero_upload = device.allocate(sizeof(gpu::groups), memory::upload);
+    full_upload.write(std::as_bytes(std::span(full)));
+    zero_upload.write(std::as_bytes(std::span(disabled)));
+    auto empty = gpu::view<float>(data, 0, 0);
+    gpu::sum32 sum(device, 0);
+    device.begin();
+    device.copy(seed, data);
+    sum.record(uint_sum, fill, gpu::view<std::uint32_t>(data, 0, 0),
+               gpu::view<std::uint32_t>(data, 0, 1));
+    sum.record(fp32_sum, fill, empty, gpu::view<float>(data, start, 1));
+    sum.record_dot(dot, fp32_sum, fill, empty, empty, gpu::view<float>(data, 2 * start, 1));
+    decltype(args)* packets[]{&args};
+    device.copy(zero_upload, args);
+    sum.record_dot(dot, fp32_sum, fill, empty, empty, gpu::view<float>(data, 3 * start, 1), packets);
+    device.copy(data, readback);
+    device.submit();
+    auto expected = values;
+    expected[0] = expected[start] = expected[2 * start] = 0;
+    readback.read(std::as_writable_bytes(std::span(values)));
+    if (values != expected) throw std::runtime_error("empty reduction identity or disabled packet mismatch");
+    device.begin();
+    device.copy(full_upload, args);
+    sum.record_dot(dot, fp32_sum, fill, empty, empty, gpu::view<float>(data, 3 * start, 1), packets);
+    device.copy(data, readback);
+    device.submit();
+    expected[3 * start] = 0;
+    readback.read(std::as_writable_bytes(std::span(values)));
+    if (values != expected) throw std::runtime_error("empty indirect dot mismatch");
+    std::cout << "Empty sum/dot: exact identities, full/zero indirect packets and guards passed\n";
 }
 }
