@@ -14,25 +14,8 @@ typealias TileA = CoopMat<int8_t, MemoryScope.Subgroup, 16, 16, CoopMatMatrixUse
 typealias TileB = CoopMat<int8_t, MemoryScope.Subgroup, 16, 16, CoopMatMatrixUse.MatrixB>;
 typealias TileC = CoopMat<int, MemoryScope.Subgroup, 16, 16, CoopMatMatrixUse.MatrixAccumulator>;
 
-// Each subgroup owns one tile and retains three INT32 coefficients.
-// The middle coefficient combines both cross products without overflow.
-[shader("compute")]
-[numthreads(32, 1, 1)]
-void main(uint3 group : SV_GroupID)
+void store_result(TileC low, TileC cross, TileC high, uint offset)
 {
-    uint row = group.y * 16, col = group.x * 16;
-    TileC low = TileC(0), cross = TileC(0), high = TileC(0);
-    for (uint k = 0; k < inner; k += 16)
-    {
-        let al = TileA.Load<CoopMatMatrixLayout.RowMajor>(a_low, row * inner + k, inner);
-        let ah = TileA.Load<CoopMatMatrixLayout.RowMajor>(a_high, row * inner + k, inner);
-        let bl = TileB.Load<CoopMatMatrixLayout.RowMajor>(b_low, k * cols + col, cols);
-        let bh = TileB.Load<CoopMatMatrixLayout.RowMajor>(b_high, k * cols + col, cols);
-        low = coopMatMulAdd<int, false>(al, bl, low);
-        cross = coopMatMulAdd<int, false>(al, bh, cross);
-        cross = coopMatMulAdd<int, false>(ah, bl, cross);
-        high = coopMatMulAdd<int, false>(ah, bh, high);
-    }
     // Matching accumulator fragments have identical element distributions.
     // Reconstruct exact two's-complement words before storing either plane.
     for (uint i = 0; i < TileC.GetLength(); ++i)
@@ -45,7 +28,48 @@ void main(uint3 group : SV_GroupID)
         low[i] = asint(t);
         high[i] = asint(h);
     }
-    uint offset = row * cols + col;
     low.Store<CoopMatMatrixLayout.RowMajor>(c, offset, cols);
     high.Store<CoopMatMatrixLayout.RowMajor>(c, rows * cols + offset, cols);
+}
+
+// Each subgroup owns one or two output tiles; the middle coefficient
+// combines both cross products without overflow.
+[shader("compute")]
+#ifdef MATHURGY_MATRIX_BLOCKED
+[numthreads(64, 1, 1)]
+#else
+[numthreads(32, 1, 1)]
+#endif
+void main(uint3 group : SV_GroupID)
+{
+#ifdef MATHURGY_MATRIX_BLOCKED
+    uint row = group.y * 32, col = group.x * 32 + 16 * WaveGetWaveIndex();
+    TileC low1 = TileC(0), cross1 = TileC(0), high1 = TileC(0);
+#else
+    uint row = group.y * 16, col = group.x * 16;
+#endif
+    TileC low = TileC(0), cross = TileC(0), high = TileC(0);
+    for (uint k = 0; k < inner; k += 16)
+    {
+        let al = TileA.Load<CoopMatMatrixLayout.RowMajor>(a_low, row * inner + k, inner);
+        let ah = TileA.Load<CoopMatMatrixLayout.RowMajor>(a_high, row * inner + k, inner);
+        let bl = TileB.Load<CoopMatMatrixLayout.RowMajor>(b_low, k * cols + col, cols);
+        let bh = TileB.Load<CoopMatMatrixLayout.RowMajor>(b_high, k * cols + col, cols);
+        low = coopMatMulAdd<int, false>(al, bl, low);
+        cross = coopMatMulAdd<int, false>(al, bh, cross);
+        cross = coopMatMulAdd<int, false>(ah, bl, cross);
+        high = coopMatMulAdd<int, false>(ah, bh, high);
+#ifdef MATHURGY_MATRIX_BLOCKED
+        let al1 = TileA.Load<CoopMatMatrixLayout.RowMajor>(a_low, (row + 16) * inner + k, inner);
+        let ah1 = TileA.Load<CoopMatMatrixLayout.RowMajor>(a_high, (row + 16) * inner + k, inner);
+        low1 = coopMatMulAdd<int, false>(al1, bl, low1);
+        cross1 = coopMatMulAdd<int, false>(al1, bh, cross1);
+        cross1 = coopMatMulAdd<int, false>(ah1, bl, cross1);
+        high1 = coopMatMulAdd<int, false>(ah1, bh, high1);
+#endif
+    }
+    store_result(low, cross, high, row * cols + col);
+#ifdef MATHURGY_MATRIX_BLOCKED
+    store_result(low1, cross1, high1, (row + 16) * cols + col);
+#endif
 }

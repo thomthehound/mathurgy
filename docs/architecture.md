@@ -6,6 +6,14 @@ Mathurgy is a numerical computing and compilation library for heterogeneous syst
 
 Mathurgy develops general numerical facilities, including methods that extend effective precision and computational capabilities beyond native instructions. Domain compositions test the facilities; they do not prescribe the core API. Independent consumers must be able to select numerical representations, operators and execution targets without adopting an unrelated application model. Build and optimize for selected and detected hardware; design contracts that accommodate other architectures without requiring their implementation or presence.
 
+## Hardware scope
+
+The primary development and physical qualification target is Ryzen AI Max+ 395 (Radeon 8060S and XDNA2). Optimize for its available GPU, CPU and NPU execution resources without constraining new algorithms to a legacy instruction set. D3D12 and Vulkan remain peers; native capabilities may differ even on the same physical device.
+
+Pascal-class hardware (GeForce GTX 1080) is a prospective lower compatibility boundary, not a required development target or an assertion of support. Preserve compatibility where it does not compromise numerical contracts, architecture or performance. Defer hardware-specific legacy implementations and qualification until suitable devices are available.
+
+API and shader versions describe individual execution requirements, not the mathematical interface. Keep advanced strategies independently selectable and choose them before recording. Do not silently substitute arithmetic or recover from failed dispatches. The current development profiles are SM 6.6 and Vulkan 1.4; newer capabilities may be used by independently qualified strategies. The common D3D12 shaders have also passed SM 6.4 compilation and physical execution on Radeon 8060S. Vulkan 1.3 with KHR push descriptors is a compatibility candidate. Neither result establishes qualification on older hardware.
+
 ## Contracts
 
 - Separate mathematical semantics, numerical representation, storage layout and execution placement.

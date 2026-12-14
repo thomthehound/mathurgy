@@ -32,8 +32,10 @@ for rows, cols, inner, pattern in (
         product *= modulus
         if product > 2 * inner * 16384**2:
             break
-    FUSED_CASES.add((rows, cols, inner, pattern, "digits_fused", 4, 2*inputs))
-    DOT4_CASES.add((rows, cols, inner, pattern, "packed_dot4", 4, 0))
+    for method in ("digits_fused", "digits_fused_blocked"):
+        FUSED_CASES.add((rows, cols, inner, pattern, method, 4, 2*inputs))
+    for method in ("packed_dot4", "packed_dot4_blocked"):
+        DOT4_CASES.add((rows, cols, inner, pattern, method, 4, 0))
     for method, count, scratch in (("scalar", 1, 0), ("digits", 4, 2*inputs+plane),
                                     ("crt", channels, inputs+plane)):
         MATRIX_CASES.add((rows, cols, inner, pattern, method, count, scratch))

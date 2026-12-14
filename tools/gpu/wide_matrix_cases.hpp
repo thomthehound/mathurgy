@@ -21,10 +21,15 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
     auto matrix = device.create_pipeline(byte_kernel, shaders);
     auto digits = device.create_pipeline(gpu::kernel::matrix_accumulate_digit, shaders);
     auto residues = device.create_pipeline(gpu::kernel::matrix_accumulate_residue, shaders);
-    std::optional<decltype(matrix)> packed, fused;
-    if (direct_packed) packed.emplace(device.create_pipeline(*direct_packed, shaders));
-    if (byte_kernel == gpu::kernel::cooperative_int8_blocked)
+    std::optional<decltype(matrix)> packed, packed_blocked, fused, fused_blocked;
+    if (direct_packed) {
+        packed.emplace(device.create_pipeline(*direct_packed, shaders));
+        packed_blocked.emplace(device.create_pipeline(gpu::kernel::gemm_int15_dot4_blocked, shaders));
+    }
+    if (byte_kernel == gpu::kernel::cooperative_int8_blocked) {
         fused.emplace(device.create_pipeline(gpu::kernel::wide_int15_cooperative, shaders));
+        fused_blocked.emplace(device.create_pipeline(gpu::kernel::wide_int15_cooperative_blocked, shaders));
+    }
     std::cout << std::setprecision(17)
               << "operation,rows,cols,inner,pattern,method,channels,scratch_bytes,sample,gpu_ms,wall_ms\n";
 
@@ -97,22 +102,30 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
             device.dispatch(scalar, {d.cols/16,d.rows/16}, reads,writes,{d.rows,d.cols,d.inner,0});
         });
         if (packed) {
-            measure("packed_dot4", 4, 0, [&] {
-                buffer* reads[]{&da,&db}; buffer* writes[]{&output};
-                device.dispatch(*packed, {d.cols/16,d.rows/16}, reads,writes,{d.rows,d.cols,d.inner,0});
-            });
+            const auto run_packed = [&](const char* name, auto& pipeline, unsigned width) {
+                measure(name, 4, 0, [&] {
+                    buffer* reads[]{&da,&db}; buffer* writes[]{&output};
+                    device.dispatch(pipeline, {d.cols/width,d.rows/width}, reads,writes,{d.rows,d.cols,d.inner,0});
+                });
+            };
+            run_packed("packed_dot4", *packed, 16);
+            run_packed("packed_dot4_blocked", *packed_blocked, 32);
         }
         {
             auto a0 = device.allocate(na, memory::device), a1 = device.allocate(na, memory::device);
             auto b0 = device.allocate(nb, memory::device), b1 = device.allocate(nb, memory::device);
             if (fused) {
-                measure("digits_fused", 4, 2ull*(na+nb), [&] {
-                    pack(da,a0,na,0,0); pack(da,a1,na,0,1);
-                    pack(db,b0,nb,0,0); pack(db,b1,nb,0,1);
-                    buffer* reads[]{&a0,&a1,&b0,&b1};
-                    buffer* writes[]{&output};
-                    device.dispatch(*fused,{d.cols/16,d.rows/16},reads,writes,{d.rows,d.cols,d.inner,0});
-                }, true);
+                const auto run_fused = [&](const char* name, auto& pipeline, unsigned width) {
+                    measure(name, 4, 2ull*(na+nb), [&] {
+                        pack(da,a0,na,0,0); pack(da,a1,na,0,1);
+                        pack(db,b0,nb,0,0); pack(db,b1,nb,0,1);
+                        buffer* reads[]{&a0,&a1,&b0,&b1};
+                        buffer* writes[]{&output};
+                        device.dispatch(pipeline,{d.cols/width,d.rows/width},reads,writes,{d.rows,d.cols,d.inner,0});
+                    }, true);
+                };
+                run_fused("digits_fused", *fused, 16);
+                run_fused("digits_fused_blocked", *fused_blocked, 32);
             }
             auto partial = device.allocate(nc*4ull, memory::device);
             measure("digits", 4, 2ull*(na+nb)+4ull*nc, [&] {
