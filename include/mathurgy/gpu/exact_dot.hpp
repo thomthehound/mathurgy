@@ -1,53 +1,62 @@
 #pragma once
 #include <mathurgy/core/fixed.hpp>
 #include <mathurgy/gpu/reduction.hpp>
+#include <optional>
 
 namespace mathurgy::gpu {
 
-template<class Pipeline>
-struct exact_bf16_dot_pipelines {
-    Pipeline dot, reduce;
+template<format F, class Pipeline>
+struct exact_banded_dot_pipelines {
+    Pipeline dot;
+    Pipeline& reduce;
     Pipeline& fill;
 };
 
-template<class Device, class Pipeline>
-auto make_exact_bf16_dot_pipelines(Device& device, const std::filesystem::path& shaders, Pipeline& fill) {
-    return exact_bf16_dot_pipelines{device.create_pipeline(kernel::dot_bf16_bands, shaders),
-                                    device.create_pipeline(kernel::reduce_bf16_bands, shaders), fill};
+template<format F, class Device, class Pipeline>
+    requires (F == format::bf16 || F == format::fp32)
+auto make_exact_banded_dot_pipelines(Device& device, const std::filesystem::path& shaders,
+                                     Pipeline& reduce, Pipeline& fill) {
+    constexpr auto dot = F == format::bf16 ? kernel::dot_bf16_bands : kernel::dot_fp32_bands;
+    return exact_banded_dot_pipelines<F, Pipeline>{device.create_pipeline(dot, shaders),
+                                                   reduce, fill};
 }
 
-// Exact finite BF16 contraction. Each 256-element tile accumulates signed
+// Exact finite BF16 or FP32 contraction. Each 256-element tile accumulates signed
 // radix-65536 coefficients in shared int32 bins. Global coefficients
 // have magnitude below 2^40 and remain in redundant signed 64-bit form.
-template<class Device>
-class exact_bf16_dot {
+template<format F, class Device>
+    requires (F == format::bf16 || F == format::fp32)
+class exact_banded_dot {
+    using accumulator = banded_dot_accumulator<F>;
+    using operand = std::conditional_t<F == format::bf16, packed_pair<format::bf16>, float>;
     using buffer = decltype(std::declval<Device&>().allocate(4, memory::device));
     Device& device;
     std::uint32_t count, tiles;
     std::optional<buffer> partial;
 public:
-    exact_bf16_dot(Device& d, std::uint32_t elements)
+    exact_banded_dot(Device& d, std::uint32_t elements)
         : device(d), count(elements), tiles(elements / 256 + (elements % 256 != 0)) {
         if (tiles > 65535) throw std::invalid_argument("invalid exact dot extent");
         if (tiles)
-            partial.emplace(device.allocate(std::size_t(tiles) * bf16_dot_accumulator::band_count * 4, memory::device));
+            partial.emplace(device.allocate(std::size_t(tiles) * accumulator::band_count * 4, memory::device));
     }
 
     template<class Pipeline>
-    void record(exact_bf16_dot_pipelines<Pipeline>& pipelines,
-                buffer_view<packed_pair<format::bf16>, buffer> a,
-                buffer_view<packed_pair<format::bf16>, buffer> b,
-                buffer_view<bf16_dot_accumulator, buffer> total) {
-        if (a.size() != (count + 1) / 2 || b.size() != a.size() || total.size() != 1)
+    void record(exact_banded_dot_pipelines<F, Pipeline>& pipelines,
+                buffer_view<operand, buffer> a,
+                buffer_view<operand, buffer> b,
+                buffer_view<accumulator, buffer> total) {
+        const auto elements = F == format::bf16 ? (count + 1) / 2 : count;
+        if (a.size() != elements || b.size() != a.size() || total.size() != 1)
             throw std::invalid_argument("invalid exact dot buffers");
         if (!count) {
-            detail::fill_words(device, pipelines.fill, total.bytes(), sizeof(bf16_dot_accumulator) / 4, 0);
+            detail::fill_words(device, pipelines.fill, total.bytes(), sizeof(accumulator) / 4, 0);
             return;
         }
         using range = buffer_range<buffer>;
         const range reads[]{a.bytes(), b.bytes()}, scratch[]{range(*partial)}, writes[]{total.bytes()};
         device.dispatch(pipelines.dot, {tiles}, reads, scratch, {count, tiles, 0, 0});
-        device.dispatch(pipelines.reduce, {bf16_dot_accumulator::band_count}, scratch, writes, {tiles, 0, 0, 0});
+        device.dispatch(pipelines.reduce, {accumulator::band_count}, scratch, writes, {tiles, 0, 0, 0});
     }
 };
 
@@ -67,7 +76,8 @@ auto make_exact_fp16_dot_pipelines(Device& device, const std::filesystem::path& 
 // The supplied pipeline must match the accumulator representation.
 template<class Device, class Pipeline, class Buffer, class Accumulator>
     requires (std::is_same_v<Accumulator, fp16_dot_accumulator> ||
-              std::is_same_v<Accumulator, bf16_dot_accumulator>)
+              std::is_same_v<Accumulator, bf16_dot_accumulator> ||
+              std::is_same_v<Accumulator, fp32_dot_accumulator>)
 void round_fp32(Device& device, Pipeline& pipeline,
                 buffer_view<Accumulator, Buffer> input, buffer_view<float, Buffer> output) {
     if (input.size() != output.size() || input.size() > 65535u * 256)

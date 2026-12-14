@@ -5,6 +5,12 @@
     uint count, padding0, padding1, padding2;
 };
 
+#ifdef MATHURGY_FP32
+static const int band_count = 35, scale = -298;
+#else
+static const int band_count = 33, scale = -266;
+#endif
+
 // Keep the leading nonzero digit and its two immediate predecessors.
 // Earlier discarded digits contribute only to the sticky bit.
 struct LeadingDigits
@@ -36,10 +42,10 @@ uint round_bits(uint first)
     uint2 carry = uint2(0, 0);
     uint complement_carry = 1;
     // The additional four digits accommodate arbitrary signed int64 bands.
-    for (int i = 0; i < 37; ++i)
+    for (int i = 0; i < band_count + 4; ++i)
     {
         uint2 coefficient = uint2(0, 0);
-        if (i < 33) coefficient = input_bands[first + uint(i)];
+        if (i < band_count) coefficient = input_bands[first + uint(i)];
         // Compute the carry using the low digit and the separately shifted
         // operands, so the signed 64-bit addition never needs a 65-bit result.
         uint low_sum = (coefficient.x & 65535u) + (carry.x & 65535u);
@@ -64,11 +70,11 @@ uint round_bits(uint first)
     uint sign = neg ? 0x80000000u : 0u;
     if (s.index < 0) return 0;
     int highest = 16 * s.index + int(firstbithigh(s.high));
-    if (highest < 116) return sign;
-    if (highest > 393) return sign | 0x7f800000u;
+    if (highest < -150 - scale) return sign;
+    if (highest > 127 - scale) return sign | 0x7f800000u;
 
-    // Units are 2^-266; the least FP32 subnormal has bit index 117.
-    int shift = max(highest - 23, 117);
+    // The least FP32 subnormal is 2^-149.
+    int shift = max(highest - 23, -149 - scale);
     uint k = uint(shift - 16 * s.index + 32);
     uint significand;
     bool guard, sticky;
@@ -94,18 +100,18 @@ uint round_bits(uint first)
     if (guard && (sticky || (significand & 1u) != 0)) ++significand;
     // For subnormals the rounded significand itself is the encoding,
     // including a carry into the minimum normal.
-    if (highest < 140) return sign | significand;
+    if (highest < -126 - scale) return sign | significand;
     if (significand == 0x1000000u)
     {
         significand >>= 1;
         ++highest;
     }
-    return sign | (uint(highest - 266 + 127) << 23) | (significand & 0x7fffffu);
+    return sign | (uint(highest + scale + 127) << 23) | (significand & 0x7fffffu);
 }
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x < count) output_bits[id.x] = round_bits(33 * id.x);
+    if (id.x < count) output_bits[id.x] = round_bits(uint(band_count) * id.x);
 }

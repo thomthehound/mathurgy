@@ -205,10 +205,12 @@ arithmetic_result convert(format to, fp16_dot_accumulator x) {
     return round(semantics(to), sign, magnitude, fp16_dot_accumulator::exponent);
 }
 
-arithmetic_result convert(format to, const bf16_dot_accumulator& x) {
+namespace {
+template<format F>
+arithmetic_result round_bands(format to, const banded_dot_accumulator<F>& x) {
     // Four additional limbs accommodate even arbitrary signed 64-bit
     // coefficients, including the final sign extension.
-    limbs<bf16_dot_accumulator::band_count + 4> magnitude{};
+    limbs<banded_dot_accumulator<F>::band_count + 4> magnitude{};
     std::int64_t carry = 0;
     for (unsigned i = 0; i < magnitude.size(); ++i) {
         const auto coefficient = i < x.bands.size() ? x.bands[i] : std::int64_t{0};
@@ -225,7 +227,15 @@ arithmetic_result convert(format to, const bf16_dot_accumulator& x) {
             c = m >> 16;
         }
     }
-    return round(semantics(to), sign, magnitude, bf16_dot_accumulator::exponent);
+    return round(semantics(to), sign, magnitude, banded_dot_accumulator<F>::exponent);
+}
+}
+
+arithmetic_result convert(format to, const bf16_dot_accumulator& x) {
+    return round_bands(to, x);
+}
+arithmetic_result convert(format to, const fp32_dot_accumulator& x) {
+    return round_bands(to, x);
 }
 
 arithmetic_result convert(format from, format to, binary x) {

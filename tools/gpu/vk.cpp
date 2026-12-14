@@ -125,10 +125,15 @@ int main(int argc, char** argv) {
         auto round_dot = device.create_pipeline(gpu::kernel::round_fp16_dot_fp32, shaders);
         qualify_fixed_rounding(device, round_dot);
         qualify_exact_fp16_dot(device, exact_dot, round_dot);
-        auto banded_dot = gpu::make_exact_bf16_dot_pipelines(device, shaders, fill);
+        auto reduce_bands = device.create_pipeline(gpu::kernel::reduce_dot_bands, shaders);
+        auto banded_dot = gpu::make_exact_banded_dot_pipelines<format::bf16>(device, shaders, reduce_bands, fill);
         auto round_bands = device.create_pipeline(gpu::kernel::round_bf16_dot_fp32, shaders);
-        qualify_band_rounding(device, round_bands);
-        qualify_exact_bf16_dot(device, banded_dot, round_bands);
+        qualify_band_rounding<format::bf16>(device, round_bands);
+        qualify_exact_banded_dot(device, banded_dot, round_bands);
+        auto fp32_banded_dot = gpu::make_exact_banded_dot_pipelines<format::fp32>(device, shaders, reduce_bands, fill);
+        auto round_fp32_bands = device.create_pipeline(gpu::kernel::round_fp32_dot_fp32, shaders);
+        qualify_band_rounding<format::fp32>(device, round_fp32_bands);
+        qualify_exact_banded_dot(device, fp32_banded_dot, round_fp32_bands);
         qualify_segmented_views<std::uint32_t>(device, segmented);
         qualify_segmented_views<float>(device, segmented);
         qualify_empty_reductions(device, reduce, fp32_reduce, fp32_dot, fill);

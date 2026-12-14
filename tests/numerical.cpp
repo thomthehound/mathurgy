@@ -82,6 +82,14 @@ void fixed_conversion() {
         const auto negative = convert(f, fp16_dot_accumulator{{0,0xffff0000u,~0u,~0u}});
         require(negative.value == binary{true,bias,0} && !negative.flags.inexact,"fixed negative one");
     }
+    fp32_dot_accumulator bands{};
+    bands.bands[34] = 1;
+    bands.bands[33] = -65536;
+    bands.bands[0] = 1;
+    const auto residual = convert(format::fp64,bands);
+    require(residual.value == binary{false,1023-298,0} && !residual.flags.inexact,"FP32 band cancellation");
+    bands.bands[0] = -1;
+    require(convert(format::fp64,bands).value == binary{true,1023-298,0},"negative FP32 band cancellation");
     const auto tiny = convert(format::fp16,fp16_dot_accumulator{{1,0,0,0}});
     require(tiny.value == binary{} && tiny.flags.inexact && tiny.flags.underflow,"fixed underflow");
     const auto subnormal_tie = convert(format::fp16,fp16_dot_accumulator{{1u<<23,0,0,0}});
