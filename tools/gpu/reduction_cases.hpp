@@ -8,7 +8,7 @@ namespace mathurgy::qualification {
 template<class Device, class Pipeline>
 void qualify_reduction(Device& device, Pipeline& reduce, gpu::segmented_sum_pipelines<Pipeline>& segmented,
                        Pipeline& histogram, Pipeline& scan, Pipeline& add,
-                       gpu::segmented_sum_pipelines<Pipeline>* native = nullptr) {
+                       gpu::segmented_sum_pipelines<Pipeline,true>& packed) {
     using gpu::memory;
     const auto stage = [&](const auto& values) {
         auto bytes = std::as_bytes(std::span(values));
@@ -59,17 +59,17 @@ void qualify_reduction(Device& device, Pipeline& reduce, gpu::segmented_sum_pipe
             if (actual[s] != expected) throw std::runtime_error("segmented uint reduction mismatch");
         }
 
-        if (native) {
+        {
             device.begin();
             device.copy(seed, results);
-            gpu::segmented_sum(device, *native, gpu::view<std::uint32_t>(input, 0, n),
+            gpu::segmented_sum(device, packed, gpu::view<std::uint32_t>(input, 0, n),
                 gpu::view<std::uint32_t>(ranges, 0, segments + 1), gpu::view<std::uint32_t>(results, 0, segments));
             device.copy(results, read_results); device.submit();
             read_results.read(std::as_writable_bytes(std::span(actual)));
             for (unsigned s = 0; s < segments; ++s) {
                 std::uint32_t expected = 0;
                 for (unsigned i = offsets[s]; i < offsets[s + 1]; ++i) expected += values[i];
-                if (actual[s] != expected) throw std::runtime_error("native segmented uint reduction mismatch");
+                if (actual[s] != expected) throw std::runtime_error("packed segmented uint reduction mismatch");
             }
         }
 

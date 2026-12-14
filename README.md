@@ -297,7 +297,9 @@ Every sample checks numerical output. Preparation, allocation and validation are
 
 The CSV `variant` identifies radix key width, GEMV orientation (0/1), CSR lanes per row or dense CG/PCG (0). For CSR contractions, `inner` is stored entries per row; for CG/PCG it is the recording budget. Completed iterations are reported separately from terminal slots.
 
-The `segmented-schedules` suite compares shared-memory and native subgroup segmented sums and scans at three segment lengths (variants 0 and 1). Native scans require full 32-lane execution (Shader Model 6.6 on D3D12).
+The `segmented-schedules` suite compares ordinary and packed segmented sums (variants 0 and 2) and measures the ordinary segmented scan at three segment lengths (15 configurations per API).
+
+The `radix-diagnostic` suite records 65536-key sorts with rotated 8/16/32-bit ordering and isolates the four individual 16-bit digit passes using their actual incoming stable ordering (13 configurations per API). Isolated passes have separate submission boundaries; they are not an additive decomposition of the full sort. All resident storage is provisioned before timing.
 
 The separate `sparse-irregular` suite compares four fixed-width SpMV schedules with the adaptive schedule (variant 0). Its `inner` field identifies isolated long rows (0), clustered long rows (1), or alternating empty and long rows (2).
 
@@ -311,6 +313,6 @@ The optional `solver-completion` and `reduction-completion` suites enable the co
 
 The separate `--experiment sparse-lifecycle` measures 102 configurations per API, using the indexed and prepared-sparse workload shapes. Host preparation includes topology validation/construction or coefficient packing and its host allocations; source generation is excluded. Device allocation, upload allocation, staging write, GPU copy, copy recording and submission/completion have separate timing fields. Each placement is checked byte-for-byte outside the timed interval. Reported bytes are logical uploaded payload, plus separately allocated resident scratch; they exclude native heap granularity. Indexed topology variants 0/1/3 use original keys, prepared incidence or tiled incidence; common values are excluded. CSR topology and coefficient phases use variants 0/1 for ordinary/sliced layout. This is a placement study, not a contraction timing or a measure of asynchronous overlapped throughput.
 
-The focused `segmented-packed` suite compares the ordinary 128-lane owner with four independent 32-lane segment owners per workgroup (12 configurations per API). Select `make_segmented_sum_pipelines<true>` for the packed schedule; the pipeline collection determines dispatch geometry when passed to `segmented_sum`. FP32 accumulation order differs. Both accept arbitrary monotone offset ranges including empty segments.
+Packed segmented sums use four independent 32-lane segment owners per workgroup instead of one 128-lane owner. Select `make_segmented_sum_pipelines<true>` for the packed schedule; the pipeline collection determines dispatch geometry when passed to `segmented_sum`. FP32 accumulation order differs. Both accept arbitrary monotone offset ranges including empty segments.
 
-Use `--suite campaign` for physical and asynchronous qualification followed by all 253 configurations. With `--baseline`, the original 107 configurations are compared against historical evidence; the remaining configurations retain raw timings and summaries for current-revision comparisons.
+Use `--suite campaign` for physical and asynchronous qualification followed by all 250 configurations. With `--baseline`, the original 107 configurations are compared against historical evidence; the remaining configurations retain raw timings and summaries for current-revision comparisons.

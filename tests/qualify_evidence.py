@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
 from qualify_hardware import run_stage
-from benchmark_gpu import FOUNDATION_FIELDS, CAMPAIGN_SUITES, RETIRED_FACTOR_CASES, foundation_cases, read_foundation, compare_foundation
+from benchmark_gpu import FOUNDATION_FIELDS, CAMPAIGN_SUITES, RETIRED_FACTOR_CASES, RETIRED_SUBGROUP_CASES, SEGMENTED_SCHEDULE_CASES, foundation_cases, read_foundation, compare_foundation
 from benchmark_gpu import LIFECYCLE_FIELDS, LIFECYCLE_CASES, read_lifecycle, summarize_lifecycle_runs
 
 with TemporaryDirectory() as tmp:
@@ -109,7 +109,7 @@ with TemporaryDirectory() as tmp:
     root = Path(tmp)
     cases = foundation_cases("campaign")
     parts = [foundation_cases(suite) for suite in CAMPAIGN_SUITES]
-    if len(cases) != 253 or len(cases) != sum(map(len, parts)) or cases != set.union(*parts):
+    if len(cases) != 250 or len(cases) != sum(map(len, parts)) or cases != set.union(*parts):
         raise AssertionError("incorrect campaign workload matrix")
     baseline = root / "baseline"
     baseline.mkdir()
@@ -135,7 +135,9 @@ with TemporaryDirectory() as tmp:
     # schedules, and the current campaign with an explicit case matrix.
     for previous, selected in (
             (manifest, original),
-            (dict(manifest, suite="campaign"), cases | RETIRED_FACTOR_CASES),
+            (dict(manifest, suite="campaign"),
+             {case for case in cases if not (case in SEGMENTED_SCHEDULE_CASES and case[4] == 2)}
+             | RETIRED_FACTOR_CASES | RETIRED_SUBGROUP_CASES),
             (dict(manifest, suite="campaign", cases=sorted(cases)), cases)):
         (baseline / "manifest.json").write_text(json.dumps(previous), encoding="utf-8")
         write_cases(baseline, selected)
@@ -175,7 +177,7 @@ with TemporaryDirectory() as tmp:
     raw = Path(tmp) / "completion.csv"
     for suite, size in (("solver-completion", 72), ("reduction-completion", 18), ("solver-closeout", 46)):
         cases = foundation_cases(suite)
-        if len(cases) != size or len(foundation_cases("campaign")) != 253:
+        if len(cases) != size or len(foundation_cases("campaign")) != 250:
             raise AssertionError("incorrect completion workload matrix")
         with raw.open("w", newline="", encoding="utf-8") as out:
             writer = csv.writer(out)
@@ -231,6 +233,9 @@ with TemporaryDirectory() as tmp:
         raise AssertionError("incomplete lifecycle evidence accepted")
 print("Sparse lifecycle evidence qualification passed")
 
-packed = foundation_cases("segmented-packed")
-if len(packed) != 12 or packed & foundation_cases("campaign"):
-    raise AssertionError("incorrect packed segment workload matrix")
+segments = foundation_cases("segmented-schedules")
+if len(segments) != 15 or not segments <= foundation_cases("campaign"):
+    raise AssertionError("incorrect segmented workload matrix")
+radix = foundation_cases("radix-diagnostic")
+if len(radix) != 13 or radix & foundation_cases("campaign"):
+    raise AssertionError("incorrect radix diagnostic workload matrix")

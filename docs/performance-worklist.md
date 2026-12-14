@@ -4,8 +4,7 @@ Complete the native numerical execution foundation before expanding the operator
 
 ## 1. General primitives and sparse ownership
 
-- Retain packed segmented sums for short segments and ordinary sums for longer segments. The measured subgroup segmented scan and reduction candidates have no material advantage on the qualified adapter; review their remaining uses and remove unjustified implementations before final acceptance.
-- Isolate the recurring Vulkan 65536-key, 16-bit radix timing population using the same stable-sort fixture, already provisioned workspace and separate pass timing. Repeat the medium-size vector cases with matched storage and timing boundaries. Keep qualification unchanged; retain unresolved variability in the evidence if no concrete defect is established.
+- Run `radix-diagnostic` to compare rotated full-sort order and individually recorded digits at 65536 keys. Repeat medium-size vector cases with matched storage and timing boundaries. Keep qualification unchanged; retain unresolved variability in the evidence if no concrete defect is established.
 
 ## 2. Execution architecture and bounded performance work
 
@@ -27,7 +26,7 @@ python tools/benchmark_gpu.py --experiment foundation --suite prepared-sparse --
 python tools/benchmark_gpu.py --experiment foundation --suite batched-solvers --backend both --runs 3
 ```
 
-The existing campaign measures 253 configurations per API after numerical and asynchronous qualification; the prepared sparse and batched solver suites add 120 and 18 configurations. Extend the measurement matrix only for concrete closeout changes. The baseline directory must contain a successful manifest, raw CSVs and matching capability reports. Use independent process medians and ranges; neither speedup nor a fixed iteration budget establishes equal numerical accuracy.
+The existing campaign measures 250 configurations per API after numerical and asynchronous qualification; the prepared sparse and batched solver suites add 120 and 18 configurations. Extend the measurement matrix only for concrete closeout changes. The baseline directory must contain a successful manifest, raw CSVs and matching capability reports. Use independent process medians and ranges; neither speedup nor a fixed iteration budget establishes equal numerical accuracy.
 
 ## Subsequent scope
 

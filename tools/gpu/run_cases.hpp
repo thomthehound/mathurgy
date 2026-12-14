@@ -7,7 +7,7 @@ namespace mathurgy::qualification {
 
 template<class Device, class Pipeline>
 void qualify_runs(Device& device, Pipeline& segmented, Pipeline& mark,
-                  Pipeline& scan, Pipeline& add, Pipeline& encode, Pipeline* native = nullptr) {
+                  Pipeline& scan, Pipeline& add, Pipeline& encode) {
     using gpu::memory;
     const auto stage = [&](const auto& values) {
         auto bytes = std::as_bytes(std::span(values));
@@ -50,15 +50,6 @@ void qualify_runs(Device& device, Pipeline& segmented, Pipeline& mark,
         device.submit();
         read_output.read(std::as_writable_bytes(std::span(actual)));
         if (actual != expected) throw std::runtime_error("segmented scan mismatch");
-
-        if (native) {
-            device.begin(); device.copy(hs, output);
-            gpu::segmented_scan_uint(device, *native, n, static_cast<unsigned>(ranges.size() - 1),
-                                     input, range_buffer, output);
-            device.copy(output, read_output); device.submit();
-            read_output.read(std::as_writable_bytes(std::span(actual)));
-            if (actual != expected) throw std::runtime_error("native segmented scan mismatch");
-        }
 
         gpu::run_encoding_uint runs(device, n);
         std::vector<std::uint32_t> actual_offsets(n + 1);

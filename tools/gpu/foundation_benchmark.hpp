@@ -472,32 +472,21 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
             }
     }
 
-    if (suite == "segmented-schedules" || suite == "segmented-packed") {
-        const bool packed=suite=="segmented-packed";
+    if (suite == "segmented-schedules") {
         auto common = gpu::make_segmented_sum_pipelines(device,shaders,fill);
-        using Pipeline=decltype(fill);
-        std::optional<gpu::segmented_sum_pipelines<Pipeline,true>> packed_kernels;
-        std::optional<gpu::segmented_sum_pipelines<Pipeline>> native;
-        std::optional<Pipeline> shared_scan,native_scan;
-        if (packed) packed_kernels.emplace(gpu::make_segmented_sum_pipelines<true>(device,shaders,fill));
-        else {
-            native.emplace(gpu::segmented_sum_pipelines{
-                device.create_pipeline(gpu::kernel::segmented_sum_subgroup_uint,shaders),
-                device.create_pipeline(gpu::kernel::segmented_sum_subgroup_fp32,shaders), fill});
-            shared_scan.emplace(device.create_pipeline(gpu::kernel::segmented_scan_uint,shaders));
-            native_scan.emplace(device.create_pipeline(gpu::kernel::segmented_scan_subgroup_uint,shaders));
-        }
+        auto packed = gpu::make_segmented_sum_pipelines<true>(device,shaders,fill);
+        auto segmented_scan = device.create_pipeline(gpu::kernel::segmented_scan_uint,shaders);
         constexpr unsigned n=1048576;
         for (unsigned width : {32u,256u,4096u}) {
             const auto segments=n/width;
-            std::vector<std::uint32_t> offsets(segments+1),words(n),prefix(packed?0:n),sums(segments);
+            std::vector<std::uint32_t> offsets(segments+1),words(n),prefix(n),sums(segments);
             std::vector<float> a(n),fp_sums(segments);
             for (unsigned s=0;s<segments;++s) {
                 offsets[s]=s*width;
                 for (unsigned i=s*width;i<(s+1)*width;++i) {
                     words[i]=0xf1234567u*(i+1u)^(i>>3);
                     a[i]=float(int(i%7)-3);
-                    if (!packed) prefix[i]=sums[s];
+                    prefix[i]=sums[s];
                     sums[s]+=words[i]; fp_sums[s]+=a[i];
                 }
             }
@@ -507,23 +496,86 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
             auto us=gpu::allocate<std::uint32_t>(device,segments,memory::device);
             auto fs=gpu::allocate<float>(device,segments,memory::device);
             const auto measure=[&](auto& kernels,unsigned variant) {
-                foundation_exact(device,fill,packed?"segmented_uint_packed":"segmented_uint_sum",n,segments,width,variant,us,sums,[&] {
+                foundation_exact(device,fill,"segmented_uint_sum",n,segments,width,variant,us,sums,[&] {
                     gpu::segmented_sum(device,kernels,dw.view(),ranges.view(),us.view());
                 });
-                foundation_exact(device,fill,packed?"segmented_fp32_packed":"segmented_fp32_sum",n,segments,width,variant,fs,fp_sums,[&] {
+                foundation_exact(device,fill,"segmented_fp32_sum",n,segments,width,variant,fs,fp_sums,[&] {
                     gpu::segmented_sum(device,kernels,da.view(),ranges.view(),fs.view());
                 });
             };
             measure(common,0);
-            if (packed) measure(*packed_kernels,2);
-            else {
-                measure(*native,1);
-                auto out=gpu::allocate<std::uint32_t>(device,n,memory::device);
-                for (unsigned variant : {0u,1u})
-                    foundation_exact(device,fill,"segmented_scan",n,segments,width,variant,out,prefix,[&] {
-                        gpu::segmented_scan_uint(device,variant?*native_scan:*shared_scan,n,segments,dw.native(),ranges.native(),out.native());
-                    });
+            measure(packed,2);
+            auto out=gpu::allocate<std::uint32_t>(device,n,memory::device);
+            foundation_exact(device,fill,"segmented_scan",n,segments,width,0,out,prefix,[&] {
+                gpu::segmented_scan_uint(device,segmented_scan,n,segments,dw.native(),ranges.native(),out.native());
+            });
+        }
+    }
+
+    if (suite == "radix-diagnostic") {
+        constexpr unsigned n=65536, tiles=n/256;
+        gpu::radix_sort_uint sorting(device,n);
+        auto hk=gpu::allocate<std::uint32_t>(device,n,memory::upload);
+        auto hp=gpu::allocate<std::uint32_t>(device,n,memory::upload);
+        auto keys=gpu::allocate<std::uint32_t>(device,n,memory::device);
+        auto payload=gpu::allocate<std::uint32_t>(device,n,memory::device);
+        auto rk=gpu::allocate<std::uint32_t>(device,n,memory::readback);
+        auto rp=gpu::allocate<std::uint32_t>(device,n,memory::readback);
+        std::vector<std::uint32_t> values(n),indices(n),order(n),actual(n),observed(n);
+        std::iota(indices.begin(),indices.end(),0u);
+        hp.write(indices);
+        const auto prepare=[&] {
+            device.begin(); gpu::copy(device,hk.view(),keys.view());
+            gpu::copy(device,hp.view(),payload.view()); device.submit();
+        };
+        const auto verify=[&](auto& sorted_keys,auto& sorted_payload) {
+            device.begin(); gpu::copy(device,sorted_keys.view(),rk.view());
+            gpu::copy(device,sorted_payload.view(),rp.view()); device.submit();
+            rk.read(actual); rp.read(observed);
+            if (observed!=order) throw std::runtime_error("radix diagnostic stability mismatch");
+            for (unsigned i=0;i<n;++i)
+                if (actual[i]!=values[order[i]]) throw std::runtime_error("radix diagnostic key mismatch");
+            return 0u;
+        };
+        constexpr std::array widths{8u,16u,32u};
+        for (unsigned rotation=0;rotation<3;++rotation)
+            for (unsigned j=0;j<3;++j) {
+                const auto bits=widths[(rotation+j)%3], maximum=UINT32_MAX>>(32-bits);
+                for (unsigned i=0;i<n;++i) values[i]=(0x9e3779b9u*(i+1u)^(i>>7))&maximum;
+                hk.write(values); order=indices;
+                std::stable_sort(order.begin(),order.end(),[&](auto x,auto y){return values[x]<values[y];});
+                foundation_samples(device,"radix_repeat",n,1,rotation,bits,prepare,[&] {
+                    sorting.record(rank,scan,add,scatter,keys.native(),payload.native(),maximum);
+                },[&] {return verify(keys,payload);});
             }
+        // Isolate a digit with the actual stable order entering that pass.
+        // Separate submissions deliberately change the execution boundary.
+        auto next_keys=gpu::allocate<std::uint32_t>(device,n,memory::device);
+        auto next_payload=gpu::allocate<std::uint32_t>(device,n,memory::device);
+        auto ranks=gpu::allocate<std::uint32_t>(device,n,memory::device);
+        auto counts=gpu::allocate<std::uint32_t>(device,tiles*16,memory::device);
+        auto offsets=gpu::allocate<std::uint32_t>(device,tiles*16,memory::device);
+        auto total=gpu::allocate<std::uint32_t>(device,1,memory::device);
+        gpu::exclusive_scan prefix(device,tiles*16);
+        for (unsigned i=0;i<n;++i) values[i]=(0x9e3779b9u*(i+1u)^(i>>7))&65535u;
+        order=indices;
+        std::vector<std::uint32_t> incoming(n);
+        for (unsigned shift : {0u,4u,8u,12u}) {
+            for (unsigned i=0;i<n;++i) incoming[i]=values[order[i]];
+            hk.write(incoming); hp.write(order);
+            std::stable_sort(order.begin(),order.end(),[&](auto x,auto y){
+                return ((values[x]>>shift)&15u)<((values[y]>>shift)&15u);
+            });
+            foundation_samples(device,"radix_pass",n,1,shift,16,prepare,[&] {
+                using Buffer=std::remove_reference_t<decltype(keys.native())>;
+                Buffer* rank_reads[]{&keys.native()};
+                Buffer* rank_writes[]{&ranks.native(),&counts.native()};
+                device.dispatch(rank,{tiles},rank_reads,rank_writes,{n,shift,tiles,0});
+                prefix.record(scan,add,counts.native(),offsets.native(),total.native());
+                Buffer* scatter_reads[]{&keys.native(),&payload.native(),&ranks.native(),&offsets.native()};
+                Buffer* scatter_writes[]{&next_keys.native(),&next_payload.native()};
+                device.dispatch(scatter,{tiles},scatter_reads,scatter_writes,{n,shift,tiles,0});
+            },[&] {return verify(next_keys,next_payload);});
         }
     }
 
@@ -839,7 +891,7 @@ template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
     constexpr std::array<std::string_view,18> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
-        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "segmented-packed", "campaign"};
+        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)

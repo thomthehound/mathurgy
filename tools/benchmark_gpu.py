@@ -62,13 +62,20 @@ IRREGULAR_CASES = {
 SEGMENTED_SCHEDULE_CASES = {
     (op, 1048576, 1048576 // width, width, variant)
     for op in ("segmented_uint_sum", "segmented_fp32_sum", "segmented_scan")
-    for width in (32, 256, 4096) for variant in (0, 1)
+    for width in (32, 256, 4096) for variant in ((0,) if op == "segmented_scan" else (0, 2))
 }
 
-PACKED_SEGMENT_CASES = {
-    (op, 1048576, 1048576 // width, width, variant)
-    for op in ("segmented_uint_packed", "segmented_fp32_packed")
-    for width in (32, 256, 4096) for variant in (0, 2)
+# Prior campaigns included these now-retired subgroup schedules.
+RETIRED_SUBGROUP_CASES = {
+    (op, 1048576, 1048576 // width, width, 1)
+    for op in ("segmented_uint_sum", "segmented_fp32_sum", "segmented_scan")
+    for width in (32, 256, 4096)
+}
+RADIX_DIAGNOSTIC_CASES = {
+    ("radix_repeat", 65536, 1, rotation, bits)
+    for rotation in range(3) for bits in (8, 16, 32)
+} | {
+    ("radix_pass", 65536, 1, shift, 16) for shift in (0, 4, 8, 12)
 }
 
 CONTRACTION_SCHEDULE_CASES = {
@@ -159,7 +166,7 @@ FOUNDATION_SUITES = {
     "sparse-irregular": {"spmv_irregular"},
     "prepared-sparse": {"spmv_prepared", "sliced_pack", "spmv_pack_sliced"},
     "segmented-schedules": {case[0] for case in SEGMENTED_SCHEDULE_CASES},
-    "segmented-packed": {case[0] for case in PACKED_SEGMENT_CASES},
+    "radix-diagnostic": {case[0] for case in RADIX_DIAGNOSTIC_CASES},
     "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
@@ -178,7 +185,7 @@ FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in
 def foundation_cases(suite):
     if suite in COMPLETION_CASES:
         return COMPLETION_CASES[suite]
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | PACKED_SEGMENT_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 
@@ -362,7 +369,9 @@ def compare_foundation(directory, baseline, backend, manifest, runs):
     if "cases" in previous:
         cases = {tuple(case) for case in previous["cases"]}
     elif previous.get("suite") == "campaign":
-        cases = foundation_cases("campaign") | RETIRED_FACTOR_CASES
+        cases = {case for case in foundation_cases("campaign")
+                 if not (case in SEGMENTED_SCHEDULE_CASES and case[4] == 2)}
+        cases |= RETIRED_FACTOR_CASES | RETIRED_SUBGROUP_CASES
     else:
         cases = foundation_cases(previous.get("suite", "all"))
     keys = FOUNDATION_CASES if manifest.get("suite") == "campaign" else set(runs[0])

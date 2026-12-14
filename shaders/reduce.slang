@@ -30,36 +30,8 @@ typealias Value = uint;
     uint count, width, row_stride, element_stride;
 };
 
-#ifdef MATHURGY_SUBGROUP_REDUCTION
-groupshared Value subgroup_partials[128];
-groupshared uint subgroup_count;
-
-// Elect one writer per native subgroup; neither width nor thread mapping
-// enters the reduction. Only the workgroup leader consumes the partials.
-Value subgroup_reduce(Value value, uint lane)
-{
-    if (lane == 0) subgroup_count = 0;
-    GroupMemoryBarrierWithGroupSync();
-    Value sum = WaveActiveSum(value);
-    if (WaveIsFirstLane())
-    {
-        uint slot;
-        InterlockedAdd(subgroup_count, 1u, slot);
-        subgroup_partials[slot] = sum;
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (lane == 0)
-    {
-        sum = subgroup_partials[0];
-        for (uint i = 1; i < subgroup_count; ++i)
-            sum += subgroup_partials[i];
-    }
-    return sum;
-}
-#else
 typealias ReductionValue = Value;
 #include "row_reduce.slangh"
-#endif
 
 [shader("compute")]
 [numthreads(128, 1, 1)]
@@ -167,11 +139,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     }
 #endif
 #endif
-#ifdef MATHURGY_SUBGROUP_REDUCTION
-    sum = subgroup_reduce(sum, lane.x);
-#else
     sum = row_reduce(sum, lane.x, 128);
-#endif
     if (lane.x == 0) output_values[segment] = sum;
 #endif
 }
