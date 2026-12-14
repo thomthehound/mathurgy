@@ -427,3 +427,18 @@ D3D12 has five anomalous process/case medians among 18 (four in the first rotati
 | 12 | 8.16 / 8.12–8.76 | 8.40 / 8.28–37.28 |
 
 Vulkan's slow isolated samples also follow a normal first sample. Isolated submissions use the stable input ordering of the corresponding digit but different storage and submission boundaries; they cannot be summed as a complete-sort measurement. Slow populations occur on both APIs and allocation is outside the measured loop. No causal defect in the sorting algorithm or either backend has been established. Retain the normal numerical contract and record the timing variability rather than change the algorithm on this evidence alone.
+
+### Provisioned execution
+
+The 19:44 UTC campaign on 2026-12-14 passed all nine stages and 972 measured samples (54 configurations per API, three processes, three samples). Error logs were empty and all numerical results matched independent references. Focused measurements do not repeat the full physical qualification. Times below are medians of process medians in milliseconds for 32 four-dispatch repetitions.
+
+| Workload | D3D12 device allocation independent / grouped / reuse | Vulkan device allocation independent / grouped / reuse | D3D12 GPU independent / grouped / reuse | Vulkan GPU independent / grouped / reuse |
+|---|---:|---:|---:|---:|
+| Vector 65536 | 1.9409 / 0.3060 / 0.2883 | 1.5044 / 0.2379 / 0.2136 | 0.10512 / 0.10512 / 0.10512 | 0.10828 / 0.10792 / 0.10788 |
+| Vector 1048576 | 3.0837 / 1.0402 / 0.8409 | 2.3355 / 0.9980 / 0.8121 | 1.70344 / 1.64060 / 1.63828 | 1.65612 / 1.65584 / 1.65328 |
+| Vector 8388608 | 8.1038 / 5.2179 / 3.7316 | 6.6554 / 4.9263 / 3.5396 | 56.39048 / 55.47020 / 55.61684 | 54.43848 / 54.26656 / 54.28272 |
+| Matrix 1024 square | 3.0845 / 1.4306 / 1.1657 | 2.6309 / 1.4816 / 1.1238 | 29.33864 / 29.99824 / 29.22412 | 49.93208 / 49.42544 / 49.78940 |
+
+The largest vector provisioned device storage falls from 224 MiB to 160 MiB (28.6%) with unchanged arithmetic and explicit transfer volume. Total setup (sample-wise sum of allocation, staging and placement) is 24.6728 / 22.3181 / 19.0593 ms and 23.2767 / 21.5964 / 18.8922 ms. Grouped allocation improves provisioning, particularly for small native buffers. The two-slot plan reduces capacity without a demonstrated sustained execution penalty at the largest sizes. It does not establish faster kernels or reduced physical memory traffic.
+
+The Vulkan 65536-element grouped one-repetition vector has process medians spanning 3.92–6.12 µs; the 1048576-element, eight-repetition grouped case spans 416.12–513.32 µs. The corresponding D3D12 reuse case spans 409.24–508.68 µs. Small execution differences are not conclusive. Subsequent closeout measurements use five independent processes by default; preserve raw samples and investigate timing modes separately.

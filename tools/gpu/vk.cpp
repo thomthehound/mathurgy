@@ -24,6 +24,7 @@
 #include "foundation_benchmark.hpp"
 #include "sparse_lifecycle.hpp"
 #include "provisioned_execution.hpp"
+#include "inflight_execution.hpp"
 #include "sort_cases.hpp"
 #include "sparse_cases.hpp"
 #include "csr_transpose_cases.hpp"
@@ -172,6 +173,11 @@ int main(int argc, char** argv) {
             vk::device device(adapter_index(argv[3]), 3);
             qualify_async(device, argv[2]);
             qualify_workspace(device, argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--bench-inflight-execution") {
+            vk::device device(adapter_index(argv[3]),8);
+            benchmark_inflight(device,argv[2]);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-provisioned-execution") {

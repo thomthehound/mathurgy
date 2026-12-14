@@ -517,11 +517,56 @@ def summarize_provisioned(stdout, directory, name):
     return groups
 
 
+INFLIGHT_FIELDS = "operation,rows,cols,inner,variant,sample,device_bytes,readback_bytes,copy_bytes,record_ms,submit_ms,wait_ms,wall_ms".split(",")
+INFLIGHT_CASES = {
+    (op, n, n if op == "matrix_chain" else 1, 8, capacity)
+    for op, extents in (("vector_chain", (65536, 1048576, 8388608)),
+                        ("matrix_chain", (128, 512, 1024)))
+    for n in extents for capacity in (1, 2, 4)
+}
+
+
+def read_inflight(stdout):
+    lines = stdout.read_text(encoding="utf-8").splitlines()
+    header = ",".join(INFLIGHT_FIELDS)
+    if lines.count(header) != 1:
+        raise ValueError("missing or duplicate in-flight header")
+    data = lines[lines.index(header):]
+    groups = {}
+    for row in csv.DictReader(data):
+        if None in row or None in row.values():
+            raise ValueError("malformed in-flight sample")
+        key = (row["operation"], *(int(row[f]) for f in INFLIGHT_FIELDS[1:5]))
+        sample = int(row["sample"])
+        sizes = tuple(int(row[f]) for f in INFLIGHT_FIELDS[6:9])
+        times = tuple(float(row[f]) for f in INFLIGHT_FIELDS[9:])
+        size = key[1]*key[2]*4
+        if (key not in INFLIGHT_CASES or not 0 <= sample < SAMPLES
+                or sizes != ((3+2*key[4])*size, 8*size, 8*size)
+                or not all(math.isfinite(v) and v >= 0 for v in times)
+                or times[3] <= 0 or sum(times[:3]) > times[3]+1e-8):
+            raise ValueError("invalid in-flight sample")
+        samples = groups.setdefault(key, {})
+        if sample in samples:
+            raise ValueError("duplicate in-flight sample")
+        samples[sample] = (*sizes, *times)
+    if set(groups) != INFLIGHT_CASES or any(len(s) != SAMPLES for s in groups.values()):
+        raise ValueError("incomplete in-flight matrix")
+    return groups, data
+
+
+def summarize_inflight(stdout, directory, name):
+    groups, data = read_inflight(stdout)
+    (directory / (name + ".csv")).write_text("\n".join(data) + "\n", encoding="utf-8")
+    summarize_phase_runs(directory, name, [groups], INFLIGHT_FIELDS, 3)
+    return groups
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-gpu")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "provisioned-execution", "dot", "wide-matrix", "wide-matrix-cooperative",
+    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "provisioned-execution", "inflight-execution", "dot", "wide-matrix", "wide-matrix-cooperative",
                                                 "significand-matrix", "significand-matrix-cooperative",
                                                 "significand-matrix-native", "significand-matrix-native-cooperative",
                                                 "significand53-matrix", "significand53-matrix-cooperative",
@@ -529,7 +574,7 @@ def main():
     parser.add_argument("--backend", choices=("d3d12", "vk", "both"))
     parser.add_argument("--adapter", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=1800)
-    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--suite", choices=FOUNDATION_SUITES, default="all", help="foundation workload group")
     parser.add_argument("--baseline", type=Path, help="successful foundation evidence directory to compare")
     args = parser.parse_args()
@@ -542,7 +587,8 @@ def main():
     selected_cases = foundation_cases(args.suite) if foundation else set()
     lifecycle = args.experiment == "sparse-lifecycle"
     provisioned = args.experiment == "provisioned-execution"
-    matrix = args.experiment not in ("dot", "foundation", "sparse-lifecycle", "provisioned-execution")
+    inflight = args.experiment == "inflight-execution"
+    matrix = args.experiment not in ("dot", "foundation", "sparse-lifecycle", "provisioned-execution", "inflight-execution")
     cooperative = args.experiment.endswith("-cooperative")
     full = args.experiment.startswith("significand-")
     wide = args.experiment.startswith("significand53-")
@@ -572,6 +618,8 @@ def main():
         manifest["cases"] = sorted(LIFECYCLE_CASES)
     if provisioned:
         manifest["cases"] = sorted(PROVISION_CASES)
+    if inflight:
+        manifest["cases"] = sorted(INFLIGHT_CASES)
     manifest_path = directory / "manifest.json"
     write_json(manifest_path, manifest)
     print("Evidence:", directory, flush=True)
@@ -584,6 +632,7 @@ def main():
                 groups = (summarize_foundation(directory / result["stdout"], directory, name, selected_cases) if foundation else
                           summarize_lifecycle(directory / result["stdout"], directory, name) if lifecycle else
                           summarize_provisioned(directory / result["stdout"], directory, name) if provisioned else
+                          summarize_inflight(directory / result["stdout"], directory, name) if inflight else
                           summarize(directory / result["stdout"], directory, name, matrix, matrix_cases))
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"
@@ -648,6 +697,8 @@ def main():
                     summarize_lifecycle_runs(directory, backend, runs)
                 elif provisioned:
                     summarize_phase_runs(directory, backend, runs, PROVISION_FIELDS, 4)
+                elif inflight:
+                    summarize_phase_runs(directory, backend, runs, INFLIGHT_FIELDS, 3)
                 else:
                     summarize_runs(directory, backend, runs, matrix)
     manifest["complete"] = True
