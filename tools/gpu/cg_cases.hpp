@@ -296,6 +296,7 @@ void qualify_pcg(Device& device, const std::filesystem::path& shaders, gpu::cg_p
             for (unsigned batch=0;batch<(coupled?16u:1u);++batch) {
                 device.begin();
                 for (unsigned i=0;i<(coupled?4u:1u);++i) solver.record_step();
+                if (coupled && batch==0) solver.record_residual_sq(db.view(),norm.view());
                 device.submit();
             }
             const auto observe=[&] {

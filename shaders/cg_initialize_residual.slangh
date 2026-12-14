@@ -1,0 +1,13 @@
+// Publish the initial residual and preconditioned search direction.
+Partial initialize_residual(uint i,float r)
+{
+    residual[i] = r;
+#ifdef MATHURGY_PRECONDITIONED
+    float z = inverse_diagonal[i]*r;
+    direction[i] = z;
+    return float2(r*r,r*z);
+#else
+    direction[i] = r;
+    return r*r;
+#endif
+}

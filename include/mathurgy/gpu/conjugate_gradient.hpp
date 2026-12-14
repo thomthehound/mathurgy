@@ -16,6 +16,7 @@ namespace mathurgy::gpu {
 template<class Pipeline>
 struct cg_pipelines {
     Pipeline init, dot, reduce, control, update, direction, squared_distance;
+    Pipeline csr_init, csr_pcg_init, csr_residual_sq;
     Pipeline& fill;
 };
 
@@ -30,7 +31,10 @@ auto make_cg_pipelines(Device& device, const std::filesystem::path& shaders, Pip
         device.create_pipeline(kernel::cg_control, shaders),
         device.create_pipeline(kernel::cg_update, shaders),
         device.create_pipeline(kernel::cg_direction, shaders),
-        device.create_pipeline(kernel::squared_distance_fp32, shaders), fill};
+        device.create_pipeline(kernel::squared_distance_fp32, shaders),
+        device.create_pipeline(kernel::csr_cg_init, shaders),
+        device.create_pipeline(kernel::csr_pcg_init, shaders),
+        device.create_pipeline(kernel::csr_residual_sq, shaders), fill};
 }
 
 // Optional Jacobi preconditioning. The producer establishes that inverse
@@ -136,29 +140,16 @@ class conjugate_gradient {
         } else return schedule == csr_row_lanes::scalar ? scan_tiles(n) : spmv_groups(n, schedule);
     }
 
+    bool scalar_csr() const {
+        return !dense && row_lanes == csr_row_lanes::scalar;
+    }
+
     void multiply(vector input, buffer* arguments = nullptr) {
         const auto output = view<float>(scratch[product_slot], 0, rows);
         if constexpr (dense)
             gemv(device, matvec, kernels.fill, matrix, input, output, matrix_op::none, arguments);
-        else if (row_lanes == csr_row_lanes::scalar) {
-            const range reads[]{matrix.offsets().bytes(), matrix.indices().bytes(),
-                                matrix.values().bytes(), input.bytes()},
-                        writes[]{output.bytes(), range(scratch[partials_slot])};
-            // Only the iterative matrix-vector product needs p^T A p.
-            // Initialization and independent residuals use the same row
-            // producer without a dot reduction.
-            if (arguments)
-                device.dispatch_indirect(matvec, *arguments, reads, writes, {rows,0,1,0});
-            else device.dispatch(matvec, {tiles}, reads, writes, {rows,0,0,0});
-        } else
+        else
             spmv(device, matvec, kernels.fill, matrix, input, output, arguments, row_lanes);
-    }
-
-    // Emit one partial per 256 elements for the scalar controller.
-    void dot_first(range a, range b, range output, buffer* arguments = nullptr) {
-        const range reads[]{a,b}, writes[]{output};
-        if (arguments) device.dispatch_indirect(kernels.dot,*arguments,reads,writes,{rows,256,0,0});
-        else device.dispatch(kernels.dot,{tiles},reads,writes,{rows,256,0,0});
     }
 
     void record_curvature() {
@@ -222,15 +213,33 @@ public:
 
     void record_init(vector rhs) {
         if (rhs.size() != rows) throw std::invalid_argument("invalid CG right-hand side");
-        multiply(solution);
-        if (preconditioner) {
-            const range reads[]{rhs.bytes(), range(scratch[product_slot]), preconditioner->inverse.bytes()},
-                        writes[]{range(scratch[direction_slot]), range(scratch[residual_slot]), range(scratch[partials_slot]), range(scratch[rho_slot])};
-            device.dispatch(preconditioner->init,{tiles},reads,writes,{rows,0,0,0});
+        if (scalar_csr()) {
+            if constexpr (!dense) {
+                if (preconditioner) {
+                    const range reads[]{matrix.offsets().bytes(),matrix.indices().bytes(),matrix.values().bytes(),
+                                        solution.bytes(),rhs.bytes(),preconditioner->inverse.bytes()},
+                                writes[]{range(scratch[direction_slot]),range(scratch[residual_slot]),
+                                         range(scratch[partials_slot]),range(scratch[rho_slot])};
+                    device.dispatch(kernels.csr_pcg_init,{tiles},reads,writes,{rows,0,0,0});
+                } else {
+                    const range reads[]{matrix.offsets().bytes(),matrix.indices().bytes(),matrix.values().bytes(),
+                                        solution.bytes(),rhs.bytes()},
+                                writes[]{range(scratch[direction_slot]),range(scratch[residual_slot]),
+                                         range(scratch[partials_slot])};
+                    device.dispatch(kernels.csr_init,{tiles},reads,writes,{rows,0,0,0});
+                }
+            }
         } else {
-            const range reads[]{rhs.bytes(), range(scratch[product_slot])},
-                        writes[]{range(scratch[direction_slot]), range(scratch[residual_slot]), range(scratch[partials_slot])};
-            device.dispatch(kernels.init,{tiles},reads,writes,{rows,0,0,0});
+            multiply(solution);
+            if (preconditioner) {
+                const range reads[]{rhs.bytes(), range(scratch[product_slot]), preconditioner->inverse.bytes()},
+                            writes[]{range(scratch[direction_slot]), range(scratch[residual_slot]), range(scratch[partials_slot]), range(scratch[rho_slot])};
+                device.dispatch(preconditioner->init,{tiles},reads,writes,{rows,0,0,0});
+            } else {
+                const range reads[]{rhs.bytes(), range(scratch[product_slot])},
+                            writes[]{range(scratch[direction_slot]), range(scratch[residual_slot]), range(scratch[partials_slot])};
+                device.dispatch(kernels.init,{tiles},reads,writes,{rows,0,0,0});
+            }
         }
         control(0);
         if (completion) detail::fill_words(device, kernels.fill, range(*arrivals), 1, 0);
@@ -239,9 +248,19 @@ public:
     void record_step() {
         if (completion) record_curvature();
         else {
-            multiply(view<float>(scratch[direction_slot], 0, rows), &row_args);
-            if (row_lanes != csr_row_lanes::scalar)
-                dot_first(range(scratch[direction_slot]),range(scratch[product_slot]),range(scratch[partials_slot]),&tile_args);
+            if (scalar_csr()) {
+                if constexpr (!dense) {
+                    const range reads[]{matrix.offsets().bytes(),matrix.indices().bytes(),matrix.values().bytes(),
+                                        range(scratch[direction_slot])},
+                                writes[]{range(scratch[product_slot]),range(scratch[partials_slot])};
+                    device.dispatch_indirect(matvec,row_args,reads,writes,{rows,0,1,0});
+                }
+            } else {
+                multiply(view<float>(scratch[direction_slot], 0, rows), &row_args);
+                const range reads[]{range(scratch[direction_slot]),range(scratch[product_slot])},
+                            writes[]{range(scratch[partials_slot])};
+                device.dispatch_indirect(kernels.dot,tile_args,reads,writes,{rows,256,0,0});
+            }
             control(1);
         }
         if (completion && completion->update) {
@@ -264,16 +283,24 @@ public:
     }
 
     // Independently recompute ||b - A*x||^2 in ordinary FP32, without changing
-    // the recurrence or its status. Subtraction and squaring share one pass;
-    // the product is read directly and reduction scratch is reused.
+    // the recurrence or its status. Scalar CSR reduces the residual directly
+    // from each row product; other schedules reuse the product workspace.
     // The caller supplies the same RHS and an independent scalar destination.
     void record_residual_sq(vector rhs, vector total) {
         if (rhs.size() != rows || total.size() != 1)
             throw std::invalid_argument("invalid CG residual buffers");
-        multiply(solution);
-        const range reads[]{rhs.bytes(), range(scratch[product_slot])};
         const range partial_output[]{tiles == 1 ? total.bytes() : range(scratch[partials_slot])};
-        device.dispatch(kernels.squared_distance,{tiles},reads,partial_output,{rows,256,0,0});
+        if (scalar_csr()) {
+            if constexpr (!dense) {
+                const range reads[]{matrix.offsets().bytes(),matrix.indices().bytes(),matrix.values().bytes(),
+                                    solution.bytes(),rhs.bytes()};
+                device.dispatch(kernels.csr_residual_sq,{tiles},reads,partial_output,{rows,0,0,0});
+            }
+        } else {
+            multiply(solution);
+            const range reads[]{rhs.bytes(), range(scratch[product_slot])};
+            device.dispatch(kernels.squared_distance,{tiles},reads,partial_output,{rows,256,0,0});
+        }
         if (tiles > 1)
             reduce_blocks_32(device,kernels.reduce,tiles,256,range(scratch[partials_slot]),total.bytes());
     }

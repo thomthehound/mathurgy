@@ -196,7 +196,7 @@ device.submit();
 
 The collection owns the recurrence pipelines, which multiple solvers can share. Convergence uses the recursive residual; explicit recomputation is a diagnostic, not residual certification. Terminal convergence or breakdown preserves the solution and disables subsequent numerical dispatches.
 
-Dense matrices use a pitched matrix view and the `gemv_fp32` pipeline instead. Optional Jacobi preconditioning borrows a resident positive inverse diagonal and the `pcg_init`, `pcg_control` and `pcg_update` pipelines. For short CSR rows, supply the `csr_cg_scalar` pipeline and select `gpu::csr_row_lanes::scalar` as the solver's optional schedule argument. Wider CSR rows use `csr_spmv` with `eight`, `thirty_two` or `workgroup` (default). The Jacobi preconditioner argument follows the schedule.
+Dense matrices use a pitched matrix view and the `gemv_fp32` pipeline instead. Optional Jacobi preconditioning borrows a resident positive inverse diagonal and the `pcg_init`, `pcg_control` and `pcg_update` pipelines. For short CSR rows, supply the `csr_cg_scalar` pipeline and select `gpu::csr_row_lanes::scalar` as the solver's optional schedule argument. Wider CSR rows use `csr_spmv` with `eight`, `thirty_two` or `workgroup` (default). The Jacobi preconditioner argument follows the schedule. Scalar CSR initialization and independent residual evaluation consume each row product directly; they do not write an intermediate matrix-vector product.
 
 The caller retains the collection, borrowed pipelines, buffers and solver through completion. See the installed consumer fixture for upload, readback and convergence checks.
 
