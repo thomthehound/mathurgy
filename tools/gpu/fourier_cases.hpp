@@ -1,6 +1,7 @@
 #pragma once
 #include "gemm_cases.hpp"
 #include <mathurgy/gpu/fourier_grid.hpp>
+#include "spectral_cases.hpp"
 #include <mathurgy/gpu/storage.hpp>
 #include <complex>
 #include <numbers>
@@ -737,6 +738,7 @@ template<class Device>
 void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
     qualify_fourier_nd<complex32>(device,shaders);
     qualify_fourier_nd<float>(device,shaders);
+    qualify_periodic_poisson(device,shaders);
     qualify_real_fourier(device,shaders);
     using gpu::memory;
     auto local=device.create_pipeline(gpu::kernel::fft_local,shaders);

@@ -317,3 +317,18 @@ the supported axis lengths, shader index range and native dispatch
 extents bound executable grids. Qualification uses ranks 1, 2, 3, 4 and
 6, including asymmetric and singleton dimensions, rather than a separate
 implementation or exhaustive schedule matrix for every rank.
+
+Periodic spectral Poisson solves `-laplacian(u) = f - mean(f)` on a
+rectangular periodic domain, with `mean(u) = 0`. The continuous operator
+uses squared angular wave numbers, not finite-difference eigenvalues.
+Prepare `periodic_poisson_diagonal` from the grid plan and positive
+finite periods in logical axis order. Nonzero reciprocal eigenvalues
+must be finite normal FP32 values. The zero coefficient is exactly zero.
+The diagonal occupies one FP32 value per retained frequency, shared
+across batches and reusable across invocations. Apply it in place with
+`apply_spectral_diagonal` between an unnormalized forward transform and
+a length-normalized inverse. No intermediate readback, host reduction,
+or canonical spectrum conversion is required. Qualification uses
+anisotropic domains, mixed signed frequencies, Nyquist modes, a
+constant-only source, and successive distinct sources with the same
+prepared diagonal.

@@ -34,6 +34,7 @@ private:
     std::vector<pass> schedule;
     std::vector<std::size_t> order{0};
     row_major_layout signal{}, packed{}, spectrum{};
+    std::size_t spectral_cells;
 
     static std::size_t product(std::size_t a, std::size_t b) {
         if (a && b>UINT32_MAX/a) throw std::length_error("Fourier grid exceeds shader index range");
@@ -81,6 +82,7 @@ public:
             }
             inner=product(inner,n);
         }
+        spectral_cells=inner;
     }
 
     const Contiguous& contiguous_plan() const noexcept { return x; }
@@ -90,6 +92,7 @@ public:
     row_major_layout signal_layout() const noexcept { return signal; }
     row_major_layout packed_layout() const noexcept { return packed; }
     row_major_layout spectrum_layout() const noexcept { return spectrum; }
+    std::size_t spectrum_elements_per_grid() const noexcept { return spectral_cells; }
     std::size_t workspace_count() const noexcept { return packed.rows?std::min<std::size_t>(2,schedule.size()):0; }
     std::size_t workspace_elements() const { return packed.span_size(); }
 };
