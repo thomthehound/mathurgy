@@ -47,7 +47,7 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Qualify direct DFT agreement, impulse and frequency fixtures, round trip, Parseval, conjugate symmetry, normalization, nontrivial pitches and repeat invocation. Measure coefficient preparation, transform throughput, global passes and workspace.
 - [x] Qualify resident periodic Poisson solve: continuous negative Laplacian, mean projection, analytic manufactured solutions and reusable layout-aware diagonal.
 - [x] Measure resident spectral Poisson composition.
-- [ ] Complete installed Fourier/spectral consumer qualification and close T2.
+- [x] Complete installed Fourier/spectral consumer qualification and close T2.
 
 ## T3 — Structured fields and spatial computation
 
