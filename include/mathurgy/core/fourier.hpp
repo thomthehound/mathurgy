@@ -25,6 +25,22 @@ inline float fft_scale(std::uint32_t length, fft_normalization normalization) {
     }
     throw std::invalid_argument("invalid FFT normalization");
 }
+
+// Full-circle forward roots, with exact axial values and conjugate pairs.
+inline std::vector<complex32> fft_full_roots(std::uint32_t n) {
+    std::vector<complex32> roots(n);
+    roots[0]={1.f,0.f};
+    for (std::uint32_t k=1;k<=(n-1)/2;++k) {
+        if (4*k==n) roots[k]={0.f,-1.f};
+        else {
+            const double phase=-2.0*std::numbers::pi_v<double>*double(k)/double(n);
+            roots[k]={float(std::cos(phase)),float(std::sin(phase))};
+        }
+        roots[n-k]={roots[k].real,-roots[k].imag};
+    }
+    if (n%2==0) roots[n/2]={-1.f,0.f};
+    return roots;
+}
 }
 
 class radix2_fft_plan {
@@ -85,25 +101,36 @@ public:
     std::uint32_t radices() const noexcept { return schedule; }
     std::uint32_t coefficient_count() const noexcept { return n; }
 
-    // Full-circle forward roots avoid half-circle reconstruction during
-    // odd-radix stages. Mirror the first half to preserve conjugate pairs.
     std::vector<complex32> coefficients() const {
-        std::vector<complex32> roots(n);
-        roots[0]={1.f,0.f};
-        for (std::uint32_t k=1;k<=(n-1)/2;++k) {
-            if (4*k==n) roots[k]={0.f,-1.f};
-            else {
-                const double phase=-2.0*std::numbers::pi_v<double>*double(k)/double(n);
-                roots[k]={float(std::cos(phase)),float(std::sin(phase))};
-            }
-            roots[n-k]={roots[k].real,-roots[k].imag};
-        }
-        if (n%2==0) roots[n/2]={-1.f,0.f};
-        return roots;
+        return detail::fft_full_roots(n);
     }
 
     float scale(fft_normalization normalization) const {
         return detail::fft_scale(n,normalization);
+    }
+};
+
+// Explicit two-factor smooth schedule. Each factor has a local DIF plan;
+// order determines physical access and available parallelism.
+class staged_mixed_fft_plan {
+    mixed_radix_fft_plan a, b;
+
+public:
+    staged_mixed_fft_plan(std::uint32_t first, std::uint32_t second) : a(first), b(second) {
+        if (first<2 || second<2)
+            throw std::invalid_argument("staged mixed FFT requires two nontrivial factors");
+    }
+
+    const mixed_radix_fft_plan& first() const noexcept { return a; }
+    const mixed_radix_fft_plan& second() const noexcept { return b; }
+    std::uint32_t length() const noexcept { return a.length()*b.length(); }
+    unsigned stages() const noexcept { return a.stages()+b.stages(); }
+    std::uint32_t coefficient_count() const noexcept { return length(); }
+    std::vector<complex32> coefficients() const {
+        return detail::fft_full_roots(length());
+    }
+    float scale(fft_normalization normalization) const {
+        return detail::fft_scale(length(),normalization);
     }
 };
 

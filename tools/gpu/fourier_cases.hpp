@@ -164,6 +164,8 @@ void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
     auto mixed=device.create_pipeline(gpu::kernel::fft_mixed,shaders);
     auto first=device.create_pipeline(gpu::kernel::fft_staged_first,shaders);
     auto second=device.create_pipeline(gpu::kernel::fft_staged_second,shaders);
+    auto mixed_first=device.create_pipeline(gpu::kernel::fft_mixed_first,shaders);
+    auto mixed_second=device.create_pipeline(gpu::kernel::fft_mixed_second,shaders);
     auto blue_local=device.create_pipeline(gpu::kernel::fft_bluestein_local,shaders);
     auto prepare=device.create_pipeline(gpu::kernel::fft_bluestein_prepare,shaders);
     auto product=device.create_pipeline(gpu::kernel::fft_bluestein_product,shaders);
@@ -188,6 +190,21 @@ void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
         qualify_fourier_case(device,plan,"Mixed-radix",false,[&](auto roots,auto in,auto out,auto direction,auto normalization) {
             gpu::fft_local(device,mixed,plan,roots,in,out,direction,normalization);
         });
+    }
+    // Both factor orders, pure odd radices, mixed factors and the
+    // largest all-smooth factor pair within the local tile extent.
+    for (const auto f:{gpu::fft_factors{3,5},gpu::fft_factors{45,60},
+                       gpu::fft_factors{60,45},gpu::fft_factors{81,125},
+                       gpu::fft_factors{125,81},gpu::fft_factors{256,375},
+                       gpu::fft_factors{1000,1000},gpu::fft_factors{1024,1024}}) {
+        const staged_mixed_fft_plan plan(f.first,f.second);
+        const auto layout=gpu::fft_staged_workspace(plan,3);
+        auto scratch=gpu::allocate<complex32>(device,layout.span_size(),memory::device);
+        qualify_fourier_case(device,plan,"Staged mixed-radix",true,
+            [&](auto roots,auto in,auto out,auto direction,auto normalization) {
+                gpu::fft_staged(device,mixed_first,mixed_second,plan,roots,in,out,
+                    scratch.matrix(gpu::fft_staged_workspace(plan,in.layout().rows)),direction,normalization);
+            });
     }
     for (unsigned n:{1u,7u,11u,17u,31u,49u,127u,257u,509u,512u,521u,1031u,2053u,65521u,524287u}) {
         const bluestein_fft_plan plan(n);
