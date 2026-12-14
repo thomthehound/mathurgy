@@ -17,14 +17,20 @@
 [numthreads(128,1,1)]
 void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 {
+#ifdef MATHURGY_FFT_COLUMNS
+    uint source=group.y*length*input_pitch+group.x;
+    uint destination=group.y*length*output_pitch+group.x;
+    uint input_step=input_pitch, output_step=output_pitch;
+#else
     uint source=group.x*input_pitch;
-    for (uint i=lane.x;i<length;i+=128) values[i]=input_values[source+i];
-    mixed_butterflies(lane.x,length,radices);
-
     uint destination=group.x*output_pitch;
+    const uint input_step=1u, output_step=1u;
+#endif
+    for (uint i=lane.x;i<length;i+=128) values[i]=input_values[source+i*input_step];
+    mixed_butterflies(lane.x,length,radices);
     for (uint i=lane.x;i<length;i+=128)
     {
         uint index=mixed_index(i,length,radices);
-        output_values[destination+i]=values[index]*scale;
+        output_values[destination+i*output_step]=values[index]*scale;
     }
 }

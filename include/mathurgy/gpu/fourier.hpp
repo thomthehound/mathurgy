@@ -56,6 +56,30 @@ void fft_local(Device& device, Pipeline& pipeline, const mixed_radix_fft_plan& p
                      std::bit_cast<std::uint32_t>(plan.scale(normalization)),0,0});
 }
 
+// Each column of each row-stacked matrix is an independent smooth FFT.
+// Preserve the matrix order and independent physical row pitches.
+// The pipeline is fft_mixed_columns; no global scratch or permutation.
+template<class Device, class Pipeline, class Buffer>
+void fft_columns(Device& device, Pipeline& pipeline, const mixed_radix_fft_plan& plan,
+                 buffer_view<complex32,Buffer> coefficients,
+                 matrix_view<complex32,Buffer> input, matrix_view<complex32,Buffer> output,
+                 fft_direction direction, fft_normalization normalization) {
+    const auto a=input.layout(), b=output.layout();
+    const auto n=plan.length();
+    if (a.rows!=b.rows || a.cols!=b.cols || a.rows%n ||
+        a.rows/n>65535 || a.cols>65535 || coefficients.size()!=n)
+        throw std::invalid_argument("invalid column FFT extent");
+    if (!a.rows || !a.cols) return;
+    validate_matrix_indexing(input);
+    validate_matrix_indexing(output);
+    const buffer_range<Buffer> reads[]{input.bytes(),coefficients.bytes()}, writes[]{output.bytes()};
+    device.dispatch(pipeline,{static_cast<std::uint32_t>(a.cols),static_cast<std::uint32_t>(a.rows/n)},
+                    reads,writes,{n,plan.radices(),static_cast<std::uint32_t>(a.row_stride),
+                     static_cast<std::uint32_t>(b.row_stride),
+                     direction==fft_direction::inverse?0x80000000u:0u,
+                     std::bit_cast<std::uint32_t>(plan.scale(normalization)),0,0});
+}
+
 namespace detail {
 template<bool Inverse, class Device, class Pipeline, class Buffer, class Input, class Output>
 void record_real_fft(Device& device, Pipeline& pipeline, const real_fft_plan& plan,

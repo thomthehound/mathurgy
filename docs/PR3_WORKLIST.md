@@ -40,8 +40,9 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Qualify odd staged smooth and real Bluestein transforms with fused Hermitian boundaries.
 - [x] Qualify half-length packed Bluestein with independent and tiled convolution schedules.
 - [x] Collect matched forward/inverse real-versus-complex and coefficient-preparation performance evidence; retain justified schedules.
-- [ ] Qualify rectangular batched 2D complex and real axis composition with an explicitly transposed resident spectrum.
-- [ ] Extend to 3D and compare axis striding against materialized transpose schedules. Avoid permutations when a profitable native schedule consumes the existing layout.
+- [x] Qualify rectangular batched 2D complex and real axis composition with an explicitly transposed resident spectrum.
+- [ ] Qualify strided and explicitly transposed 2D/3D complex and real schedules, including independent inverse, Parseval and pitched storage.
+- [ ] Compare axis striding against materialized transpose schedules and retain justified execution/layout choices.
 - [ ] Qualify direct DFT agreement, impulse and frequency fixtures, round trip, Parseval, conjugate symmetry, normalization, nontrivial pitches and repeat invocation. Measure coefficient preparation, transform throughput, global passes and workspace.
 - [ ] Resident periodic Poisson solve, with specified mean-zero/nullspace and continuous spectral operator; compare analytic manufactured solution and a separately discretized matrix-free solve when available.
 
