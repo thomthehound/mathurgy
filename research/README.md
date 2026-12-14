@@ -94,6 +94,10 @@ with zero launch for inactive devices and zero join overhead at endpoints. D is 
 
 Initial instruments cover platform inventory, single-tile byte contraction, full-width INT16 matrix contraction, copy, signed widening multiplication and host CRT comparison. They do not yet establish physical throughput, BFP semantics, cross-device sharing, or a production compiler architecture. Compare algorithms under identical numerical contracts and input sets. Preserve raw results, software versions and device identities locally; distinguish host arithmetic timing, device call/readback, kernel cycles and end-to-end execution. The experimental gate remains open until physical correctness and competing end-to-end costs are established.
 
+## GPU arithmetic campaign
+
+The December 2026 GPU arithmetic campaign established exact finite narrow and FP32 dot products, native and decomposed significand contractions, and measured tradeoffs between limb arithmetic, byte decomposition and residues. See [results and decisions](experiments/results/gpu-arithmetic.md). Further precision and representation experiments are deferred in favor of general numerical facilities; retain the existing instruments for subsequent hardware and workload studies.
+
 ## Literature
 
 The bibliography includes papers inspected at varying levels of detail; a citation is not a claim that every theorem has been independently reviewed.

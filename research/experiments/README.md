@@ -1,5 +1,7 @@
 # Experimental instruments
 
+The [GPU arithmetic campaign record](results/gpu-arithmetic.md) summarizes the physically measured results and implementation decisions.
+
 From the repository root:
 
 ```sh

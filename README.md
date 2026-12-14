@@ -21,6 +21,7 @@ Mathurgy separates numerical semantics from execution representation and physica
 - AIE architecture capability selection for block-floating-point execution.
 - Native Direct3D 12 and Vulkan compute libraries with persistent buffers, explicit staging copies, pipeline-specific bindings and batched dispatch; tiled FP32 contraction, plain and affine row normalization, bias/activation, residual addition, CSR neighbor mean, masked RMS, history feature assembly, column pooling, adaptive step scaling and a resident single-block graph optimizer.
 - Full-range FP16/BF16 encoding conversion on both GPU APIs; hierarchical uint32 exclusive scan with device total and stable stream compaction, physically qualified on both APIs; hierarchical and segmented uint32 reductions and bounded-key histograms also physically qualified; stable key/payload comparison-network and radix sorting also physically qualified. Device-resident COO-to-row-grouped-CSR construction and FP32 SpMV are physically qualified; segmented exclusive scan and adjacent-key run encoding are physically qualified. Native indirect dispatch with device-generated dimensions is physically qualified; dynamic segmented reduction and composed uint32 reduce-by-key are physically qualified. FP32 sum, dot product, segmented sum and reduce-by-key are physically qualified. Resident indexed Hookean energy and analytic gradient evaluation are physically qualified on both APIs.
+- Exact finite FP16, BF16 and FP32 dot products with resident FP32 rounding. Exact compact signed 24-bit and 53-bit significand contractions produce INT64 and 128-bit results respectively; explicit limb32 or native INT64 execution uses no global scratch. See [numerical research results](research/experiments/results/gpu-arithmetic.md) for measured strategy tradeoffs.
 
 The reference implementation runs on the host. The host reference and device kernels are qualified separately. Initial FP32 contraction qualification passed on the Radeon 8060S using both GPU APIs; see [GPU qualification results](docs/gpu-qualification.md). General numerical compiler lowering is not implemented.
 
@@ -85,7 +86,7 @@ target_link_libraries(my_application PRIVATE mathurgy::d3d12)
 
 Set `CMAKE_PREFIX_PATH` to the installation prefix. Request `vk` instead for that backend, or both when needed. The core and AIE interface targets are available independently; a core-only or D3D12-only consumer does not discover Vulkan, even when the package includes Vulkan. A Vulkan consumer needs the Vulkan loader development files for linking. The installation exposes `mathurgy_SHADER_DIR` when a GPU component is requested. It contains precompiled numerical artifacts, not qualification controls. Use this directory during development or deploy the required artifacts with the application and pass their directory when creating pipelines. No shader compiler is needed by the installed consumer.
 
-The independent consumer fixture builds against the installation rather than the source tree and exercises dependent contraction/reduction and resident CG:
+The independent consumer fixture builds against the installation rather than the source tree and exercises dependent contraction/reduction, exact significand contraction and resident CG:
 
 ```powershell
 cmake -S tests/consumer -B build-consumer -A x64 `

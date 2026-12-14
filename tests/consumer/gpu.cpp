@@ -4,6 +4,7 @@
 #include <mathurgy/vk/runtime.hpp>
 #endif
 #include <mathurgy/gpu/gemm.hpp>
+#include <mathurgy/gpu/significand_gemm.hpp>
 #include <mathurgy/gpu/storage.hpp>
 #include <mathurgy/gpu/conjugate_gradient.hpp>
 #include <mathurgy/gpu/reduction.hpp>
@@ -93,6 +94,50 @@ int main(int argc, char** argv) {
             window != std::array{expected[1], expected[2], expected[3]})
             throw std::runtime_error("installed GPU contraction/reduction mismatch");
         std::cout << "Installed GPU consumer: exact dependent pitched GEMM and reduction passed\n";
+
+        // Full-width signed significands and explicit resident exact results.
+        const auto qualify_significands = [&]<unsigned Bits, class T, class R>(T maximum, R positive, R negative) {
+            auto pipeline = gpu::make_significand_gemm_pipeline<Bits>(device, argv[1], fill,
+                gpu::significand_arithmetic::limb32);
+            std::vector<T> lhs(256, maximum), rhs(256, maximum);
+            std::fill(lhs.begin()+128, lhs.end(), -maximum);
+            auto la = upload(lhs), rb = upload(rhs);
+            auto aa = gpu::allocate<T>(device, 256, memory::device);
+            auto bb = gpu::allocate<T>(device, 256, memory::device);
+            auto cc = gpu::allocate<R>(device, 256, memory::device);
+            auto rr = gpu::allocate<R>(device, 256, memory::readback);
+            auto empty_a = gpu::allocate<T>(device, 0, memory::device);
+            auto empty_b = gpu::allocate<T>(device, 0, memory::device);
+            std::vector<R> result(256);
+            try {
+                gpu::gemm_significands(device, pipeline, aa.matrix({8,32}), bb.matrix({32,8}), cc.matrix({8,8}));
+                throw std::runtime_error("installed significand GEMM accepted incomplete tiles");
+            } catch (const std::invalid_argument&) {
+            }
+            device.begin();
+            gpu::copy(device, la.view(), aa.view()); gpu::copy(device, rb.view(), bb.view());
+            gpu::gemm_significands(device, pipeline, aa.matrix({16,16}), bb.matrix({16,16}), cc.matrix({16,16}));
+            gpu::copy(device, cc.view(), rr.view());
+            device.submit();
+            rr.read(result);
+            for (unsigned i = 0; i < 256; ++i)
+                if (result[i] != (i < 128 ? positive : negative))
+                    throw std::runtime_error("installed significand GEMM mismatch");
+            device.begin();
+            gpu::gemm_significands(device, pipeline, empty_a.matrix({16,0}),
+                empty_b.matrix({0,16}), cc.matrix({16,16}));
+            gpu::copy(device, cc.view(), rr.view());
+            device.submit();
+            rr.read(result);
+            for (const auto& value : result)
+                if (value != R{}) throw std::runtime_error("installed empty significand GEMM mismatch");
+        };
+        constexpr std::int64_t m24 = 0xffffff, p24 = 16*m24*m24;
+        qualify_significands.template operator()<24>(std::int32_t(m24), p24, -p24);
+        qualify_significands.template operator()<53>((std::int64_t(1)<<53)-1,
+            limbs128{0x10,0,0,0xfc00,0xffff,0xffff,0x3fff,0},
+            limbs128{0xfff0,0xffff,0xffff,0x03ff,0,0,0xc000,0xffff});
+        std::cout << "Installed GPU consumer: exact significand GEMM and zero-inner identity passed\n";
 
         // The empty domain overwrites a nonzero resident scalar with the sum identity.
         const std::array<std::uint32_t, 2> empty_offsets{0, 0};

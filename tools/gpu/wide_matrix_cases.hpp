@@ -7,6 +7,7 @@
 #include <type_traits>
 #include <bit>
 #include <mathurgy/core/wide.hpp>
+#include <mathurgy/gpu/significand_gemm.hpp>
 
 namespace mathurgy::qualification {
 
@@ -29,19 +30,27 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
     constexpr unsigned result_words = Wide ? 4 : 2;
     auto encode = device.create_pipeline(Wide ? gpu::kernel::matrix_encode_significand53_int8 :
         Full ? gpu::kernel::matrix_encode_significand_int8 : gpu::kernel::matrix_encode_int8, shaders);
-    auto scalar = device.create_pipeline(Wide ? gpu::kernel::gemm_significand53_exact :
-        Full ? gpu::kernel::gemm_significand_exact : gpu::kernel::gemm_int15_exact, shaders);
     auto matrix = device.create_pipeline(byte_kernel, shaders);
+    std::optional<decltype(matrix)> fill;
+    if constexpr (Full) fill.emplace(device.create_pipeline(gpu::kernel::fill32, shaders));
+    auto scalar = [&] {
+        if constexpr (Full)
+            return gpu::make_significand_gemm_pipeline<Bits>(device, shaders, *fill, gpu::significand_arithmetic::limb32);
+        else return device.create_pipeline(gpu::kernel::gemm_int15_exact, shaders);
+    }();
     auto digits = device.create_pipeline(Wide ? gpu::kernel::matrix_accumulate_digit128 : gpu::kernel::matrix_accumulate_digit, shaders);
     auto residues = device.create_pipeline(Wide ? gpu::kernel::matrix_accumulate_residue128 : gpu::kernel::matrix_accumulate_residue, shaders);
     std::optional<decltype(matrix)> packed, packed_blocked, fused, fused_blocked;
-    std::optional<decltype(matrix)> native_int64, native_int64_blocked, native_fp64;
-    if constexpr (Native && Wide) {
-        native_int64.emplace(device.create_pipeline(gpu::kernel::gemm_significand53_int64, shaders));
-    } else if constexpr (Native) {
-        native_int64.emplace(device.create_pipeline(gpu::kernel::gemm_significand_int64, shaders));
-        native_int64_blocked.emplace(device.create_pipeline(gpu::kernel::gemm_significand_int64_blocked, shaders));
-        native_fp64.emplace(device.create_pipeline(gpu::kernel::gemm_significand_fp64, shaders));
+    std::optional<decltype(scalar)> native_int64, native_int64_blocked;
+    std::optional<decltype(matrix)> native_fp64;
+    if constexpr (Native) {
+        native_int64.emplace(gpu::make_significand_gemm_pipeline<Bits>(device, shaders, *fill,
+                                                                     gpu::significand_arithmetic::int64));
+        if constexpr (!Wide) {
+            native_int64_blocked.emplace(gpu::make_significand_gemm_pipeline<Bits>(device, shaders, *fill,
+                                                                                 gpu::significand_arithmetic::int64_blocked));
+            native_fp64.emplace(device.create_pipeline(gpu::kernel::gemm_significand_fp64, shaders));
+        }
     }
     if (direct_packed) {
         packed.emplace(device.create_pipeline(*direct_packed, shaders));
@@ -166,11 +175,18 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
                 device.dispatch(pipeline, {d.cols/width,d.rows/width}, reads,writes,{d.rows,d.cols,d.inner,0});
             });
         };
-        direct("scalar", scalar);
+        const auto significands = [&](const char* name, auto& pipeline) {
+            measure(name, 1, 0, [&] {
+                gpu::gemm_significands(device, pipeline, gpu::matrix<operand>(da, {d.rows,d.inner}),
+                    gpu::matrix<operand>(db, {d.inner,d.cols}), gpu::matrix<reference>(output, {d.rows,d.cols}));
+            });
+        };
+        if constexpr (Full) significands("scalar", scalar);
+        else direct("scalar", scalar);
         if constexpr (Native) {
-            direct("native_int64", *native_int64);
+            significands("native_int64", *native_int64);
             if constexpr (!Wide) {
-                direct("native_int64_blocked", *native_int64_blocked, 32);
+                significands("native_int64_blocked", *native_int64_blocked);
                 direct("native_fp64_int64", *native_fp64);
             }
         }
