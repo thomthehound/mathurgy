@@ -236,8 +236,9 @@ int main(int argc, char** argv) {
         auto resident_combine = device.create_pipeline(gpu::kernel::vector_combine_resident_fp32, shaders);
         auto resident_update = device.create_pipeline(gpu::kernel::vector_update_resident_fp32, shaders);
         qualify_vector(device, combine, update, resident_combine, resident_update, fp32_dot, fp32_reduce, fill);
-        qualify_cg(device, cg, spmv, gemv);
-        qualify_pcg(device, shaders, cg, spmv, gemv);
+        auto scalar_cg = device.create_pipeline(gpu::kernel::csr_cg_scalar, shaders);
+        qualify_cg(device, cg, spmv, gemv, scalar_cg);
+        qualify_pcg(device, shaders, cg, spmv, gemv, scalar_cg);
         qualify_direct_solve(device, shaders, fill);
         qualify_graph(device, contraction, affine, activation, residual, mean);
         auto rms = device.create_pipeline(gpu::kernel::masked_rms, shaders);

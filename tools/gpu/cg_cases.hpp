@@ -8,7 +8,7 @@
 namespace mathurgy::qualification {
 
 template<class Device, class Pipeline>
-void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline>& kernels, Pipeline& spmv, Pipeline& gemv) {
+void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline>& kernels, Pipeline& spmv, Pipeline& gemv, Pipeline& scalar_cg) {
     using gpu::memory;
     // Qualify the control shader's dispatch packets across terminal transitions.
     {
@@ -211,14 +211,14 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline>& kernels, Pipeline& 
                       << ", maximum solution error " << max_error << '\n';
         };
         exercise(matrix, spmv, "CSR CG", gpu::csr_row_lanes::workgroup);
-        exercise(matrix, spmv, "scalar-row CSR CG", gpu::csr_row_lanes::scalar);
+        exercise(matrix, scalar_cg, "scalar-row CSR CG", gpu::csr_row_lanes::scalar);
         exercise(gpu::matrix<float>(dd,layout),gemv,"dense CG", gpu::csr_row_lanes::workgroup);
     }
 }
 
 template<class Device, class Pipeline>
 void qualify_pcg(Device& device, const std::filesystem::path& shaders, gpu::cg_pipelines<Pipeline>& kernels,
-                 Pipeline& spmv, Pipeline& gemv) {
+                 Pipeline& spmv, Pipeline& gemv, Pipeline& scalar_cg) {
     using gpu::memory;
     auto init=device.create_pipeline(gpu::kernel::pcg_init,shaders);
     auto control=device.create_pipeline(gpu::kernel::pcg_control,shaders);
@@ -351,7 +351,7 @@ void qualify_pcg(Device& device, const std::filesystem::path& shaders, gpu::cg_p
                       << ", maximum solution error " << max_error << '\n';
         };
         exercise(csr,spmv,"CSR PCG",gpu::csr_row_lanes::workgroup);
-        exercise(csr,spmv,"scalar-row CSR PCG",gpu::csr_row_lanes::scalar);
+        exercise(csr,scalar_cg,"scalar-row CSR PCG",gpu::csr_row_lanes::scalar);
         exercise(dense,gemv,"dense PCG",gpu::csr_row_lanes::workgroup);
     }
 }

@@ -48,6 +48,8 @@ struct diagonal_preconditioner {
 // preconditioner and solution storage are borrowed; the matrix and inverse
 // diagonal remain immutable throughout the recurrence. The solution must not
 // alias the matrix or preconditioner. CSR topology is valid at ingestion.
+// The scalar CSR schedule uses csr_cg_scalar; other CSR schedules use
+// csr_spmv, and dense matrices use gemv_fp32.
 // The pipeline collection and borrowed pipelines must outlive the solver and
 // its recorded work.
 // The caller provides a squared absolute residual tolerance and records
@@ -103,14 +105,24 @@ class conjugate_gradient {
             if (schedule != csr_row_lanes::workgroup)
                 throw std::invalid_argument("CSR row schedule requires a CSR matrix");
             return n;
-        } else return spmv_groups(n, schedule);
+        } else return schedule == csr_row_lanes::scalar ? scan_tiles(n) : spmv_groups(n, schedule);
     }
 
     void multiply(vector input, buffer* arguments = nullptr) {
         const auto output = view<float>(product, 0, rows);
         if constexpr (dense)
             gemv(device, matvec, kernels.fill, matrix, input, output, matrix_op::none, arguments);
-        else
+        else if (row_lanes == csr_row_lanes::scalar) {
+            const range reads[]{matrix.offsets().bytes(), matrix.indices().bytes(),
+                                matrix.values().bytes(), input.bytes()},
+                        writes[]{output.bytes(), range(partials)};
+            // Only the iterative matrix-vector product needs p^T A p.
+            // Initialization and independent residuals use the same row
+            // producer without a dot reduction.
+            if (arguments)
+                device.dispatch_indirect(matvec, *arguments, reads, writes, {rows,0,1,0});
+            else device.dispatch(matvec, {tiles}, reads, writes, {rows,0,0,0});
+        } else
             spmv(device, matvec, kernels.fill, matrix, input, output, arguments, row_lanes);
     }
 
@@ -168,7 +180,8 @@ public:
 
     void record_step() {
         multiply(view<float>(direction, 0, rows), &row_args);
-        dot_first(range(direction),range(product),range(partials),&tile_args);
+        if (row_lanes != csr_row_lanes::scalar)
+            dot_first(range(direction),range(product),range(partials),&tile_args);
         control(1);
         if (preconditioner) {
             const range reads[]{range(direction),preconditioner->inverse.bytes(),range(state)},

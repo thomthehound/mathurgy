@@ -138,7 +138,7 @@ void diagonal(Device& device, Pipeline& pipeline, Pipeline& fill,
 
 // C = A*B with CSR A and independently pitched dense B and C.
 // Columns need not be sorted; duplicates contribute with multiplicity.
-// Ordinary FP32 products and accumulation, with one lane per output column.
+// Ordinary FP32 products and accumulation, with two output columns per lane.
 template<class Device, class Pipeline, class Buffer>
 void spmm(Device& device, Pipeline& pipeline, Pipeline& fill,
           csr_view<float, std::uint32_t, Buffer> a,
@@ -156,7 +156,7 @@ void spmm(Device& device, Pipeline& pipeline, Pipeline& fill,
     validate_matrix_indexing(b); validate_matrix_indexing(c);
     const buffer_range<Buffer> reads[]{a.offsets().bytes(), a.indices().bytes(),
                                       a.values().bytes(), b.bytes()}, writes[]{c.bytes()};
-    device.dispatch(pipeline, {static_cast<std::uint32_t>((cl.cols + 127) / 128),
+    device.dispatch(pipeline, {static_cast<std::uint32_t>((cl.cols + 255) / 256),
                                static_cast<std::uint32_t>(cl.rows)}, reads, writes,
                     {static_cast<std::uint32_t>(cl.cols), static_cast<std::uint32_t>(bl.row_stride),
                      static_cast<std::uint32_t>(cl.row_stride), 0});

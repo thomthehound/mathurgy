@@ -12,11 +12,18 @@
 [numthreads(128, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-    uint col = id.x, row = id.y;
+    uint col = id.x / 128 * 256 + id.x % 128, row = id.y;
     if (col >= cols) return;
-    float sum = 0;
+    uint other = col + 128;
+    float sum = 0, second = 0;
     uint first = offsets[row], last = offsets[row + 1];
     for (uint i = first; i < last; ++i)
-        sum += coefficients[i] * rhs[columns[i] * rhs_pitch + col];
+    {
+        float value = coefficients[i];
+        uint base = columns[i] * rhs_pitch;
+        sum += value * rhs[base + col];
+        if (other < cols) second += value * rhs[base + other];
+    }
     output_values[row * output_pitch + col] = sum;
+    if (other < cols) output_values[row * output_pitch + other] = second;
 }
