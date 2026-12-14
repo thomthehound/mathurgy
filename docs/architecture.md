@@ -118,6 +118,8 @@ Native dispatch records all required resource dependencies, including indirect a
 
 CSR SpMV accepts explicit 1-, 8-, 32- or 128-lane row schedules; each 128-lane workgroup owns 128, 16, 4 or 1 independent rows, respectively. All schedules use the original CSR topology and preserve the ordinary FP32 reduction contract. CG uses the selected grid for its device-generated indirect packets. Ordinary reductions and CG partials combine two tree levels per synchronization round, retaining the original radix-2 association without depending on subgroup width or lane mapping.
 
+Dense FP32 GEMM, including fused epilogues and pitched or transposed operands, uses a common 32-by-32 output tile and 16-element inner tile. Each lane retains a 2-by-2 output microtile. Transposed operands exchange their cooperative loading coordinates to read the physical contiguous dimension; shared rows are padded to avoid power-of-two bank strides. Layout conversion and global scratch are unnecessary.
+
 ## Native GPU foundation merge gates
 
 The initial GPU foundation includes the following library-level completion gates. The scope is a coherent FP32 scientific computing foundation, not an exhaustive catalogue of numerical algorithms. Each operation is qualified on physical D3D12 and Vulkan devices with explicit placement, ownership and numerical contracts.
