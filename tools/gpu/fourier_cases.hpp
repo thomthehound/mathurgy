@@ -42,7 +42,7 @@ void qualify_fourier_case(Device& device, const Plan& plan, const char* name,
     std::vector<std::complex<double>> reference(std::size_t(batches)*n);
     for (unsigned batch=0;batch<batches;++batch) {
         auto* ref=reference.data()+std::size_t(batch)*n;
-        if (n<=1024) {
+        if (n<=4096) {
             for (unsigned k=0;k<n;++k)
                 for (unsigned j=0;j<n;++j) {
                     const double angle=-2*std::numbers::pi_v<double>*double(j)*double(k)/n;
@@ -143,6 +143,10 @@ void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
     auto mixed=device.create_pipeline(gpu::kernel::fft_mixed,shaders);
     auto first=device.create_pipeline(gpu::kernel::fft_staged_first,shaders);
     auto second=device.create_pipeline(gpu::kernel::fft_staged_second,shaders);
+    auto blue_local=device.create_pipeline(gpu::kernel::fft_bluestein_local,shaders);
+    auto prepare=device.create_pipeline(gpu::kernel::fft_bluestein_prepare,shaders);
+    auto product=device.create_pipeline(gpu::kernel::fft_bluestein_product,shaders);
+    auto finish=device.create_pipeline(gpu::kernel::fft_bluestein_finish,shaders);
     for (unsigned n:{1u,2u,4u,16u,128u,256u,512u,1024u}) {
         const radix2_fft_plan plan(n);
         qualify_fourier_case(device,plan,"Local",false,[&](auto roots,auto in,auto out,auto direction,auto normalization) {
@@ -163,6 +167,44 @@ void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
         qualify_fourier_case(device,plan,"Mixed-radix",false,[&](auto roots,auto in,auto out,auto direction,auto normalization) {
             gpu::fft_local(device,mixed,plan,roots,in,out,direction,normalization);
         });
+    }
+    for (unsigned n:{1u,7u,11u,17u,31u,49u,127u,257u,509u,512u,521u,1031u,2053u}) {
+        const bluestein_fft_plan plan(n);
+        const auto convolution=plan.convolution_plan();
+        const auto m=convolution.length();
+        const bool staged=m>1024;
+        const auto chirp=plan.coefficients();
+        const auto roots=convolution.coefficients();
+        const auto kernel=plan.convolution_kernel(chirp);
+        auto hr=gpu::allocate<complex32>(device,roots.size(),memory::upload);
+        auto hk=gpu::allocate<complex32>(device,m,memory::upload);
+        auto dr=gpu::allocate<complex32>(device,roots.size(),memory::device);
+        auto dk=gpu::allocate<complex32>(device,m,memory::device);
+        auto spectrum=gpu::allocate<complex32>(device,m,memory::device);
+        const auto workspace=staged?gpu::fft_bluestein_workspace(plan,3):row_major_layout{0,m};
+        auto work=gpu::allocate<complex32>(device,workspace.span_size(),memory::device);
+        auto scratch=gpu::allocate<complex32>(device,workspace.span_size(),memory::device);
+        hr.write(roots); hk.write(kernel);
+        device.begin();
+        gpu::copy(device,hr.view(),dr.view()); gpu::copy(device,hk.view(),dk.view());
+        if (staged)
+            gpu::fft_staged(device,first,second,convolution,dr.view(),dk.matrix({1,m}),
+                spectrum.matrix({1,m}),scratch.matrix({1,m}),fft_direction::forward,fft_normalization::none);
+        else
+            gpu::fft_local(device,local,convolution,dr.view(),dk.matrix({1,m}),
+                spectrum.matrix({1,m}),fft_direction::forward,fft_normalization::none);
+        device.submit();
+        qualify_fourier_case(device,plan,staged?"Staged Bluestein":"Local Bluestein",staged,
+            [&](auto coefficients,auto in,auto out,auto direction,auto normalization) {
+                if (staged) {
+                    const auto layout=gpu::fft_bluestein_workspace(plan,in.layout().rows);
+                    gpu::fft_bluestein_staged(device,prepare,product,finish,first,second,
+                        plan,coefficients,dr.view(),spectrum.view(),in,out,work.matrix(layout),
+                        scratch.matrix(layout),direction,normalization);
+                } else
+                    gpu::fft_bluestein_local(device,blue_local,plan,coefficients,dr.view(),
+                        spectrum.view(),in,out,direction,normalization);
+            });
     }
 }
 

@@ -6,6 +6,7 @@
 #include <numbers>
 #include <initializer_list>
 #include <stdexcept>
+#include <span>
 #include <vector>
 
 namespace mathurgy {
@@ -99,6 +100,58 @@ public:
         }
         if (n%2==0) roots[n/2]={-1.f,0.f};
         return roots;
+    }
+
+    float scale(fft_normalization normalization) const {
+        return detail::fft_scale(n,normalization);
+    }
+};
+
+// Arbitrary positive lengths through 524288. The convolution length is
+// the smallest power of two covering the full linear convolution.
+class bluestein_fft_plan {
+    std::uint32_t n;
+
+public:
+    explicit bluestein_fft_plan(std::uint32_t length) : n(length) {
+        if (!n || n>524288)
+            throw std::invalid_argument("Bluestein FFT requires length 1..524288");
+    }
+
+    std::uint32_t length() const noexcept { return n; }
+    radix2_fft_plan convolution_plan() const { return radix2_fft_plan(std::bit_ceil(2*n-1)); }
+    unsigned stages() const noexcept { return 2*std::countr_zero(std::bit_ceil(2*n-1)); }
+    std::uint32_t coefficient_count() const noexcept { return n; }
+
+    // Forward chirp, exp(-pi*i*j^2/N). Reduce the integer phase before
+    // evaluating it, including for large lengths.
+    std::vector<complex32> coefficients() const {
+        std::vector<complex32> chirp(n);
+        for (std::uint32_t j=0;j<n;++j) {
+            const auto phase=(std::uint64_t(j)*j)%(2u*n);
+            if (phase==0) chirp[j]={1.f,0.f};
+            else if (phase==n) chirp[j]={-1.f,0.f};
+            else if (2*phase==n) chirp[j]={0.f,-1.f};
+            else if (2*phase==3u*n) chirp[j]={0.f,1.f};
+            else {
+                const double angle=-std::numbers::pi_v<double>*double(phase)/double(n);
+                chirp[j]={float(std::cos(angle)),float(std::sin(angle))};
+            }
+        }
+        return chirp;
+    }
+
+    // Transform this symmetric, zero-padded sequence once with an
+    // unnormalized forward radix-2 FFT. Retain its spectrum for both
+    // directions of every subsequent Bluestein invocation.
+    std::vector<complex32> convolution_kernel(std::span<const complex32> chirp) const {
+        if (chirp.size()!=n) throw std::invalid_argument("invalid Bluestein chirp extent");
+        const auto m=convolution_plan().length();
+        std::vector<complex32> kernel(m);
+        kernel[0]={chirp[0].real,-chirp[0].imag};
+        for (std::uint32_t j=1;j<n;++j)
+            kernel[j]=kernel[m-j]={chirp[j].real,-chirp[j].imag};
+        return kernel;
     }
 
     float scale(fft_normalization normalization) const {
