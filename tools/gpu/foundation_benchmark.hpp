@@ -627,7 +627,10 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
             auto v=foundation_upload(device,values),dx=foundation_upload(device,x);
             auto dy=gpu::allocate<float>(device,n,memory::device);
             const gpu::csr_view csr(n,o.view(),i.view(),v.view());
-            const gpu::sliced_csr_data data(n,n,offsets,indices,values);
+            const gpu::sliced_csr_topology data(n,n,offsets,indices);
+            std::vector<float> packed(data.packed_slots());
+            data.pack_values(values,packed);
+            auto packed_values=foundation_upload(device,packed);
             gpu::sliced_csr_storage staging(device,data,gpu::memory::upload), prepared(device,data,gpu::memory::device);
             device.begin(); prepared.record_copy_from(device,staging); device.submit();
             for (auto schedule : {gpu::csr_row_lanes::scalar,gpu::csr_row_lanes::eight,gpu::csr_row_lanes::thirty_two,gpu::csr_row_lanes::workgroup})
@@ -635,7 +638,7 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
                     gpu::spmv(device,spmv,fill,csr,dx.view(),dy.view(),nullptr,schedule);
                 });
             foundation_exact(device,fill,"spmv_prepared",n,n,pattern,0,dy,expected,[&] {
-                prepared.record_spmv(device,sliced,fill,dx.view(),dy.view());
+                prepared.record_spmv(device,sliced,fill,packed_values.view(),dx.view(),dy.view());
             });
             foundation_exact(device,fill,"spmv_prepared",n,n,pattern,256,dy,expected,[&] {
                 gpu::spmv_adaptive(device,adaptive,fill,csr,dx.view(),dy.view());

@@ -150,12 +150,15 @@ void qualify_sliced_csr(Device& device,const std::filesystem::path& shaders,Pipe
             for (unsigned j=0;j<length;++j) {
                 const auto col=(row+j*7)%cols;
                 const float v=float(int(j%11)-5)/4.f;
-                columns.push_back(col); values.push_back(v); expected[row]+=v*x[col];
+                columns.push_back(col); values.push_back(v);
             }
             offsets[row+1]=static_cast<unsigned>(columns.size());
         }
-        const gpu::sliced_csr_data data(rows,cols,offsets,columns,values);
+        const gpu::sliced_csr_topology data(rows,cols,offsets,columns);
         gpu::sliced_csr_storage staging(device,data,memory::upload), matrix(device,data,memory::device);
+        std::vector<float> packed(data.packed_slots());
+        auto hv=gpu::allocate<float>(device,packed.size(),memory::upload);
+        auto dv=gpu::allocate<float>(device,packed.size(),memory::device);
         const auto start=device.storage_alignment()/sizeof(float);
         std::vector<float> guarded(start+rows+3,guard), actual(guarded.size());
         auto hx=gpu::allocate<float>(device,cols,memory::upload), dx=gpu::allocate<float>(device,cols,memory::device);
@@ -165,16 +168,27 @@ void qualify_sliced_csr(Device& device,const std::filesystem::path& shaders,Pipe
         device.begin();
         matrix.record_copy_from(device,staging);
         gpu::copy(device,hx.view(),dx.view());
+        device.submit();
         for (unsigned pass=0;pass<2;++pass) {
+            if (pass) for (auto& v : values) v=0.25f-2.f*v;
+            data.pack_values(values,packed);
+            hv.write(packed);
+            device.begin();
+            gpu::copy(device,hv.view(),dv.view());
             gpu::copy(device,hy.view(),dy.view());
-            matrix.record_spmv(device,pipeline,fill,dx.view(),dy.view(start,rows));
+            matrix.record_spmv(device,pipeline,fill,dv.view(),dx.view(),dy.view(start,rows));
+            gpu::copy(device,dy.view(),ry.view());
+            device.submit();
+            ry.read(actual);
+            std::fill(expected.begin(),expected.end(),0.f);
+            for (unsigned row=0;row<rows;++row)
+                for (auto j=offsets[row];j<offsets[row+1];++j)
+                    expected[row]+=values[j]*x[columns[j]];
+            std::copy(expected.begin(),expected.end(),guarded.begin()+start);
+            if (actual!=guarded) throw std::runtime_error("sliced CSR product or guard mismatch");
         }
-        gpu::copy(device,dy.view(),ry.view()); device.submit();
-        ry.read(actual);
-        std::copy(expected.begin(),expected.end(),guarded.begin()+start);
-        if (actual!=guarded) throw std::runtime_error("sliced CSR product or guard mismatch");
     }
-    std::cout << "Prepared sliced CSR: empty, partial and complete slices, duplicate columns, repeated products and guards passed\n";
+    std::cout << "Prepared sliced CSR: empty, partial and complete slices, duplicate columns, coefficient refresh and guards passed\n";
 }
 
 }

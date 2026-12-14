@@ -124,7 +124,13 @@ void sliced_csr_layout() {
             }
             offsets[row+1]=static_cast<unsigned>(columns.size());
         }
-        const gpu::sliced_csr_data data(rows,7,offsets,columns,values);
+        const gpu::sliced_csr_topology data(rows,7,offsets,columns);
+        std::vector<float> packed(data.packed_slots()), refreshed(data.packed_slots());
+        data.pack_values(values,packed);
+        auto changed=values;
+        for (auto& v : changed)
+            v=std::bit_cast<float>(std::bit_cast<std::uint32_t>(v)^0x80000000u);
+        data.pack_values(changed,refreshed);
         const auto layout=data.layout();
         require(data.rows()==rows && data.cols()==7 && layout.size()==rows+(rows+31)/32,
                 "sliced CSR shape");
@@ -141,18 +147,18 @@ void sliced_csr_layout() {
                     const auto dst=slots+j*width+lane;
                     const auto src=offsets[row]+j;
                     require(dst<data.columns().size() && data.columns()[dst]==columns[src] &&
-                        std::bit_cast<std::uint32_t>(data.values()[dst])==std::bit_cast<std::uint32_t>(values[src]),
+                        std::bit_cast<std::uint32_t>(packed[dst])==std::bit_cast<std::uint32_t>(values[src]) &&
+                        std::bit_cast<std::uint32_t>(refreshed[dst])==std::bit_cast<std::uint32_t>(changed[src]),
                         "sliced CSR entry order or bit pattern");
                 }
             }
             slots+=std::size_t(longest)*width;
         }
-        require(data.columns().size()==slots && data.values().size()==slots,"sliced CSR padded extent");
+        require(data.columns().size()==slots && data.packed_slots()==slots && data.nnz()==values.size(),"sliced CSR padded extent");
     }
     const std::uint32_t invalid_offsets[]{0,1}, invalid_columns[]{7};
-    const float values[]{1.f};
     bool rejected=false;
-    try { (void)gpu::sliced_csr_data(1,7,invalid_offsets,invalid_columns,values); }
+    try { (void)gpu::sliced_csr_topology(1,7,invalid_offsets,invalid_columns); }
     catch (const std::invalid_argument&) { rejected=true; }
     require(rejected,"sliced CSR accepted invalid topology");
 }
