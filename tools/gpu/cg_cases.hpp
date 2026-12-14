@@ -529,9 +529,12 @@ void qualify_csr_cg_batch(Device& device,const std::filesystem::path& shaders) {
         device.begin(); gpu::copy(device,host.view(),resident.view()); device.submit();
         return resident;
     };
-    for (unsigned n : {1u,17u,129u,256u}) {
-        constexpr unsigned count=5;
-        const csr_cg_batch_fixture data(n,count,true);
+    struct fixture { unsigned n,count,budget; bool wide; };
+    for (const auto test : {fixture{1,5,32,false},fixture{17,5,32,false},
+                            fixture{129,5,32,false},fixture{256,5,32,false},
+                            fixture{129,33,64,true},fixture{256,1024,64,true}}) {
+        const auto [n,count,limit,wide]=test;
+        const csr_cg_batch_fixture data(n,count,true,wide);
         auto o=upload(data.offsets),i=upload(data.columns);
         auto v=upload(data.values),rhs=upload(data.rhs),initial=upload(data.initial),inv=upload(data.inverse);
         auto x=gpu::allocate<float>(device,data.rhs.size(),memory::device);
@@ -540,7 +543,7 @@ void qualify_csr_cg_batch(Device& device,const std::filesystem::path& shaders) {
         auto rs=gpu::allocate<iteration_state>(device,count,memory::readback);
         std::vector<float> actual(data.rhs.size());
         std::vector<iteration_state> states(count);
-        for (bool preconditioned : {false,true}) for (unsigned budget : {0u,32u}) {
+        for (bool preconditioned : {false,true}) for (unsigned budget : {0u,limit}) {
             constexpr float tolerance=1e-10f;
             device.begin(); gpu::copy(device,initial.view(),x.view());
             if (preconditioned)
@@ -554,7 +557,7 @@ void qualify_csr_cg_batch(Device& device,const std::filesystem::path& shaders) {
             data.verify(n,actual,states,tolerance,budget,true);
         }
     }
-    std::cout << "Batched resident CSR CG/PCG: independent coefficients, convergence, breakdown and zero budget passed\n";
+    std::cout << "Batched resident CSR CG/PCG: independent coefficients, varied sparsity and conditioning, convergence, breakdown and zero budget passed\n";
 }
 
 }

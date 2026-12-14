@@ -159,3 +159,26 @@ with TemporaryDirectory() as tmp:
     else:
         raise AssertionError("incomplete batch iteration count accepted")
 print("Batched solver evidence qualification passed")
+
+with TemporaryDirectory() as tmp:
+    raw = Path(tmp) / "completion.csv"
+    for suite, size in (("solver-completion", 72), ("reduction-completion", 18)):
+        cases = foundation_cases(suite)
+        if len(cases) != size or len(foundation_cases("campaign")) != 259:
+            raise AssertionError("incorrect completion workload matrix")
+        with raw.open("w", newline="", encoding="utf-8") as out:
+            writer = csv.writer(out)
+            writer.writerow(FOUNDATION_FIELDS)
+            for key in sorted(cases):
+                iterations = 8 if key[0] in ("cg", "pcg") else int(key[0].endswith("_step"))
+                for sample in range(3):
+                    writer.writerow((*key, sample, 0.01, 0.02, 0.03, 0.05, iterations))
+        _, lines = read_foundation(raw, cases)
+        raw.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
+        try:
+            read_foundation(raw, cases)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("incomplete completion evidence accepted")
+print("Completion experiment evidence qualification passed")

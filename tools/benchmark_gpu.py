@@ -100,6 +100,28 @@ PREPARED_SPARSE_CASES = {
     for variant in (0, 1)
 }
 
+# Completion experiments use explicit device-scope publication and their
+# own case matrices; ordinary foundation comparisons remain unchanged.
+COMPLETION_CASES = {
+    "solver-completion": {
+        (op, n, n, budget, variant)
+        for n in (1024, 32768, 65535) for solver in ("cg", "pcg")
+        for op, budget in ((solver, 32), (solver + "_init", 0),
+                           (solver + "_step", 1), (solver + "_terminal", 32))
+        for variant in (1, 2, 3)
+    },
+    "reduction-completion": {
+        ("completion_sum", n, (n + 255) // 256, 0, variant)
+        for n in (1, 257, 1024, 65535, 1048579, 8388608)
+        for variant in (0, 1, 2)
+    },
+}
+
+COMPLETION_MODES = {
+    "solver-completion": "curvature",
+    "reduction-completion": "completion",
+}
+
 FOUNDATION_SUITES = {
     "all": {case[0] for case in FOUNDATION_CASES},
     "vector": {"axpby", "dot"},
@@ -122,9 +144,12 @@ FOUNDATION_SUITES = {
 
 CAMPAIGN_SUITES = ("all", "iterative-phases", "sparse-irregular", "segmented-schedules", "contraction-schedules", "factor-schedules", "resident-solvers")
 FOUNDATION_SUITES["campaign"] = set.union(*(FOUNDATION_SUITES[suite] for suite in CAMPAIGN_SUITES))
+FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in COMPLETION_CASES.items()})
 
 
 def foundation_cases(suite):
+    if suite in COMPLETION_CASES:
+        return COMPLETION_CASES[suite]
     cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | FACTOR_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
@@ -354,6 +379,7 @@ def main():
     foundation = args.experiment == "foundation"
     if not foundation and (args.suite != "all" or args.baseline):
         parser.error("--suite and --baseline require the foundation experiment")
+    completion = COMPLETION_MODES.get(args.suite) if foundation else None
     selected_cases = foundation_cases(args.suite) if foundation else set()
     matrix = args.experiment not in ("dot", "foundation")
     cooperative = args.experiment.endswith("-cooperative")
@@ -401,8 +427,10 @@ def main():
         print(name + (": PASS" if result["passed"] else ": FAIL (see logs)"), flush=True)
         return result["passed"], groups
 
-    configured = not cooperative or stage("configure", ["cmake", "-S", str(ROOT), "-B", str(build),
-        "-DMATHURGY_COOPERATIVE_MATRIX_QUALIFICATION=ON"])[0]
+    configured = True
+    if cooperative or completion:
+        option = "MATHURGY_COMPLETION_QUALIFICATION" if completion else "MATHURGY_COOPERATIVE_MATRIX_QUALIFICATION"
+        configured = stage("configure", ["cmake", "-S", str(ROOT), "-B", str(build), f"-D{option}=ON"])[0]
     if configured and stage("build", ["cmake", "--build", str(build), "--config", "Release", "--parallel"])[0]:
         backends = ("d3d12", "vk") if args.backend == "both" else (args.backend,)
         executables = {b: str(build / "Release" / ("mathurgy-qualify-" + b + ".exe"))
@@ -410,6 +438,14 @@ def main():
         results = {b: [] for b in backends}
         for backend in backends:
             stage(backend + "-capabilities", [executables[backend], "--capabilities", str(args.adapter)])
+        if completion:
+            for backend in backends:
+                stage(backend + "-qualify-" + completion,
+                      [executables[backend], "--" + completion, str(build / "shaders"), str(args.adapter)])
+            if not all(s["passed"] for s in manifest["stages"]):
+                manifest.update(complete=True, passed=False)
+                write_json(manifest_path, manifest)
+                raise SystemExit("Completion qualification failed; see " + str(manifest_path))
         if foundation and args.suite == "campaign":
             for backend in backends:
                 stage(backend + "-qualify", [executables[backend], str(build / "shaders"), str(args.adapter)])
@@ -424,8 +460,8 @@ def main():
                 cases = SIGNIFICAND53_CASES.union(SIGNIFICAND53_NATIVE_CASES if native else ()) if wide else SIGNIFICAND_CASES.union(NATIVE_CASES if native else ()) if full else MATRIX_CASES.union(
                     FUSED_CASES if cooperative else DOT4_CASES if matrix and backend == "d3d12" else ())
                 passed, groups = stage(f"{backend}-run-{run + 1}",
-                    [executables[backend], "--bench-" + args.experiment,
-                     str(build / "shaders"), str(args.adapter), *([args.suite] if foundation else [])], True, cases)
+                    [executables[backend], "--bench-" + (completion or args.experiment),
+                     str(build / "shaders"), str(args.adapter), *([args.suite] if foundation and not completion else [])], True, cases)
                 if passed:
                     results[backend].append(groups)
         for backend, runs in results.items():

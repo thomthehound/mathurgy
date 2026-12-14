@@ -8,18 +8,22 @@
 
 namespace mathurgy::qualification {
 
-// Independent coefficient populations with common tridiagonal topology.
+// Independent coefficient populations sharing a symmetric sparse topology.
 struct csr_cg_batch_fixture {
     std::vector<std::uint32_t> offsets, columns;
     std::vector<float> values, rhs, initial, inverse, expected;
 
-    csr_cg_batch_fixture(unsigned n, unsigned count, bool mixed)
+    csr_cg_batch_fixture(unsigned n, unsigned count, bool mixed, bool wide = false)
         : offsets(n+1), rhs(std::size_t(n)*count), initial(rhs.size()),
           inverse(rhs.size()), expected(rhs.size()) {
         for (unsigned r=0;r<n;++r) {
+            if (wide && r>=13) columns.push_back(r-13);
+            if (wide && r>=5) columns.push_back(r-5);
             if (r) columns.push_back(r-1);
             columns.push_back(r);
             if (r+1<n) columns.push_back(r+1);
+            if (wide && r+5<n) columns.push_back(r+5);
+            if (wide && r+13<n) columns.push_back(r+13);
             offsets[r+1]=static_cast<std::uint32_t>(columns.size());
         }
         values.resize(columns.size()*count);
@@ -30,7 +34,9 @@ struct csr_cg_batch_fixture {
                 initial[base+r]=mixed && system==0 ? expected[base+r] : float(int((r+system)%5)-2)/16.f;
             }
             for (unsigned r=0;r<n;++r) {
-                const float diagonal=4.f+float((r+system)%4);
+                const float shift=0.5f*float(1u<<(system%4));
+                const float diagonal=wide ? 0.5f*float(offsets[r+1]-offsets[r]-1)+shift
+                                          : 4.f+float((r+system)%4);
                 inverse[base+r]=1.f/diagonal;
                 for (auto j=offsets[r];j<offsets[r+1];++j) {
                     const float value=columns[j]==r ? diagonal : -0.5f;
@@ -50,6 +56,7 @@ struct csr_cg_batch_fixture {
             const auto terminal=!budget && !(mixed && system==0) ? iteration_status::running :
                 mixed && system==1 ? iteration_status::breakdown : iteration_status::residual_converged;
             if (state.status!=terminal || state.iterations>budget ||
+                (budget && !(mixed && system<2) && !state.iterations) ||
                 !std::isfinite(state.residual_squared) || state.residual_squared<0 ||
                 !std::isfinite(state.coefficient))
                 throw std::runtime_error("batched CSR CG state mismatch");
