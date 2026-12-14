@@ -99,6 +99,10 @@ int main(int argc, char** argv) {
         auto& fp32_dot = cg.dot;
         auto fp32_dynamic = device.create_pipeline(gpu::kernel::dynamic_segmented_sum_fp32, shaders);
         qualify_fp32_reduction(device, fp32_reduce, fp32_dot, segmented);
+        auto fp16_dot = gpu::make_narrow_dot_pipelines<format::fp16>(device, shaders, fp32_reduce, fill);
+        auto bf16_dot = gpu::make_narrow_dot_pipelines<format::bf16>(device, shaders, fp32_reduce, fill);
+        qualify_packed_dot(device, fp16_dot);
+        qualify_packed_dot(device, bf16_dot);
         qualify_segmented_views<std::uint32_t>(device, segmented);
         qualify_segmented_views<float>(device, segmented);
         qualify_empty_reductions(device, reduce, fp32_reduce, fp32_dot, fill);

@@ -1,5 +1,6 @@
 #pragma once
 #include <mathurgy/gpu/indirect.hpp>
+#include <mathurgy/core/binary.hpp>
 #include <mathurgy/gpu/fill.hpp>
 #include <mathurgy/gpu/kernels.hpp>
 #include <filesystem>
@@ -37,6 +38,29 @@ void reduce_blocks_32(Device& device, Pipeline& pipeline, std::uint32_t count,
     reduce_blocks_32(device, pipeline, count, width, buffer_range(input), buffer_range(output), arguments);
 }
 
+// One physical word contains two consecutive encodings, low half first.
+template<format F>
+    requires (F == format::fp16 || F == format::bf16)
+struct packed_pair {
+    std::uint32_t bits;
+};
+static_assert(sizeof(packed_pair<format::fp16>) == 4 && sizeof(packed_pair<format::bf16>) == 4);
+
+template<format F, class Pipeline>
+    requires (F == format::fp16 || F == format::bf16)
+struct narrow_dot_pipelines {
+    Pipeline dot;
+    Pipeline& reduce;
+    Pipeline& fill;
+};
+
+template<format F, class Device, class Pipeline>
+auto make_narrow_dot_pipelines(Device& device, const std::filesystem::path& shaders,
+                               Pipeline& reduce, Pipeline& fill) {
+    constexpr auto k = F == format::fp16 ? kernel::dot_fp16_fp32 : kernel::dot_bf16_fp32;
+    return narrow_dot_pipelines<F, Pipeline>{device.create_pipeline(k, shaders), reduce, fill};
+}
+
 template<class Device>
 class sum32 {
     using buffer = decltype(std::declval<Device&>().allocate(4, memory::device));
@@ -68,10 +92,11 @@ class sum32 {
         else finish(reduce, input, count, 0, total);
     }
 
-    template<class Pipeline>
+    template<bool Packed = false, class Pipeline>
     void dot_ranges(Pipeline& dot, Pipeline& reduce, Pipeline& fill, range a, range b, range total,
                     std::span<buffer* const> arguments) {
-        if (a.size() != std::size_t(count) * 4 || b.size() != a.size() || total.size() != 4 ||
+        const auto words = Packed ? (count + 1) / 2 : count;
+        if (a.size() != std::size_t(words) * 4 || b.size() != a.size() || total.size() != 4 ||
             (!arguments.empty() && arguments.size() != levels.size() + 1))
             throw std::invalid_argument("invalid dot product buffers");
         if (!count) {
@@ -124,6 +149,17 @@ public:
                     buffer_view<float, buffer> b, buffer_view<float, buffer> total,
                     std::span<buffer* const> arguments = {}) {
         dot_ranges(dot, reduce, fill, a.bytes(), b.bytes(), total.bytes(), arguments);
+    }
+
+    // The workspace count is the logical scalar extent, not the packed word count.
+    // Widen in registers, then accumulate in FP32; ignore an odd final high half.
+    // Finite normal or zero widened inputs; no overflow or nonzero subnormal
+    // intermediates. This is an ordinary FP32 dot, not a correctly rounded dot.
+    template<format F, class Pipeline>
+    void record_dot(narrow_dot_pipelines<F, Pipeline>& pipelines, buffer_view<packed_pair<F>, buffer> a,
+                    buffer_view<packed_pair<F>, buffer> b, buffer_view<float, buffer> total,
+                    std::span<buffer* const> arguments = {}) {
+        dot_ranges<true>(pipelines.dot, pipelines.reduce, pipelines.fill, a.bytes(), b.bytes(), total.bytes(), arguments);
     }
 };
 

@@ -4,6 +4,12 @@ typealias Value = float;
 typealias Value = uint;
 #endif
 
+#ifdef MATHURGY_PACKED_DOT
+#include "narrow_conversion.slangh"
+[[vk::binding(0, 0)]] StructuredBuffer<uint> input_values : register(t0);
+[[vk::binding(1, 0)]] StructuredBuffer<uint> rhs : register(t1);
+[[vk::binding(2, 0)]] RWStructuredBuffer<Value> output_values : register(u0);
+#else
 [[vk::binding(0, 0)]] StructuredBuffer<Value> input_values : register(t0);
 #ifdef MATHURGY_DYNAMIC_SEGMENTS
 [[vk::binding(1, 0)]] StructuredBuffer<uint> offsets : register(t1);
@@ -17,6 +23,7 @@ typealias Value = uint;
 [[vk::binding(2, 0)]] RWStructuredBuffer<Value> output_values : register(u0);
 #else
 [[vk::binding(1, 0)]] RWStructuredBuffer<Value> output_values : register(u0);
+#endif
 #endif
 [[vk::push_constant]] cbuffer Dimensions
 {
@@ -50,11 +57,22 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     uint first = segment * width, last = min(first + width, count);
 #endif
     Value sum = 0;
+#ifdef MATHURGY_PACKED_DOT
+    // Each lane consumes a whole word; the unused final half is not an operand.
+    for (uint i = first + 2 * lane.x; i < last; i += 256)
+    {
+        uint a = input_values[i >> 1], b = rhs[i >> 1];
+        sum += asfloat(widen_bits(a & 0xffffu)) * asfloat(widen_bits(b & 0xffffu));
+        if (i + 1 < last)
+            sum += asfloat(widen_bits(a >> 16)) * asfloat(widen_bits(b >> 16));
+    }
+#else
     for (uint i = first + lane.x; i < last; i += 128)
 #ifdef MATHURGY_DOT
         sum += input_values[i] * rhs[i];
 #else
         sum += input_values[i];
+#endif
 #endif
 #endif
     partial[lane.x] = sum;
