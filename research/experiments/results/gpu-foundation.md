@@ -406,3 +406,24 @@ The recurring Vulkan 65536-key 16-bit timing modes remain: process medians 137.2
 | dot 8388608 | 287.36 | 288.40 |
 
 D3D12 65536-element axpby returns to the earlier approximately 1.1 µs timing; 1048576-element axpby process medians remain 12.20, 15.84, 15.76 µs and dot medians 12.04, 13.56, 13.48 µs. These measurements warrant matched storage and repeat characterization, not a change to numerical semantics. Lifecycle setup costs are separate from these resident timings.
+
+### Radix timing diagnostic
+
+The 19:36 UTC campaign on 2026-12-14 passed all 15 stages and 468 timed submissions (13 configurations per API, six processes, three measured submissions), with empty error logs and exact key/payload validation. Full 65536-key 16-bit sorts gave the following medians of process medians in microseconds.
+
+| Width execution order | D3D12 | Vulkan |
+|---|---:|---:|
+| 8, 16, 32 | 143.74 | 30.16 |
+| 16, 32, 8 | 30.28 | 30.14 |
+| 32, 8, 16 | 30.32 | 30.54 |
+
+D3D12 has five anomalous process/case medians among 18 (four in the first rotation, one in the third); Vulkan has one in the second rotation. In each of those six anomalous cases the first measured sample is approximately 30 µs and the last two are approximately 136–148 µs. Recording time remains comparable and submit/wait time rises with queue time. Eight- and 32-bit full-sort medians remain approximately 15 and 59–61 µs.
+
+| Isolated digit shift | D3D12 median / process range | Vulkan median / process range |
+|---:|---:|---:|
+| 0 | 8.08 / 7.04–8.12 | 7.86 / 7.76–7.92 |
+| 4 | 8.12 / 8.04–8.12 | 7.64 / 7.56–7.76 |
+| 8 | 8.12 / 8.08–8.72 | 8.26 / 8.12–37.76 |
+| 12 | 8.16 / 8.12–8.76 | 8.40 / 8.28–37.28 |
+
+Vulkan's slow isolated samples also follow a normal first sample. Isolated submissions use the stable input ordering of the corresponding digit but different storage and submission boundaries; they cannot be summed as a complete-sort measurement. Slow populations occur on both APIs and allocation is outside the measured loop. No causal defect in the sorting algorithm or either backend has been established. Retain the normal numerical contract and record the timing variability rather than change the algorithm on this evidence alone.

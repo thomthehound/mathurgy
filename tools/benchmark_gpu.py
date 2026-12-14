@@ -441,22 +441,27 @@ def read_lifecycle(stdout):
     return groups, data
 
 
-def summarize_lifecycle_runs(directory, name, runs):
+def summarize_phase_runs(directory, name, runs, fields, size_count):
     with (directory / (name + ".summary.csv")).open("w", newline="", encoding="utf-8") as out:
         writer = csv.writer(out)
-        writer.writerow((*LIFECYCLE_FIELDS[:5], "runs", "samples", *LIFECYCLE_FIELDS[6:8],
-                         *(f"{field}_{stat}" for field in LIFECYCLE_FIELDS[8:]
+        first_time = 6 + size_count
+        writer.writerow((*fields[:5], "runs", "samples", *fields[6:first_time],
+                         *(f"{field}_{stat}" for field in fields[first_time:]
                            for stat in ("median", "run_median_min", "run_median_max"))))
         for key in sorted(runs[0]):
             groups = [list(run[key].values()) for run in runs]
-            sizes = groups[0][0][:2]
-            if any(v[:2] != sizes for group in groups for v in group):
-                raise ValueError("inconsistent lifecycle storage across processes")
+            sizes = groups[0][0][:size_count]
+            if any(v[:size_count] != sizes for group in groups for v in group):
+                raise ValueError("inconsistent storage across processes")
             medians = [[statistics.median(v[i] for v in group) for group in groups]
-                       for i in range(2, 9)]
+                       for i in range(size_count, len(fields)-6)]
             writer.writerow((*key, len(runs), sum(map(len, groups)), *sizes,
                              *(x for values in medians for x in
                                (statistics.median(values), min(values), max(values)))))
+
+
+def summarize_lifecycle_runs(directory, name, runs):
+    summarize_phase_runs(directory, name, runs, LIFECYCLE_FIELDS, 2)
 
 
 def summarize_lifecycle(stdout, directory, name):
@@ -466,11 +471,57 @@ def summarize_lifecycle(stdout, directory, name):
     return groups
 
 
+PROVISION_FIELDS = "operation,rows,cols,inner,variant,sample,device_bytes,upload_bytes,readback_bytes,live_bytes,device_alloc_ms,host_alloc_ms,staging_write_ms,placement_ms,gpu_ms,record_ms,submit_wait_ms,wall_ms".split(",")
+PROVISION_CASES = {
+    (op, n, n if op == "matrix_chain" else 1, batches, variant)
+    for op, extents in (("vector_chain", (65536, 1048576, 8388608)),
+                        ("matrix_chain", (128, 512, 1024)))
+    for n in extents for batches in (1, 8, 32) for variant in (0, 1, 2)
+}
+
+
+def read_provisioned(stdout):
+    lines = stdout.read_text(encoding="utf-8").splitlines()
+    header = ",".join(PROVISION_FIELDS)
+    if lines.count(header) != 1:
+        raise ValueError("missing or duplicate provisioned header")
+    data = lines[lines.index(header):]
+    groups = {}
+    for row in csv.DictReader(data):
+        if None in row or None in row.values():
+            raise ValueError("malformed provisioned sample")
+        key = (row["operation"], *(int(row[f]) for f in PROVISION_FIELDS[1:5]))
+        sample = int(row["sample"])
+        sizes = tuple(int(row[f]) for f in PROVISION_FIELDS[6:10])
+        times = tuple(float(row[f]) for f in PROVISION_FIELDS[10:])
+        size = key[1]*key[2]*4
+        if (key not in PROVISION_CASES or not 0 <= sample < SAMPLES
+                or sizes != ((5 if key[4] == 2 else 7)*size, 3*size, size, 5*size)
+                or not all(math.isfinite(v) and v >= 0 for v in times)
+                or times[4] <= 0 or times[6] <= 0 or times[7] <= 0
+                or not math.isclose(times[7], times[5]+times[6], rel_tol=1e-6, abs_tol=1e-8)):
+            raise ValueError("invalid provisioned sample")
+        samples = groups.setdefault(key, {})
+        if sample in samples:
+            raise ValueError("duplicate provisioned sample")
+        samples[sample] = (*sizes, *times)
+    if set(groups) != PROVISION_CASES or any(len(s) != SAMPLES for s in groups.values()):
+        raise ValueError("incomplete provisioned matrix")
+    return groups, data
+
+
+def summarize_provisioned(stdout, directory, name):
+    groups, data = read_provisioned(stdout)
+    (directory / (name + ".csv")).write_text("\n".join(data) + "\n", encoding="utf-8")
+    summarize_phase_runs(directory, name, [groups], PROVISION_FIELDS, 4)
+    return groups
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-gpu")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "dot", "wide-matrix", "wide-matrix-cooperative",
+    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "provisioned-execution", "dot", "wide-matrix", "wide-matrix-cooperative",
                                                 "significand-matrix", "significand-matrix-cooperative",
                                                 "significand-matrix-native", "significand-matrix-native-cooperative",
                                                 "significand53-matrix", "significand53-matrix-cooperative",
@@ -490,7 +541,8 @@ def main():
     completion, completion_benchmark = COMPLETION_MODES.get(args.suite, (None, None)) if foundation else (None, None)
     selected_cases = foundation_cases(args.suite) if foundation else set()
     lifecycle = args.experiment == "sparse-lifecycle"
-    matrix = args.experiment not in ("dot", "foundation", "sparse-lifecycle")
+    provisioned = args.experiment == "provisioned-execution"
+    matrix = args.experiment not in ("dot", "foundation", "sparse-lifecycle", "provisioned-execution")
     cooperative = args.experiment.endswith("-cooperative")
     full = args.experiment.startswith("significand-")
     wide = args.experiment.startswith("significand53-")
@@ -518,6 +570,8 @@ def main():
             manifest["baseline"] = str(args.baseline.resolve())
     if lifecycle:
         manifest["cases"] = sorted(LIFECYCLE_CASES)
+    if provisioned:
+        manifest["cases"] = sorted(PROVISION_CASES)
     manifest_path = directory / "manifest.json"
     write_json(manifest_path, manifest)
     print("Evidence:", directory, flush=True)
@@ -529,6 +583,7 @@ def main():
             try:
                 groups = (summarize_foundation(directory / result["stdout"], directory, name, selected_cases) if foundation else
                           summarize_lifecycle(directory / result["stdout"], directory, name) if lifecycle else
+                          summarize_provisioned(directory / result["stdout"], directory, name) if provisioned else
                           summarize(directory / result["stdout"], directory, name, matrix, matrix_cases))
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"
@@ -591,6 +646,8 @@ def main():
                         print(result["name"] + (": PASS" if result["passed"] else ": FAIL (see manifest)"), flush=True)
                 elif lifecycle:
                     summarize_lifecycle_runs(directory, backend, runs)
+                elif provisioned:
+                    summarize_phase_runs(directory, backend, runs, PROVISION_FIELDS, 4)
                 else:
                     summarize_runs(directory, backend, runs, matrix)
     manifest["complete"] = True

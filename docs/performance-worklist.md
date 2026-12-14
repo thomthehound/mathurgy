@@ -2,18 +2,14 @@
 
 Complete the native numerical execution foundation before expanding the operator families. The [foundation performance evidence](../research/experiments/results/gpu-foundation.md) defines the measured starting point; the [architecture](architecture.md) defines the contracts. This is a temporary closeout list. Remove completed items and delete the list at milestone completion.
 
-## 1. General primitives and sparse ownership
-
-- Run `radix-diagnostic` to compare rotated full-sort order and individually recorded digits at 65536 keys. Repeat medium-size vector cases with matched storage and timing boundaries. Keep qualification unchanged; retain unresolved variability in the evidence if no concrete defect is established.
-
-## 2. Execution architecture and bounded performance work
+## 1. Execution architecture and bounded performance work
 
 - Review actual consumer paths for allocation and view lifetimes, placement and mapping, alignment, descriptor/binding costs, dependency tracking, async submission and workspace retirement. Provision persistent resources, numerical scratch and in-flight workspaces once for a bounded workload; separate provisioning and steady-state recording. Compare grouped native allocation with independent native buffers and reuse of provisioned storage in actual numerical compositions. Verify no native allocation, implicit transfer or wait enters repeated recording. Dynamic capacity growth belongs at explicit provisioning boundaries. Keep the existing explicit owner/borrower model; fix concrete defects and eliminate redundant work rather than introduce a general allocator, scheduler or graph abstraction.
-- Measure resident dependent and independent batches, recording, submission/completion, allocation and reusable storage separately. Exercise cross-submission dependencies and retirement with real consumers. Account for live bytes and transfers, not only kernel time.
+- Run `--experiment provisioned-execution` on both APIs: matched dependent vector and dense contraction sequences with independent allocations, grouped allocation and explicit two-slot intermediate reuse. Measure native provisioning and initial placement separately from resident recording and completion; account for logical provisioned and live bytes. Then exercise independent in-flight workspaces and cross-submission retirement with real consumers. Repeat medium-size vector cases in the final campaign; radix variability is recorded without an established cause.
 - Retain measured dense contraction, split-column and fused epilogue strategies. Address material reproducible regressions or demonstrated high-cost memory/dependency bottlenecks in the current operator set. Do not require universal schedule selection, peak throughput or arbitrary hardware thresholds.
 - Review common mathematical types and public interfaces for unnecessary GPU-specific assumptions, inconsistent naming or ownership. Preserve native execution boundaries and explicit arithmetic/representation choices. No speculative common IR or unimplemented backend interface.
 
-## 3. Final acceptance
+## 2. Final acceptance
 
 - Complete a subtractive review of the cumulative changes: every retained kernel, schedule, allocation, synchronization operation, wrapper and test must have a concrete contract or measured purpose. Preserve independently qualified research paths with a stated reason for retention.
 - Run core and installed-package consumer tests, shader/build qualification and both native physical numerical/asynchronous suites. Run the cumulative foundation campaign and the prepared sparse, batched solver and new indexed-reduction/lifecycle measurements on both APIs. Add focused evidence for changed execution paths. Preserve numerical and lifetime qualification; report unsupported capabilities and unmeasured hardware explicitly.

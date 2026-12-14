@@ -9,6 +9,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
 from qualify_hardware import run_stage
 from benchmark_gpu import FOUNDATION_FIELDS, CAMPAIGN_SUITES, RETIRED_FACTOR_CASES, RETIRED_SUBGROUP_CASES, SEGMENTED_SCHEDULE_CASES, foundation_cases, read_foundation, compare_foundation
 from benchmark_gpu import LIFECYCLE_FIELDS, LIFECYCLE_CASES, read_lifecycle, summarize_lifecycle_runs
+from benchmark_gpu import PROVISION_FIELDS, PROVISION_CASES, read_provisioned, summarize_phase_runs
 
 with TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -239,3 +240,27 @@ if len(segments) != 15 or not segments <= foundation_cases("campaign"):
 radix = foundation_cases("radix-diagnostic")
 if len(radix) != 13 or radix & foundation_cases("campaign"):
     raise AssertionError("incorrect radix diagnostic workload matrix")
+
+with TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    raw = root / "provisioned.csv"
+    if len(PROVISION_CASES) != 54:
+        raise AssertionError("incorrect provisioned matrix")
+    with raw.open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow(PROVISION_FIELDS)
+        for key in sorted(PROVISION_CASES):
+            size = key[1]*key[2]*4
+            for sample in range(3):
+                writer.writerow((*key, sample, (5 if key[4]==2 else 7)*size, 3*size, size, 5*size,
+                                 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.13))
+    groups, data = read_provisioned(raw)
+    summarize_phase_runs(root, "provisioned", [groups], PROVISION_FIELDS, 4)
+    raw.write_text("\n".join(data[:-1]) + "\n", encoding="utf-8")
+    try:
+        read_provisioned(raw)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("incomplete provisioned evidence accepted")
+print("Provisioned execution evidence qualification passed")
