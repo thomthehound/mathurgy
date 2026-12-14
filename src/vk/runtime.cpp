@@ -6,12 +6,12 @@
 #include <string>
 #include <utility>
 #include <vector>
-#include <mathurgy/vulkan/runtime.hpp>
+#include <mathurgy/vk/runtime.hpp>
 #include "../gpu/shader_file.hpp"
 #include "../gpu/heap_layout.hpp"
 #include <type_traits>
 
-namespace mathurgy::vulkan {
+namespace mathurgy::vk {
 namespace {
 void check(VkResult status, const char* operation) {
     if (status != VK_SUCCESS)

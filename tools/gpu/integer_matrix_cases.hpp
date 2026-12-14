@@ -1,5 +1,5 @@
 #pragma once
-#include <mathurgy/vulkan/runtime.hpp>
+#include <mathurgy/vk/runtime.hpp>
 #include "gemm_cases.hpp"
 #include <algorithm>
 #include <array>
@@ -9,7 +9,7 @@ namespace mathurgy::qualification {
 
 inline void qualify_cooperative_int8(unsigned adapter, const std::filesystem::path& shaders) {
     using gpu::memory;
-    vulkan::device device(adapter, 1, vulkan::matrix_arithmetic::int8);
+    vk::device device(adapter, 1, vk::matrix_arithmetic::int8);
     auto scalar = device.create_pipeline(gpu::kernel::gemm_int8, shaders);
     auto cooperative = device.create_pipeline(gpu::kernel::cooperative_int8, shaders);
     auto blocked = device.create_pipeline(gpu::kernel::cooperative_int8_blocked, shaders);
@@ -79,10 +79,10 @@ inline void qualify_cooperative_int8(unsigned adapter, const std::filesystem::pa
         device.copy(ha, da); device.copy(hb, db);
         device.submit();
 
-        const auto run = [&](const char* label, vulkan::pipeline& kernel, unsigned tile) {
+        const auto run = [&](const char* label, vk::pipeline& kernel, unsigned tile) {
             const auto record = [&] {
-                vulkan::buffer* reads[]{&da, &db};
-                vulkan::buffer* writes[]{&output};
+                vk::buffer* reads[]{&da, &db};
+                vk::buffer* writes[]{&output};
                 device.dispatch(kernel, {(d.cols + tile - 1) / tile, (d.rows + tile - 1) / tile}, reads, writes,
                                 {d.rows, d.cols, d.inner, 0});
             };

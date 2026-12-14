@@ -1,7 +1,7 @@
 #ifdef MATHURGY_TEST_D3D12
 #include <mathurgy/d3d12/runtime.hpp>
 #else
-#include <mathurgy/vulkan/runtime.hpp>
+#include <mathurgy/vk/runtime.hpp>
 #endif
 #include <mathurgy/gpu/gemm.hpp>
 #include <mathurgy/gpu/conjugate_gradient.hpp>
@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
 #ifdef MATHURGY_TEST_D3D12
         d3d12::device device(adapter);
 #else
-        vulkan::device device(adapter);
+        vk::device device(adapter);
 #endif
         auto gemm = device.create_pipeline(gpu::kernel::gemm, argv[1]);
         auto cg = gpu::make_cg_pipelines(device, argv[1]);

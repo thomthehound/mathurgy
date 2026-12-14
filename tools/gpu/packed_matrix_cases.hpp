@@ -1,7 +1,7 @@
 #pragma once
 #include <mathurgy/core/binary.hpp>
 #include <mathurgy/gpu/packed_matrix.hpp>
-#include <mathurgy/vulkan/runtime.hpp>
+#include <mathurgy/vk/runtime.hpp>
 #include "gemm_cases.hpp"
 #include <bit>
 #include <cmath>
@@ -13,7 +13,7 @@ namespace mathurgy::qualification {
 inline void qualify_packed_matrix(unsigned adapter, const std::filesystem::path& shaders) {
     using gpu::memory;
     using gpu::cooperative_geometry;
-    vulkan::device device(adapter, 1, vulkan::matrix_arithmetic::fp16);
+    vk::device device(adapter, 1, vk::matrix_arithmetic::fp16);
     auto pack = device.create_pipeline(gpu::kernel::pack_fp16, shaders);
     auto crop = device.create_pipeline(gpu::kernel::crop_fp32, shaders);
     auto single = device.create_pipeline(gpu::kernel::cooperative_fp16, shaders);

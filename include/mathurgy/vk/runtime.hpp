@@ -8,7 +8,7 @@
 #include <span>
 #include <vector>
 
-namespace mathurgy::vulkan {
+namespace mathurgy::vk {
 
 class device;
 enum class matrix_arithmetic { none, fp16, int8 };

@@ -5,7 +5,7 @@ The single-block graph optimizer accepts FP32 arrays in native row-major input-b
 ```powershell
 python tools/gpu/export_optimizer_fixture.py checkpoint.pt build-gpu/optimizer.bin --state-key network
 .\build-gpu\Release\mathurgy-qualify-d3d12.exe build-gpu/shaders 0 build-gpu/optimizer.bin
-.\build-gpu\Release\mathurgy-qualify-vulkan.exe build-gpu/shaders 0 build-gpu/optimizer.bin
+.\build-gpu\Release\mathurgy-qualify-vk.exe build-gpu/shaders 0 build-gpu/optimizer.bin
 ```
 
 Omit `--state-key` for a bare parameter dictionary. The exporter requires CPU PyTorch and NumPy. It accepts `--rows` and `--steps` to vary the trajectory size. The checkpoint must contain exactly the single-block parameter set: two input encoder linear layers, a projection, a 4x expansion/contraction MLP, three affine normalization layers and two two-layer output heads. Weights are converted to FP32 for both reference and device execution.

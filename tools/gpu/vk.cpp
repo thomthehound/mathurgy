@@ -1,4 +1,4 @@
-#include <mathurgy/vulkan/runtime.hpp>
+#include <mathurgy/vk/runtime.hpp>
 #include "gemm_cases.hpp"
 #include "view_cases.hpp"
 #include "layout_cases.hpp"
@@ -31,7 +31,7 @@ int main(int argc, char** argv) {
     using namespace mathurgy::qualification;
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--list") {
-            vulkan::list_adapters();
+            vk::list_adapters();
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--matrix-packed") {
@@ -50,7 +50,7 @@ int main(int argc, char** argv) {
         }
         if (argc == 5 && std::string_view(argv[1]) == "--memory") {
             const auto placement = adapter_index(argv[4]);
-            vulkan::device device(adapter_index(argv[3]));
+            vk::device device(adapter_index(argv[3]));
             auto stream = device.create_pipeline(read_shader(std::filesystem::path(argv[2]) / "bandwidth_probe_uint.spv"), {1, 1});
             std::cout << "Host placement: memory type " << placement << '\n';
             qualify_memory(device, stream, [&](std::size_t bytes) {
@@ -59,23 +59,23 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--async") {
-            vulkan::device device(adapter_index(argv[3]), 3);
+            vk::device device(adapter_index(argv[3]), 3);
             qualify_async(device, argv[2]);
             qualify_workspace(device, argv[2]);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--host-visible") {
-            vulkan::device device(adapter_index(argv[3]));
+            vk::device device(adapter_index(argv[3]));
             qualify_host_visible(device, argv[2]);
             return 0;
         }
         if (argc == 3 && std::string_view(argv[1]) == "--capabilities") {
-            vulkan::report_capabilities(adapter_index(argv[2]));
+            vk::report_capabilities(adapter_index(argv[2]));
             return 0;
         }
-        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vulkan <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --memory <shader-directory> <adapter-index> <memory-type-index> | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --list | --capabilities <adapter-index> | --matrix/--matrix-bounded/--matrix-int8/--matrix-packed <shader-directory> <adapter-index>");
+        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vk <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --memory <shader-directory> <adapter-index> <memory-type-index> | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --list | --capabilities <adapter-index> | --matrix/--matrix-bounded/--matrix-int8/--matrix-packed <shader-directory> <adapter-index>");
         const std::filesystem::path shaders(argv[1]);
-        vulkan::device device(adapter_index(argv[2]));
+        vk::device device(adapter_index(argv[2]));
         auto pack_fp16 = device.create_pipeline(gpu::kernel::pack_fp16, shaders);
         auto unpack_fp16 = device.create_pipeline(gpu::kernel::unpack_fp16, shaders);
         auto pack_bf16 = device.create_pipeline(gpu::kernel::pack_bf16, shaders);

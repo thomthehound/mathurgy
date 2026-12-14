@@ -1,5 +1,5 @@
 #pragma once
-#include <mathurgy/vulkan/runtime.hpp>
+#include <mathurgy/vk/runtime.hpp>
 #include <mathurgy/gpu/packed_matrix.hpp>
 #include "gemm_cases.hpp"
 #include <algorithm>
@@ -12,7 +12,7 @@ namespace mathurgy::qualification {
 
 inline void qualify_cooperative_fp16(unsigned adapter, const std::filesystem::path& shaders, bool bounded) {
     using gpu::memory;
-    vulkan::device device(adapter, 1, vulkan::matrix_arithmetic::fp16);
+    vk::device device(adapter, 1, vk::matrix_arithmetic::fp16);
     auto ordinary = device.create_pipeline(gpu::kernel::gemm, shaders);
     auto matrix = device.create_pipeline(gpu::kernel::cooperative_fp16, shaders);
     auto reference = device.create_pipeline(read_shader(shaders / "cooperative_fp16_reference.spv"), {2, 1}, 32);
@@ -93,7 +93,7 @@ inline void qualify_cooperative_fp16(unsigned adapter, const std::filesystem::pa
         device.copy(ha, da); device.copy(hb, db); device.copy(hha, dha); device.copy(hhb, dhb);
         device.submit();
 
-        const auto run = [&](const char* label, vulkan::pipeline* cooperative, gpu::cooperative_geometry geometry = gpu::cooperative_geometry::single) {
+        const auto run = [&](const char* label, vk::pipeline* cooperative, gpu::cooperative_geometry geometry = gpu::cooperative_geometry::single) {
             const auto record = [&] {
                 if (cooperative) {
                     gpu::cooperative_fp16(device, *cooperative, d, geometry, dha, dhb, output);
