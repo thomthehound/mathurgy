@@ -4,7 +4,7 @@ The [foundation baseline](../research/experiments/results/gpu-foundation.md) sup
 
 | Priority | Target | Measurement and acceptance |
 |---|---|---|
-| 1 | Long transposed GEMV and column reductions | Split reductions across independent groups, retain coalesced loads and account for partial storage. Improve 4096×256 transpose without regressing row GEMV or small shapes. |
+| 1 | Column reductions and parallel primitives | Measure split column sums, subgroup arithmetic and scans; preserve coalesced accesses and account for partial storage. Qualify representative shapes and explicit scheduling choices. |
 | 2 | Solver dependencies | Isolate initialization, useful iterations and terminal slots. Reduce triangular panel latency and narrow-RHS underutilization; retain correct pivot, breakdown and residual contracts. |
 | 3 | Dense contractions | Measure microtiles, register pressure, shared-memory traffic and native subgroup/matrix arithmetic. Compare ordinary, pitched/transposed and fused epilogues at equal numerical accuracy. |
 | 4 | Sparse and ordering primitives | Measure irregular row lengths and locality, stable radix ranking/scatter, transpose and compaction. Preserve duplicate semantics and stable ordering; include topology preparation costs. |

@@ -231,7 +231,8 @@ int main(int argc, char** argv) {
         auto matrix_copy = device.create_pipeline(gpu::kernel::matrix_copy_32, shaders);
         auto matrix_transpose = device.create_pipeline(gpu::kernel::matrix_transpose_32, shaders);
         auto matrix_sum = device.create_pipeline(gpu::kernel::matrix_sum_fp32, shaders);
-        qualify_layouts(device, matrix_copy, matrix_transpose, matrix_sum, fill);
+        auto matrix_column_partials = device.create_pipeline(gpu::kernel::matrix_column_partials, shaders);
+        qualify_layouts(device, matrix_copy, matrix_transpose, matrix_sum, fill, matrix_column_partials);
         auto gemv = device.create_pipeline(gpu::kernel::gemv_fp32, shaders);
         auto spmm = device.create_pipeline(gpu::kernel::csr_spmm, shaders);
         auto column_partials = device.create_pipeline(gpu::kernel::gemv_column_partials, shaders);

@@ -103,3 +103,16 @@ Factorization and reuse of the resident factor pass the exact fixture checks. Th
 
 Some Vulkan cases exhibit substantial interprocess variation. Even with unchanged numerical kernels, the two campaigns differ in some timings: the first Vulkan three-entry SpMV workgroup median is 46.48 microseconds versus 90.32 in the second. Clock, cache, driver or execution-mode explanations remain unestablished. Compare repeated runs and matched configuration rather than selecting the fastest observation. These measurements establish a single-adapter baseline, not cross-device qualification, peak utilization or speedup over an earlier implementation.
 
+
+## Split transposed GEMV
+
+The 256-row tiled column reduction was measured against the focused 06:02 foundation campaign on the same adapter. Both 06:11 and 06:13 campaigns passed all 144 timed numerical samples. Each entry is the median of three process medians, in microseconds.
+
+| Physical matrix | API | Foundation | First split campaign | Repeat split campaign |
+|---|---|---:|---:|---:|
+| 4096 × 256 | D3D12 | 86.52 | 2.12 | 7.60 |
+| 4096 × 256 | Vulkan | 74.68 | 6.64 | 6.76 |
+| 2048 × 2048 | D3D12 | 45.36 | 27.12 | 24.96 |
+| 2048 × 2048 | Vulkan | 41.28 | 26.28 | 26.08 |
+
+Both passes are included in the timing; the tall case uses 16 KiB of reusable partial storage. Its D3D12 individual samples span 2.08–8.04 microseconds in both campaigns, with an unresolved bimodal distribution. The repeat campaign establishes approximately 11-fold median GPU acceleration on both APIs, with wall-time acceleration of 2.48 and 2.85 respectively. Other GEMV configurations retain their original schedule and comparable GPU timing. The measurements do not establish a general tile-size optimum or automatic strategy-selection threshold.

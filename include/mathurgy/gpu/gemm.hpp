@@ -111,30 +111,23 @@ void gemv(Device& device, Pipeline& pipeline, Pipeline& fill,
     else device.dispatch(pipeline, {groups}, reads, writes, params);
 }
 
-// Compact tile-major storage for an explicit split column reduction.
-constexpr row_major_layout column_partials_layout(row_major_layout source) {
-    return {source.rows / 256 + (source.rows % 256 != 0), source.cols};
-}
-
 // y = A^T*x using independently scheduled 256-row tiles. Both passes
 // are recorded; the caller owns the compact partial sums and their lifetime.
 template<class Device, class Pipeline, class Buffer>
 void gemv_transpose_split(Device& device, Pipeline& partial_pipeline, Pipeline& sum_pipeline,
                           Pipeline& fill, matrix_view<float, Buffer> a, buffer_view<float, Buffer> x,
                           buffer_view<float, Buffer> y, matrix_view<float, Buffer> partials) {
-    const auto l = a.layout(), p = partials.layout(), required = column_partials_layout(l);
-    if (l.cols > 65535 || required.rows > 65535 || x.size() != l.rows || y.size() != l.cols ||
-        p.rows != required.rows || p.cols != required.cols || p.row_stride != p.cols)
-        throw std::invalid_argument("invalid split GEMV extent");
+    const auto l = a.layout();
+    if (x.size() != l.rows) throw std::invalid_argument("invalid split GEMV operand extent");
+    detail::validate_column_partials(a, partials, y);
     if (!l.cols) return;
     if (!l.rows) {
         fill32(device, fill, y, 0.f);
         return;
     }
-    validate_matrix_indexing(a);
     const auto cols = static_cast<std::uint32_t>(l.cols);
     const buffer_range<Buffer> reads[]{a.bytes(), x.bytes()}, writes[]{partials.bytes()};
-    device.dispatch(partial_pipeline, {(cols + 15) / 16, static_cast<std::uint32_t>(p.rows)}, reads, writes,
+    device.dispatch(partial_pipeline, {(cols + 15) / 16, static_cast<std::uint32_t>(partials.layout().rows)}, reads, writes,
                     {cols, static_cast<std::uint32_t>(l.rows), 1u, static_cast<std::uint32_t>(l.row_stride)});
     sum_matrix(device, sum_pipeline, fill, partials, y, matrix_axis::columns);
 }
