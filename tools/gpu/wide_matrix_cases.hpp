@@ -11,7 +11,8 @@ namespace mathurgy::qualification {
 // Signed 15-bit operands in packed int16 storage, complete matrix tiles.
 template<class Device>
 void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
-                           gpu::kernel byte_kernel, unsigned tile) {
+                           gpu::kernel byte_kernel, unsigned tile,
+                           std::optional<gpu::kernel> direct_packed = std::nullopt) {
     using gpu::memory;
     using clock = std::chrono::steady_clock;
     using buffer = decltype(device.allocate(4, memory::device));
@@ -20,7 +21,8 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
     auto matrix = device.create_pipeline(byte_kernel, shaders);
     auto digits = device.create_pipeline(gpu::kernel::matrix_accumulate_digit, shaders);
     auto residues = device.create_pipeline(gpu::kernel::matrix_accumulate_residue, shaders);
-    std::optional<decltype(matrix)> fused;
+    std::optional<decltype(matrix)> packed, fused;
+    if (direct_packed) packed.emplace(device.create_pipeline(*direct_packed, shaders));
     if (byte_kernel == gpu::kernel::cooperative_int8_blocked)
         fused.emplace(device.create_pipeline(gpu::kernel::wide_int15_cooperative, shaders));
     std::cout << std::setprecision(17)
@@ -94,6 +96,12 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
             buffer* reads[]{&da,&db}; buffer* writes[]{&output};
             device.dispatch(scalar, {d.cols/16,d.rows/16}, reads,writes,{d.rows,d.cols,d.inner,0});
         });
+        if (packed) {
+            measure("packed_dot4", 4, 0, [&] {
+                buffer* reads[]{&da,&db}; buffer* writes[]{&output};
+                device.dispatch(*packed, {d.cols/16,d.rows/16}, reads,writes,{d.rows,d.cols,d.inner,0});
+            });
+        }
         {
             auto a0 = device.allocate(na, memory::device), a1 = device.allocate(na, memory::device);
             auto b0 = device.allocate(nb, memory::device), b1 = device.allocate(nb, memory::device);

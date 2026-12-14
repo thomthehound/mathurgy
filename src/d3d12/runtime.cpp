@@ -376,7 +376,7 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
 
 pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& shaders) {
     const auto spec = gpu::specification(id);
-    if (spec.family != gpu::kernel_family::common)
+    if (spec.family == gpu::kernel_family::matrix)
         throw std::invalid_argument("kernel unavailable on D3D12");
     const auto code = gpu::detail::read_shader(shaders / (std::string(spec.name) + ".dxil"));
     return create_pipeline(code, spec.layout);

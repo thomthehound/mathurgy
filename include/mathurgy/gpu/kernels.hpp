@@ -11,7 +11,7 @@ enum class kernel {
 #undef MATHURGY_KERNEL
 };
 
-enum class kernel_family { common, matrix };
+enum class kernel_family { common, matrix, dxil };
 
 struct kernel_specification {
     std::string_view name;

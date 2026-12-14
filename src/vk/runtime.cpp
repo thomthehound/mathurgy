@@ -664,6 +664,8 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
 
 pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& shaders) {
     const auto spec = gpu::specification(id);
+    if (spec.family == gpu::kernel_family::dxil)
+        throw std::invalid_argument("kernel unavailable on Vulkan");
     const auto code = gpu::detail::read_shader(shaders / (std::string(spec.name) + ".spv"));
     return create_pipeline(code, spec.layout, spec.subgroup_size);
 }

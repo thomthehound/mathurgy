@@ -55,7 +55,8 @@ int main(int argc, char** argv) {
         if (argc == 4 && std::string_view(argv[1]) == "--bench-wide-matrix") {
             d3d12::device device(adapter_index(argv[3]));
             benchmark_wide_matrix(device, argv[2], gpu::kernel::gemm_int8,
-                                  gpu::specification(gpu::kernel::gemm_int8).dxil_tile);
+                                  gpu::specification(gpu::kernel::gemm_int8).dxil_tile,
+                                  gpu::kernel::gemm_int15_dot4);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-dot") {

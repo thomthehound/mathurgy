@@ -20,6 +20,7 @@ SAMPLES = 3
 MATRIX_FIELDS = "operation,rows,cols,inner,pattern,method,channels,scratch_bytes,sample,gpu_ms,wall_ms".split(",")
 MATRIX_CASES = set()
 FUSED_CASES = set()
+DOT4_CASES = set()
 for rows, cols, inner, pattern in (
         *((32, 32, 128, p) for p in range(4)),
         (64, 96, 128, 0), (256, 256, 512, 0), (512, 512, 512, 0),
@@ -32,14 +33,15 @@ for rows, cols, inner, pattern in (
         if product > 2 * inner * 16384**2:
             break
     FUSED_CASES.add((rows, cols, inner, pattern, "digits_fused", 4, 2*inputs))
+    DOT4_CASES.add((rows, cols, inner, pattern, "packed_dot4", 4, 0))
     for method, count, scratch in (("scalar", 1, 0), ("digits", 4, 2*inputs+plane),
                                     ("crt", channels, inputs+plane)):
         MATRIX_CASES.add((rows, cols, inner, pattern, method, count, scratch))
 
 
-def summarize(stdout, directory, backend, matrix=False, cooperative=False):
+def summarize(stdout, directory, backend, matrix=False, extra_cases=()):
     fields = MATRIX_FIELDS if matrix else FIELDS
-    cases = (MATRIX_CASES | FUSED_CASES if cooperative else MATRIX_CASES) if matrix else CASES
+    cases = MATRIX_CASES.union(extra_cases) if matrix else CASES
     lines = stdout.read_text(encoding="utf-8").splitlines()
     header = ",".join(fields)
     start = lines.index(header)
@@ -132,12 +134,12 @@ def main():
     write_json(manifest_path, manifest)
     print("Evidence:", directory, flush=True)
 
-    def stage(name, command, benchmark=False):
+    def stage(name, command, benchmark=False, extra_cases=()):
         groups = None
         result = run_stage(name, command, directory, args.timeout, os.environ.copy())
         if benchmark and result["passed"]:
             try:
-                groups = summarize(directory / result["stdout"], directory, name, matrix, cooperative)
+                groups = summarize(directory / result["stdout"], directory, name, matrix, extra_cases)
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"
             except (OSError, ValueError, KeyError) as exc:
@@ -160,9 +162,10 @@ def main():
         for run in range(args.runs):
             order = backends if run % 2 == 0 else backends[::-1]
             for backend in order:
+                extra_cases = FUSED_CASES if cooperative else DOT4_CASES if matrix and backend == "d3d12" else ()
                 passed, groups = stage(f"{backend}-run-{run + 1}",
                     [executables[backend], "--bench-" + args.experiment,
-                     str(build / "shaders"), str(args.adapter)], True)
+                     str(build / "shaders"), str(args.adapter)], True, extra_cases)
                 if passed:
                     results[backend].append(groups)
         for backend, runs in results.items():
