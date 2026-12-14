@@ -217,3 +217,15 @@ The 16-row Cholesky schedule beats the 32-row schedule at all three tested dimen
 Sliced execution wins four of 12 workload shapes per API, all large uniform populations. The scalar packer is particularly expensive at width 17: D3D12 process medians span 79.24–99.08 µs, Vulkan 72.64–79.56 µs. Separate pack and contraction medians imply estimated amortization of 2/3 contractions at width 3 and 25/39 at width 17 on the two APIs at 65535 rows, excluding topology preparation and placement. No measured pack-and-contract batch beats the fastest direct schedule for its shape. At width 17 the Vulkan sliced contraction process medians span 17.80–28.80 µs; the amortization estimates are not selection thresholds. The packer is a row-to-entry-major transpose with strided source reads; a tiled local transpose is a candidate to improve input and output locality without extra persistent storage.
 
 Adaptive CSR improves clustered 129-entry rows at 65535 rows relative to the preceding campaign (145.20 → 69.64 and 171.12 → 61.60), but the best fixed-width schedules still take 27.24 and 43.96. Alternating long and empty rows remain unfavorable to adaptive execution. Vulkan 65536-key 16-bit radix sort exhibits distinct sample populations near 31–43, 138–140 and 201–205 µs; the median regression is not a uniform slowdown. Historical speedups and schedule comparisons are specific to this adapter and timing conditions.
+
+### Tiled coefficient packing
+
+The 18:01 UTC focused campaign passed all 2,160 timed samples (120 configurations per API, three processes, three measured submissions). Times are medians of process medians in microseconds for uniform 17-entry rows.
+
+| Rows | D3D12 scalar / tiled | Vulkan scalar / tiled |
+|---|---:|---:|
+| 1024 | 2.16 / 2.16 | 2.08 / 2.72 |
+| 32768 | 31.16 / 9.72 | 32.36 / 12.92 |
+| 65535 | 98.92 / 16.76 | 84.00 / 23.08 |
+
+The largest pack-and-contract batch improves from 116.12 to 35.12 µs and 111.76 to 50.48 µs respectively. The tiled packer loses on three-entry rows and does not materially improve the outlier-heavy large fixtures. Retain both explicit schedules. At 65535 rows with width 17, even tiled pack-and-contract is slower than direct CSR (20.92 and 30.20 µs). Coefficient reuse remains necessary to amortize conversion. The focused suite validates every measured result but does not repeat the complete physical or asynchronous qualification.

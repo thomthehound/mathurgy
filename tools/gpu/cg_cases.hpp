@@ -1,5 +1,6 @@
 #pragma once
 #include "gemm_cases.hpp"
+#include "cg_batch_fixture.hpp"
 #include <mathurgy/gpu/conjugate_gradient.hpp>
 #include <limits>
 #include <mathurgy/gpu/matrix_ops.hpp>
@@ -513,6 +514,47 @@ void qualify_csr_cg_schedules(Device& device, const std::filesystem::path& shade
     std::cout << (completion ? (completion->update ? "Fused iteration CSR CG/PCG" :
                  "Fused curvature CSR CG/PCG") : "Single-workgroup CSR CG/PCG")
               << ": bounded budget, convergence, breakdown and partial tiles passed\n";
+}
+
+template<class Device>
+void qualify_csr_cg_batch(Device& device,const std::filesystem::path& shaders) {
+    using gpu::memory;
+    auto cg=device.create_pipeline(gpu::kernel::cg_resident,shaders);
+    auto pcg=device.create_pipeline(gpu::kernel::pcg_resident,shaders);
+    const auto upload=[&](const auto& values) {
+        using T=typename std::decay_t<decltype(values)>::value_type;
+        auto host=gpu::allocate<T>(device,values.size(),memory::upload);
+        auto resident=gpu::allocate<T>(device,values.size(),memory::device);
+        host.write(values);
+        device.begin(); gpu::copy(device,host.view(),resident.view()); device.submit();
+        return resident;
+    };
+    for (unsigned n : {1u,17u,129u,256u}) {
+        constexpr unsigned count=5;
+        const csr_cg_batch_fixture data(n,count,true);
+        auto o=upload(data.offsets),i=upload(data.columns);
+        auto v=upload(data.values),rhs=upload(data.rhs),initial=upload(data.initial),inv=upload(data.inverse);
+        auto x=gpu::allocate<float>(device,data.rhs.size(),memory::device);
+        auto state=gpu::allocate<iteration_state>(device,count,memory::device);
+        auto rx=gpu::allocate<float>(device,data.rhs.size(),memory::readback);
+        auto rs=gpu::allocate<iteration_state>(device,count,memory::readback);
+        std::vector<float> actual(data.rhs.size());
+        std::vector<iteration_state> states(count);
+        for (bool preconditioned : {false,true}) for (unsigned budget : {0u,32u}) {
+            constexpr float tolerance=1e-10f;
+            device.begin(); gpu::copy(device,initial.view(),x.view());
+            if (preconditioned)
+                gpu::record_csr_cg_batch<true>(device,pcg,o.view(),i.view(),v.view(),rhs.view(),x.view(),
+                                               state.view(),tolerance,budget,inv.view());
+            else
+                gpu::record_csr_cg_batch(device,cg,o.view(),i.view(),v.view(),rhs.view(),x.view(),
+                                          state.view(),tolerance,budget);
+            gpu::copy(device,x.view(),rx.view()); gpu::copy(device,state.view(),rs.view());
+            device.submit(); rx.read(actual); rs.read(states);
+            data.verify(n,actual,states,tolerance,budget,true);
+        }
+    }
+    std::cout << "Batched resident CSR CG/PCG: independent coefficients, convergence, breakdown and zero budget passed\n";
 }
 
 }

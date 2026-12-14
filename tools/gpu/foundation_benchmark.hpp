@@ -1,5 +1,6 @@
 #pragma once
 #include <mathurgy/gpu/storage.hpp>
+#include "cg_batch_fixture.hpp"
 #include <mathurgy/gpu/gemm.hpp>
 #include <mathurgy/gpu/csr.hpp>
 #include <mathurgy/gpu/sliced_csr.hpp>
@@ -606,6 +607,40 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
             });
         }
     }
+    if (suite == "batched-solvers") {
+        auto cg=device.create_pipeline(gpu::kernel::cg_resident,shaders);
+        auto pcg=device.create_pipeline(gpu::kernel::pcg_resident,shaders);
+        for (unsigned n : {64u,129u,256u}) for (unsigned count : {1u,32u,256u}) {
+            const csr_cg_batch_fixture data(n,count,false);
+            auto o=foundation_upload(device,data.offsets),i=foundation_upload(device,data.columns);
+            auto v=foundation_upload(device,data.values),rhs=foundation_upload(device,data.rhs);
+            auto initial=foundation_upload(device,data.initial),inv=foundation_upload(device,data.inverse);
+            auto x=gpu::allocate<float>(device,data.rhs.size(),memory::device);
+            auto state=gpu::allocate<iteration_state>(device,count,memory::device);
+            auto rx=gpu::allocate<float>(device,data.rhs.size(),memory::readback);
+            auto rs=gpu::allocate<iteration_state>(device,count,memory::readback);
+            std::vector<float> actual(data.rhs.size());
+            std::vector<iteration_state> states(count);
+            constexpr float tolerance=1e-10f;
+            for (bool preconditioned : {false,true}) {
+                foundation_samples(device,preconditioned?"pcg_batch":"cg_batch",n,count,32,0,[&] {
+                    device.begin(); gpu::copy(device,initial.view(),x.view()); device.submit();
+                },[&] {
+                    if (preconditioned)
+                        gpu::record_csr_cg_batch<true>(device,pcg,o.view(),i.view(),v.view(),rhs.view(),x.view(),
+                                                       state.view(),tolerance,32,inv.view());
+                    else
+                        gpu::record_csr_cg_batch(device,cg,o.view(),i.view(),v.view(),rhs.view(),x.view(),
+                                                 state.view(),tolerance,32);
+                },[&] {
+                    device.begin();
+                    gpu::copy(device,x.view(),rx.view()); gpu::copy(device,state.view(),rs.view());
+                    device.submit(); rx.read(actual); rs.read(states);
+                    return data.verify(n,actual,states,tolerance,32,false);
+                });
+            }
+        }
+    }
     if (suite == "prepared-sparse") {
         auto sliced=device.create_pipeline(gpu::kernel::csr_spmv_sliced,shaders);
         auto pack=device.create_pipeline(gpu::kernel::csr_pack_sliced,shaders);
@@ -698,9 +733,9 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
 }
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,16> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse",
+    constexpr std::array<std::string_view,17> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
-        "contraction-schedules", "factor-schedules", "resident-solvers", "prepared-sparse", "campaign"};
+        "contraction-schedules", "factor-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)

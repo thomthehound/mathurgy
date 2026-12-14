@@ -266,6 +266,7 @@ int main(int argc, char** argv) {
         qualify_cg(device, cg, spmv, gemv, scalar_cg);
         qualify_pcg(device, shaders, cg, spmv, gemv, scalar_cg);
         qualify_csr_cg_schedules(device, shaders, cg, scalar_cg);
+        qualify_csr_cg_batch(device,shaders);
         qualify_direct_solve(device, shaders, fill);
         qualify_graph(device, contraction, affine, activation, residual, mean);
         auto rms = device.create_pipeline(gpu::kernel::masked_rms, shaders);

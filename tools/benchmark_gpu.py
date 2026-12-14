@@ -84,6 +84,11 @@ RESIDENT_SOLVER_CASES = {
     for n in (64, 129, 256) for variant in (0, 1)
 }
 
+BATCHED_SOLVER_CASES = {
+    (op, n, count, 32, 0) for op in ("cg_batch", "pcg_batch")
+    for n in (64, 129, 256) for count in (1, 32, 256)
+}
+
 PREPARED_SPARSE_CASES = {
     ("spmv_prepared", n, n, pattern, variant)
     for n in (1024, 32768, 65535) for pattern in range(4)
@@ -111,6 +116,7 @@ FOUNDATION_SUITES = {
     "direct": {"cholesky", "cholesky_solve"},
     "factor-schedules": {"cholesky_schedule"},
     "resident-solvers": {"cg_resident", "pcg_resident"},
+    "batched-solvers": {"cg_batch", "pcg_batch"},
 }
 
 
@@ -119,7 +125,7 @@ FOUNDATION_SUITES["campaign"] = set.union(*(FOUNDATION_SUITES[suite] for suite i
 
 
 def foundation_cases(suite):
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | FACTOR_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | FACTOR_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 
@@ -248,6 +254,7 @@ def read_foundation(stdout, cases):
         gpu, record, submit, wall = timings
         expected_iterations = (
             1 <= iterations <= key[3] if key[0] in ("cg", "pcg", "cg_resident", "pcg_resident")
+            else key[2] <= iterations <= key[2] * key[3] if key[0] in ("cg_batch", "pcg_batch")
             else iterations == (1 if key[0] in ("cg_step", "pcg_step") else 0))
         if (key not in cases or not 0 <= sample < SAMPLES
                 or not all(map(math.isfinite, timings))

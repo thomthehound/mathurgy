@@ -307,36 +307,51 @@ public:
     auto status_view() { return view<iteration_state>(scratch[state_slot], 0, 1); }
 };
 
-// One-shot CSR CG/PCG for systems fitting one workgroup (1..256 rows).
-// Uses the same FP32 recurrence and breakdown contract as conjugate_gradient.
-// Initialization starts from the supplied solution; the device stops at
-// convergence, breakdown or budget. No recurrence workspace survives the
-// dispatch. A subsequent call starts a new recurrence, not a continuation.
-// Select cg_resident or pcg_resident explicitly; PCG borrows a positive
-// inverse diagonal. RHS, matrix and inverse may not alias writable storage.
+// One workgroup per square system (1..256 rows), sharing CSR topology.
+// Coefficients, RHS, solution and optional positive inverse diagonal are
+// contiguous system-major arrays. Offsets are relative to one matrix.
+// Each system stops independently at convergence, breakdown or budget.
+// The producer guarantees valid topology and nonoverlapping writable ranges.
+// No recurrence workspace survives dispatch; each call starts a new solve.
+template<bool Preconditioned = false, class Device, class Pipeline, class Buffer>
+void record_csr_cg_batch(Device& device, Pipeline& pipeline,
+                         buffer_view<std::uint32_t, Buffer> offsets,
+                         buffer_view<std::uint32_t, Buffer> indices,
+                         buffer_view<float, Buffer> coefficients,
+                         buffer_view<float, Buffer> rhs, buffer_view<float, Buffer> solution,
+                         buffer_view<iteration_state, Buffer> status, float tolerance_squared,
+                         std::uint32_t budget, buffer_view<float, Buffer> inverse = {}) {
+    const auto count=status.size(), entries=indices.size();
+    if (offsets.size()<2 || offsets.size()>257 || !count || count>65535 ||
+        !entries || entries>65535u*256/count ||
+        coefficients.size()!=entries*count ||
+        rhs.size()!=(offsets.size()-1)*count || solution.size()!=rhs.size() ||
+        inverse.size()!=(Preconditioned ? rhs.size() : 0) ||
+        !std::isfinite(tolerance_squared) || tolerance_squared<0)
+        throw std::invalid_argument("invalid resident CSR CG batch extent or tolerance");
+    const constants params{static_cast<std::uint32_t>(offsets.size()-1),budget,
+                           std::bit_cast<std::uint32_t>(tolerance_squared),static_cast<std::uint32_t>(entries)};
+    const buffer_range<Buffer> writes[]{solution.bytes(),status.bytes()};
+    if constexpr (Preconditioned) {
+        const buffer_range<Buffer> reads[]{offsets.bytes(),indices.bytes(),coefficients.bytes(),
+                                         rhs.bytes(),inverse.bytes()};
+        device.dispatch(pipeline,{static_cast<std::uint32_t>(count)},reads,writes,params);
+    } else {
+        const buffer_range<Buffer> reads[]{offsets.bytes(),indices.bytes(),coefficients.bytes(),rhs.bytes()};
+        device.dispatch(pipeline,{static_cast<std::uint32_t>(count)},reads,writes,params);
+    }
+}
+
+// Single system, starting a new recurrence from the supplied solution.
 template<bool Preconditioned = false, class Device, class Pipeline, class Buffer>
 void record_csr_cg(Device& device, Pipeline& pipeline, csr_view<float, std::uint32_t, Buffer> matrix,
                    buffer_view<float, Buffer> rhs, buffer_view<float, Buffer> solution,
                    buffer_view<iteration_state, Buffer> status, float tolerance_squared,
                    std::uint32_t budget, buffer_view<float, Buffer> inverse = {}) {
-    const auto n = matrix.rows();
-    if (!n || n > 256 || matrix.cols() != n || !matrix.nnz() || matrix.nnz() > 65535u*256 ||
-        rhs.size() != n || solution.size() != n || status.size() != 1 ||
-        inverse.size() != (Preconditioned ? n : 0) ||
-        !std::isfinite(tolerance_squared) || tolerance_squared < 0)
-        throw std::invalid_argument("invalid resident CSR CG extent or tolerance");
-    const constants params{static_cast<std::uint32_t>(n), budget,
-                           std::bit_cast<std::uint32_t>(tolerance_squared), 0};
-    const buffer_range<Buffer> writes[]{solution.bytes(),status.bytes()};
-    if constexpr (Preconditioned) {
-        const buffer_range<Buffer> reads[]{matrix.offsets().bytes(),matrix.indices().bytes(),
-            matrix.values().bytes(),rhs.bytes(),inverse.bytes()};
-        device.dispatch(pipeline,{1},reads,writes,params);
-    } else {
-        const buffer_range<Buffer> reads[]{matrix.offsets().bytes(),matrix.indices().bytes(),
-            matrix.values().bytes(),rhs.bytes()};
-        device.dispatch(pipeline,{1},reads,writes,params);
-    }
+    if (matrix.rows()!=matrix.cols() || status.size()!=1)
+        throw std::invalid_argument("invalid resident CSR CG extent");
+    record_csr_cg_batch<Preconditioned>(device,pipeline,matrix.offsets(),matrix.indices(),matrix.values(),
+                                        rhs,solution,status,tolerance_squared,budget,inverse);
 }
 
 // Device and pipeline determine the solver type; buffer arguments need not

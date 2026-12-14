@@ -199,6 +199,8 @@ The collection owns the recurrence pipelines, which multiple solvers can share. 
 
 Dense matrices use a pitched matrix view and the `gemv_fp32` pipeline instead. Optional Jacobi preconditioning borrows a resident positive inverse diagonal and the `pcg_init`, `pcg_control` and `pcg_update` pipelines. For short CSR rows, supply the `csr_cg_scalar` pipeline and select `gpu::csr_row_lanes::scalar` as the solver's optional schedule argument. Wider CSR rows use `csr_spmv` with `eight`, `thirty_two` or `workgroup` (default). The Jacobi preconditioner argument follows the schedule. Scalar CSR initialization and independent residual evaluation consume each row product directly; they do not write an intermediate matrix-vector product.
 
+For independent small square systems with common CSR topology, `record_csr_cg_batch` dispatches one resident workgroup per system (1–256 rows). Coefficients, RHS, initial solutions and optional inverse diagonals are contiguous system-major ranges; the status extent determines batch count. Each system terminates independently. Select the same `cg_resident` or `pcg_resident` pipeline as the single-system operation. The `batched-solvers` suite measures 18 configurations per API; rows describe system order, columns describe batch count and iterations reports the sum of completed steps.
+
 The caller retains the collection, borrowed pipelines, buffers and solver through completion. See the installed consumer fixture for upload, readback and convergence checks.
 
 For narrow CSR SpMM with at most 128 RHS columns, use `spmm<true>` with `csr_spmm_packed`. The ordinary `spmm` uses the full-width schedule.

@@ -134,3 +134,28 @@ with TemporaryDirectory() as tmp:
     if len(rows) != len(original):
         raise AssertionError("campaign baseline comparison must cover the original matrix")
 print("Full campaign evidence qualification passed")
+
+with TemporaryDirectory() as tmp:
+    raw = Path(tmp) / "batched.csv"
+    cases = foundation_cases("batched-solvers")
+    if len(cases) != 18 or cases & foundation_cases("campaign"):
+        raise AssertionError("incorrect batched solver workload matrix")
+    with raw.open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow(FOUNDATION_FIELDS)
+        for key in sorted(cases):
+            for sample in range(3):
+                writer.writerow((*key, sample, 0.01, 0.02, 0.03, 0.05, key[2]*8))
+    _, lines = read_foundation(raw, cases)
+    for i, line in enumerate(lines):
+        if line.startswith("cg_batch,64,32,"):
+            lines[i] = line.rsplit(",", 1)[0] + ",31"
+            break
+    raw.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        read_foundation(raw, cases)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("incomplete batch iteration count accepted")
+print("Batched solver evidence qualification passed")
