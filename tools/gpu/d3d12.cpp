@@ -2,6 +2,7 @@
 #include "gemm_cases.hpp"
 #include "view_cases.hpp"
 #include "layout_cases.hpp"
+#include "linear_algebra_cases.hpp"
 #include "allocation_cases.hpp"
 #include "vector_cases.hpp"
 #include "cg_cases.hpp"
@@ -181,6 +182,9 @@ int main(int argc, char** argv) {
         auto matrix_transpose = device.create_pipeline(gpu::kernel::matrix_transpose_32, shaders);
         auto matrix_row_sum = device.create_pipeline(gpu::kernel::matrix_row_sum_fp32, shaders);
         qualify_layouts(device, matrix_copy, matrix_transpose, matrix_row_sum);
+        auto gemv = device.create_pipeline(gpu::kernel::gemv_fp32, shaders);
+        auto spmm = device.create_pipeline(gpu::kernel::csr_spmm, shaders);
+        qualify_linear_algebra(device, gemv, spmm, gemm, spmv);
         qualify_allocation_group(device, contraction, fp32_reduce, fill);
         auto& combine = cg.combine;
         auto& update = cg.combine_inplace;

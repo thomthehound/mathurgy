@@ -110,6 +110,16 @@ The following priorities address its remaining library-level gaps:
 
 Performance work proceeds alongside each priority. Compare representative sizes, distributions and numerical contracts rather than adopting one kernel geometry or algorithm for all devices. Qualify each target independently. An external consumer must be able to use an individual library without qualification fixtures, checkpoint tooling, application-specific model classes or unrelated accelerator SDKs. Do not introduce speculative abstractions solely to accommodate hypothetical future workloads.
 
+## Native GPU foundation merge gates
+
+The initial GPU foundation includes the following library-level completion gates. The scope is a coherent FP32 scientific computing foundation, not an exhaustive catalogue of numerical algorithms. Each operation is qualified on physical D3D12 and Vulkan devices with explicit placement, ownership and numerical contracts.
+
+1. **Dense and sparse primitives.** General typed vector arithmetic (linear combinations, products, scaling, reciprocal and norms), dense GEMM/GEMV with pitched and transposed operands, CSR SpMV/SpMM, diagonal extraction and scaling, and reusable CSR preparation including transpose. Empty domains, offset views, duplicate entries and padding are covered where applicable.
+2. **Composition and storage.** Complete the corresponding row/column reductions, layout transforms and typed view operations. Qualify resident dependent sequences, reusable scratch, asynchronous submission and installed consumers without hidden transfers or mandatory format conversion. Use the existing native resource and workspace model; a universal scheduler is outside this gate.
+3. **Scientific linear algebra.** Provide reusable dense triangular solves and an initial SPD factorization/solve, and resident dense and CSR iterative solves with explicit convergence and breakdown contracts, including diagonal preconditioning and independently recomputed residuals. Qualify well-conditioned and ill-conditioned systems against independent references with appropriate numerical bounds. Factorization, solve and residual tests must exercise composition, not only shader compilation.
+
+Close the outstanding significand interface qualification and the three gates before merging the foundation. CPU and AIE execution, further arithmetic representation experiments, general FFTs, arbitrary factorizations and heterogeneous scheduling are subsequent milestones. Preserve all current numerical qualification requirements.
+
 ## GPU qualification
 
 The initial contraction uses row-major FP32 matrices A[M,K] and B[K,N], with C[M,N] = A B. The shared shader uses 16-by-16 tiles and zero-fills out-of-range lanes. Every lane participates in the tile barriers. For finite bounded normal inputs, the reference compares against double-precision accumulation with a conservative FP32 rounding bound; binary-exact fixtures require exact output.

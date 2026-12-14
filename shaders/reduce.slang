@@ -15,7 +15,7 @@ typealias Value = uint;
 [[vk::binding(1, 0)]] StructuredBuffer<uint> offsets : register(t1);
 [[vk::binding(2, 0)]] StructuredBuffer<uint> segment_count : register(t2);
 [[vk::binding(3, 0)]] RWStructuredBuffer<Value> output_values : register(u0);
-#elif defined(MATHURGY_DOT)
+#elif defined(MATHURGY_DOT) || defined(MATHURGY_GEMV)
 [[vk::binding(1, 0)]] StructuredBuffer<float> rhs : register(t1);
 [[vk::binding(2, 0)]] RWStructuredBuffer<Value> output_values : register(u0);
 #elif defined(MATHURGY_SEGMENTED)
@@ -46,7 +46,11 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     Value sum = 0;
     for (uint col = lane.x; col < width;)
     {
+#ifdef MATHURGY_GEMV
+        sum += input_values[first + col * padding] * rhs[col];
+#else
         sum += input_values[first + col];
+#endif
         if (width - col <= 128) break;
         col += 128;
     }
