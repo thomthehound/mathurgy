@@ -218,6 +218,8 @@ See [research](research/README.md) for numerical methods, literature and qualifi
 
 ### Foundation performance
 
+See the [measured foundation baseline](research/experiments/results/gpu-foundation.md) for the physical GPU results, repeatability and performance follow-on.
+
 ```powershell
 python tools/benchmark_gpu.py --experiment foundation --backend both --runs 3
 ```

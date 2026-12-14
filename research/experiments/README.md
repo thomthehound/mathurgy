@@ -1,6 +1,6 @@
 # Experimental instruments
 
-The [GPU arithmetic campaign record](results/gpu-arithmetic.md) summarizes the physically measured results and implementation decisions.
+The [GPU arithmetic campaign record](results/gpu-arithmetic.md) summarizes the physically measured results and implementation decisions. The [GPU foundation baseline](results/gpu-foundation.md) records resident primitive and solver performance.
 
 From the repository root:
 
