@@ -5,16 +5,19 @@
 [[vk::binding(4, 0)]] RWStructuredBuffer<float> output_values : register(u0);
 [[vk::push_constant]] cbuffer Dimensions
 {
-    uint cols, rhs_pitch, output_pitch, padding;
+    uint cols, rhs_pitch, output_pitch, rows;
 };
 
 [shader("compute")]
 [numthreads(128, 1, 1)]
-void main(uint3 id : SV_DispatchThreadID)
+void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 {
-    uint col = id.x / 128 * 256 + id.x % 128, row = id.y;
-    if (col >= cols) return;
-    uint other = col + 128;
+    // Power-of-two lane allocation for two columns per lane, capped at 128.
+    uint row_lanes = 1u << firstbithigh(min(128u, max(1u, cols-1)));
+    uint row = group.y * (128u / row_lanes) + lane.x / row_lanes;
+    uint col = group.x * 256 + lane.x % row_lanes;
+    if (row >= rows || col >= cols) return;
+    uint other = col + row_lanes;
     float sum = 0, second = 0;
     uint first = offsets[row], last = offsets[row + 1];
     for (uint i = first; i < last; ++i)

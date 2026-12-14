@@ -150,7 +150,9 @@ void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm,
     };
     for (const auto shape : {gpu::dimensions{1,1,1}, gpu::dimensions{17,129,33},
                              gpu::dimensions{7,257,513}, gpu::dimensions{257,3,17},
-                             gpu::dimensions{513,1,1}}) {
+                             gpu::dimensions{513,1,1}, gpu::dimensions{19,16,33},
+                             gpu::dimensions{19,17,33}, gpu::dimensions{5,64,17},
+                             gpu::dimensions{5,65,17}}) {
         const auto m = shape.rows, n = shape.cols, k = shape.inner;
         const row_major_layout al{m,k,k+3}, bl{k,n,n+5}, cl{m,n,n+7};
         std::vector<float> a(start+al.span_size()+3, guard), b(start+bl.span_size()+3, guard),
