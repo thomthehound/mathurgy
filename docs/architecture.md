@@ -35,7 +35,7 @@ Numerical contracts, logical shapes and representations belong to the common num
 
 Use `mathurgy::core` as the library component for common numerical facilities (shared C++ types reside in `mathurgy`), `mathurgy::gpu` for shared GPU execution facilities, and `mathurgy::vk` and `mathurgy::d3d12` for native Vulkan and Direct3D 12 execution, respectively. The existing `mathurgy::aie` namespace is reserved for the AI Engine family; AIE2 and AIE2P are architecture selections within it. Reserve `mathurgy::cpu` for native CPU execution. Use architecture or execution API names for additional target namespaces, not names of intermediate formats. Namespace reservations do not imply available implementations or package components.
 
-A compact matrix is one layout, not the universal operand contract. Direct pitched and transposed contraction, reductions over logical subranges, and typed sparse operands must remain expressible without mandatory packing or densification. Packing and format conversion are explicit operations whose costs enter implementation selection.
+A compact matrix is one layout, not the universal operand contract. Direct pitched and transposed contraction, reductions over logical subranges, and typed sparse operands must remain expressible without mandatory packing or densification. Packing and format conversion are explicit operations whose costs enter implementation selection. A borrowed CSR view carries logical shape and typed offset, index and value ranges, with offset validity established by the producer. SpMV and CG consume that view directly; the current implementation uses uint32 indices and FP32 values, with positive matrix dimensions and a nonempty entry range.
 
 ## Research and engineering
 

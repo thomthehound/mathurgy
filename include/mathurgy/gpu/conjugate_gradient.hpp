@@ -44,21 +44,26 @@ class conjugate_gradient {
     using buffer = decltype(std::declval<Device&>().allocate(4, memory::device));
     Device& device;
     cg_pipelines<Pipeline>& kernels;
-    std::uint32_t rows, entries;
+    using vector = buffer_view<float, buffer>;
+    using matrix_type = csr_view<float, std::uint32_t, buffer>;
+    using range = buffer_range<buffer>;
+    std::uint32_t rows;
     float tolerance_squared;
-    buffer &offsets, &columns, &values, &solution;
+    matrix_type matrix;
+    vector solution;
     buffer residual, direction, product, scalar, state;
     buffer row_args, tile_args, scalar_args;
     sum32<Device> reduction;
 
-    static std::uint32_t extent(std::uint32_t n, float tolerance) {
-        if (!n || n > 65535 || !std::isfinite(tolerance) || tolerance < 0)
+    static std::uint32_t extent(matrix_type a, vector x, float tolerance) {
+        if (!a.rows() || a.rows() > 65535 || a.cols() != a.rows() || x.size() != a.rows() ||
+            !a.nnz() || a.nnz() > 65535u * 256 || !std::isfinite(tolerance) || tolerance < 0)
             throw std::invalid_argument("invalid CG extent or squared tolerance");
-        return n;
+        return static_cast<std::uint32_t>(a.rows());
     }
 
-    void multiply(buffer& input, buffer& output, buffer* arguments = nullptr) {
-        csr_spmv(device, kernels.spmv, rows, rows, entries, offsets, columns, values, input, output, arguments);
+    void multiply(vector input, buffer* arguments = nullptr) {
+        spmv(device, kernels.spmv, matrix, input, view<float>(product, 0, rows), arguments);
     }
 
     void control(std::uint32_t phase) {
@@ -69,12 +74,10 @@ class conjugate_gradient {
     }
 
 public:
-    conjugate_gradient(Device& d, cg_pipelines<Pipeline>& p, std::uint32_t n,
-                       std::uint32_t nnz, float tolerance, buffer& row_offsets,
-                       buffer& column_indices, buffer& coefficients, buffer& x)
-        : device(d), kernels(p), rows(extent(n, tolerance)), entries(nnz),
-          tolerance_squared(tolerance), offsets(row_offsets), columns(column_indices),
-          values(coefficients), solution(x),
+    conjugate_gradient(Device& d, cg_pipelines<Pipeline>& p, matrix_type a,
+                       float tolerance, vector x)
+        : device(d), kernels(p), rows(extent(a, x, tolerance)),
+          tolerance_squared(tolerance), matrix(a), solution(x),
           residual(d.allocate(std::size_t(rows) * 4, memory::device)),
           direction(d.allocate(residual.size(), memory::device)),
           product(d.allocate(residual.size(), memory::device)),
@@ -85,10 +88,10 @@ public:
           scalar_args(d.allocate(sizeof(groups), memory::device, buffer_usage::indirect)),
           reduction(d, rows) {}
 
-    void record_init(buffer& rhs) {
-        if (rhs.size() != residual.size()) throw std::invalid_argument("invalid CG right-hand side");
-        multiply(solution, product);
-        axpby(device, kernels.combine, 1.0f, view<float>(rhs, 0, rows),
+    void record_init(vector rhs) {
+        if (rhs.size() != rows) throw std::invalid_argument("invalid CG right-hand side");
+        multiply(solution);
+        axpby(device, kernels.combine, 1.0f, rhs,
               -1.0f, view<float>(product, 0, rows), view<float>(residual, 0, rows));
         device.copy(residual, direction);
         reduction.record_dot(kernels.dot, kernels.reduce, residual, residual, scalar);
@@ -96,14 +99,14 @@ public:
     }
 
     void record_step() {
-        multiply(direction, product, &row_args);
+        multiply(view<float>(direction, 0, rows), &row_args);
         // At most 256 first-level tiles, followed by one final reduction group.
         buffer* packets[]{&tile_args, &scalar_args};
         const std::span<buffer* const> dot_args(packets, scan_tiles(rows) > 1 ? 2 : 1);
         reduction.record_dot(kernels.dot, kernels.reduce, direction, product, scalar, dot_args);
         control(1);
-        buffer* reads[]{&direction, &product, &state};
-        buffer* writes[]{&solution, &residual};
+        const range reads[]{range(direction), range(product), range(state)},
+                    writes[]{solution.bytes(), range(residual)};
         device.dispatch_indirect(kernels.update, tile_args, reads, writes, {rows, 0, 0, 0});
         reduction.record_dot(kernels.dot, kernels.reduce, residual, residual, scalar, dot_args);
         control(2);
@@ -115,13 +118,13 @@ public:
     // Independently recompute ||b - A*x||^2 in ordinary FP32, without changing
     // the recurrence or its status. Product and reduction scratch are reused.
     // The caller supplies the same RHS and an independent scalar destination.
-    void record_residual_sq(buffer& rhs, buffer& total) {
-        if (rhs.size() != residual.size() || total.size() != 4)
+    void record_residual_sq(vector rhs, vector total) {
+        if (rhs.size() != rows || total.size() != 1)
             throw std::invalid_argument("invalid CG residual buffers");
-        multiply(solution, product);
-        axpby_inplace(device, kernels.combine_inplace, 1.0f, view<float>(rhs, 0, rows),
-                      -1.0f, view<float>(product, 0, rows));
-        reduction.record_dot(kernels.dot, kernels.reduce, product, product, total);
+        multiply(solution);
+        const auto difference = view<float>(product, 0, rows);
+        axpby_inplace(device, kernels.combine_inplace, 1.0f, rhs, -1.0f, difference);
+        reduction.record_dot(kernels.dot, kernels.reduce, difference, difference, total);
     }
 
     // Copy to readback after any recorded batch. The caller must not write it.
@@ -131,7 +134,7 @@ public:
 // Device and pipeline determine the solver type; buffer arguments need not
 // deduce the dependent allocation type.
 template<class Device, class Pipeline, class Buffer>
-conjugate_gradient(Device&, cg_pipelines<Pipeline>&, std::uint32_t, std::uint32_t,
-                   float, Buffer&, Buffer&, Buffer&, Buffer&)
+conjugate_gradient(Device&, cg_pipelines<Pipeline>&, csr_view<float, std::uint32_t, Buffer>,
+                   float, buffer_view<float, Buffer>)
     -> conjugate_gradient<Device, Pipeline>;
 }

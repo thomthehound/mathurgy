@@ -88,12 +88,15 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline>& kernels) {
         auto norm = device.allocate(4, memory::device);
         auto rn = device.allocate(4, memory::readback);
         constexpr float tolerance_squared = 1e-10f;
-        gpu::conjugate_gradient solver(device, kernels, n, static_cast<unsigned>(columns.size()),
-                                       tolerance_squared, o, c, a, x);
+        const gpu::csr_view matrix(n, gpu::view<std::uint32_t>(o, 0, offsets.size()),
+            gpu::view<std::uint32_t>(c, 0, columns.size()), gpu::view<float>(a, 0, coefficients.size()));
+        const auto rhs_view = gpu::view<float>(b, 0, n);
+        const auto norm_view = gpu::view<float>(norm, 0, 1);
+        gpu::conjugate_gradient solver(device, kernels, matrix, tolerance_squared, gpu::view<float>(x, 0, n));
         device.begin();
         device.copy(ho, o); device.copy(hc, c); device.copy(ha, a);
         device.copy(hb, b); device.copy(hx, x);
-        solver.record_init(b);
+        solver.record_init(rhs_view);
         device.submit();
 
         // Record bounded batches without reading convergence or coefficients.
@@ -103,13 +106,13 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline>& kernels) {
             for (unsigned j = first; j < std::min(first + 3, budget); ++j)
                 solver.record_step();
             if (first == 0 && budget > 3)
-                solver.record_residual_sq(b, norm);
+                solver.record_residual_sq(rhs_view, norm_view);
             device.submit();
         }
         float recomputed_squared = 0;
         const auto observe = [&] {
             device.begin();
-            solver.record_residual_sq(b, norm);
+            solver.record_residual_sq(rhs_view, norm_view);
             device.copy(norm, rn);
             device.copy(x, rx); device.copy(solver.status_buffer(), rs);
             device.submit();

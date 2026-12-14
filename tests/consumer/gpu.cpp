@@ -88,8 +88,15 @@ int main(int argc, char** argv) {
         }
         offsets[n] = n;
         gpu::validate_csr(n, n, offsets, columns);
-        auto ho = upload(offsets), hc = upload(columns), hv = upload(values),
-             hr = upload(rhs), hx = upload(x);
+        const auto start = device.storage_alignment() / sizeof(float);
+        const auto guarded = [start](auto data) {
+            using T = typename decltype(data)::value_type;
+            data.insert(data.begin(), start, T{12345});
+            data.push_back(T{12345});
+            return data;
+        };
+        auto ho = upload(guarded(offsets)), hc = upload(guarded(columns)), hv = upload(guarded(values)),
+             hr = upload(guarded(rhs)), hx = upload(guarded(x));
         auto o = device.allocate(ho.size(), memory::device);
         auto c = device.allocate(hc.size(), memory::device);
         auto v = device.allocate(hv.size(), memory::device);
@@ -97,25 +104,29 @@ int main(int argc, char** argv) {
         auto dx = device.allocate(hx.size(), memory::device);
         auto rx = device.allocate(hx.size(), memory::readback);
         auto rs = device.allocate(sizeof(iteration_state), memory::readback);
-        gpu::conjugate_gradient solver(device, cg, n, n, 0.f, o, c, v, dx);
+        const gpu::csr_view matrix(n, gpu::view<std::uint32_t>(o, start, n + 1),
+            gpu::view<std::uint32_t>(c, start, n), gpu::view<float>(v, start, n));
+        const auto rhs_view = gpu::view<float>(r, start, n);
+        gpu::conjugate_gradient solver(device, cg, matrix, 0.f, gpu::view<float>(dx, start, n));
         device.begin();
         device.copy(ho, o); device.copy(hc, c); device.copy(hv, v);
         device.copy(hr, r); device.copy(hx, dx);
-        solver.record_init(r);
+        solver.record_init(rhs_view);
         for (unsigned i = 0; i < 3; ++i) solver.record_step();
-        solver.record_residual_sq(r, total);
+        solver.record_residual_sq(rhs_view, gpu::view<float>(total, 0, 1));
         device.copy(dx, rx);
         device.copy(solver.status_buffer(), rs);
         device.copy(total, read_total);
         device.submit();
         std::array<iteration_state, 1> state{};
+        x.resize(start + n + 1);
         rx.read(std::as_writable_bytes(std::span(x)));
         rs.read(std::as_writable_bytes(std::span(state)));
         read_total.read(std::as_writable_bytes(std::span(observed)));
-        if (x != solution || state[0].status != iteration_status::residual_converged ||
+        if (x != guarded(solution) || state[0].status != iteration_status::residual_converged ||
             state[0].iterations != 1 || state[0].residual_squared != 0 || observed[0] != 0)
             throw std::runtime_error("installed GPU CG mismatch");
-        std::cout << "Installed GPU consumer: exact resident CG passed\n";
+        std::cout << "Installed GPU consumer: exact resident CG with guarded CSR and solution views passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

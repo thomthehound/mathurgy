@@ -106,12 +106,12 @@ auto c = mathurgy::gpu::matrix<float>(c_buffer, {m, n});
 mathurgy::gpu::gemm(device, contraction, a, b, c);
 ```
 
-For repeated sparse solves, create and retain the solver pipeline collection once. The solver borrows it and the resident CSR and solution allocations:
+For sparse computation, a CSR view combines typed row offsets, column indices and values. Its row and entry counts come from those views; the column count is explicit. The producer guarantees valid topology. SpMV and CG consume the same matrix representation without repacking. The current kernels require nonempty FP32 values and uint32 indices.
 
 ```cpp
+mathurgy::gpu::csr_view a(cols, offsets, columns, values);
 auto kernels = mathurgy::gpu::make_cg_pipelines(device, shader_directory);
-mathurgy::gpu::conjugate_gradient solver(device, kernels, rows, nnz,
-    tolerance_squared, offsets, columns, values, x);
+mathurgy::gpu::conjugate_gradient solver(device, kernels, a, tolerance_squared, x);
 
 device.begin();
 solver.record_init(b);

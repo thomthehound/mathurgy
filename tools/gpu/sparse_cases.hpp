@@ -88,8 +88,10 @@ void qualify_sparse(Device& device, Pipeline& iota, Pipeline& network, Pipeline&
             gpu::csr_offsets(device, offsets_kernel, d.rows, n, rows, offsets);
             gpu::gather_uint(device, gather, n, columns, permutation, csr_columns);
             gpu::gather_uint(device, gather, n, coefficients, permutation, csr_values);
-            gpu::csr_spmv(device, spmv, d.rows, d.cols, n, offsets, csr_columns,
-                          csr_values, vector, output);
+            const gpu::csr_view matrix(d.cols, gpu::view<std::uint32_t>(offsets, 0, d.rows + 1),
+                gpu::view<std::uint32_t>(csr_columns, 0, n), gpu::view<float>(csr_values, 0, n));
+            gpu::spmv(device, spmv, matrix, gpu::view<float>(vector, 0, d.cols),
+                      gpu::view<float>(output, 0, d.rows));
             device.copy(offsets, ro); device.copy(csr_columns, rc);
             device.copy(csr_values, rv); device.copy(output, ry); device.copy(permutation, rp);
             device.submit();

@@ -1,9 +1,34 @@
 #pragma once
 #include <mathurgy/gpu/scan.hpp>
 #include <mathurgy/gpu/matrix.hpp>
+#include <mathurgy/gpu/view.hpp>
 #include <span>
 
 namespace mathurgy::gpu {
+
+// Borrowed CSR storage. Row count comes from the offset extent, and nnz
+// from the index/value extents. Offsets are relative to these logical views.
+template<class T, class Index, class Buffer>
+class csr_view {
+    std::size_t column_count;
+    buffer_view<Index, Buffer> row_offsets, column_indices;
+    buffer_view<T, Buffer> coefficients;
+
+public:
+    csr_view(std::size_t cols, buffer_view<Index, Buffer> offsets,
+             buffer_view<Index, Buffer> indices, buffer_view<T, Buffer> values)
+        : column_count(cols), row_offsets(offsets), column_indices(indices), coefficients(values) {
+        if (!offsets.size() || indices.size() != values.size())
+            throw std::invalid_argument("invalid CSR view extents");
+    }
+
+    std::size_t rows() const noexcept { return row_offsets.size() - 1; }
+    std::size_t cols() const noexcept { return column_count; }
+    std::size_t nnz() const noexcept { return coefficients.size(); }
+    auto offsets() const noexcept { return row_offsets; }
+    auto indices() const noexcept { return column_indices; }
+    auto values() const noexcept { return coefficients; }
+};
 
 // Validate topology at ingestion, before uploading immutable CSR storage.
 // Offsets are monotone, begin at zero and end at the index count.
@@ -53,17 +78,16 @@ void csr_offsets(Device& device, Pipeline& pipeline, std::uint32_t rows,
 // the workgroup reduction order is not a correctly rounded dot-product contract.
 // An indirect packet must select the full row grid or zero X groups.
 template<class Device, class Pipeline, class Buffer>
-void csr_spmv(Device& device, Pipeline& pipeline, std::uint32_t rows,
-              std::uint32_t cols, std::uint32_t entries, Buffer& offsets,
-              Buffer& columns, Buffer& coefficients, Buffer& vector, Buffer& output,
-              Buffer* arguments = nullptr) {
-    if (!rows || rows > 65535 || !cols || !entries || entries > 65535u * 256 ||
-        offsets.size() != (std::size_t(rows) + 1) * 4 ||
-        columns.size() != std::size_t(entries) * 4 || coefficients.size() != columns.size() ||
-        vector.size() != std::size_t(cols) * 4 || output.size() != std::size_t(rows) * 4)
-        throw std::invalid_argument("invalid CSR SpMV buffers");
-    Buffer* reads[]{&offsets, &columns, &coefficients, &vector};
-    Buffer* writes[]{&output};
+void spmv(Device& device, Pipeline& pipeline, csr_view<float, std::uint32_t, Buffer> matrix,
+          buffer_view<float, Buffer> x, buffer_view<float, Buffer> y,
+          Buffer* arguments = nullptr) {
+    if (!matrix.rows() || matrix.rows() > 65535 || !matrix.cols() || matrix.cols() > UINT32_MAX ||
+        !matrix.nnz() || matrix.nnz() > 65535u * 256 ||
+        x.size() != matrix.cols() || y.size() != matrix.rows())
+        throw std::invalid_argument("invalid CSR SpMV extent");
+    const auto rows = static_cast<std::uint32_t>(matrix.rows());
+    const buffer_range<Buffer> reads[]{matrix.offsets().bytes(), matrix.indices().bytes(),
+                                      matrix.values().bytes(), x.bytes()}, writes[]{y.bytes()};
     if (arguments) device.dispatch_indirect(pipeline, *arguments, reads, writes, {rows, 0, 0, 0});
     else device.dispatch(pipeline, {rows}, reads, writes, {rows, 0, 0, 0});
 }
