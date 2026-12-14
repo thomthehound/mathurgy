@@ -4,6 +4,7 @@
 #include <mathurgy/vk/runtime.hpp>
 #endif
 #include <mathurgy/gpu/gemm.hpp>
+#include <mathurgy/gpu/complex.hpp>
 #include <mathurgy/gpu/significand_gemm.hpp>
 #include <mathurgy/gpu/storage.hpp>
 #include <mathurgy/gpu/conjugate_gradient.hpp>
@@ -98,6 +99,29 @@ int main(int argc, char** argv) {
             window != std::array{expected[1], expected[2], expected[3]})
             throw std::runtime_error("installed GPU contraction/reduction mismatch");
         std::cout << "Installed GPU consumer: exact dependent pitched GEMM and reduction passed\n";
+
+        {
+            auto product = device.create_pipeline(gpu::kernel::complex_multiply, argv[1]);
+            auto conjugate = device.create_pipeline(gpu::kernel::complex_conjugate, argv[1]);
+            const std::array<complex32,2> x{{{2.f,3.f},{-1.f,2.f}}}, y{{{1.f,-4.f},{3.f,1.f}}};
+            auto hx = upload(x), hy = upload(y);
+            auto dx = gpu::allocate<complex32>(device, 2, memory::device);
+            auto dy = gpu::allocate<complex32>(device, 2, memory::device);
+            auto dz = gpu::allocate<complex32>(device, 2, memory::device);
+            auto out = gpu::allocate<complex32>(device, 2, memory::readback);
+            device.begin();
+            gpu::copy(device, hx.view(), dx.view());
+            gpu::copy(device, hy.view(), dy.view());
+            gpu::multiply(device, product, dx.view(), dy.view(), dz.view());
+            gpu::conjugate(device, conjugate, dz.view(), dx.view());
+            gpu::copy(device, dx.view(), out.view());
+            device.submit();
+            std::array<complex32,2> actual{};
+            out.read(actual);
+            if (actual != std::array<complex32,2>{{{14.f,5.f},{-5.f,-5.f}}})
+                throw std::runtime_error("installed complex arithmetic mismatch");
+        }
+        std::cout << "Installed GPU consumer: dependent complex arithmetic passed\n";
 
         // Full-width signed significands and explicit resident exact results.
         const auto qualify_significands = [&]<unsigned Bits, class T, class R>(T maximum, R positive, R negative) {
