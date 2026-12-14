@@ -5,10 +5,9 @@ RWStructuredBuffer<float> solution : register(u0);
 RWStructuredBuffer<float> residual : register(u1);
 RWStructuredBuffer<float> product : register(u2);
 globallycoherent RWStructuredBuffer<float> residual_partials : register(u3);
-globallycoherent RWStructuredBuffer<float> rho_partials : register(u4);
-globallycoherent RWStructuredBuffer<uint> state : register(u5);
-RWStructuredBuffer<uint> update_args : register(u6);
-globallycoherent RWStructuredBuffer<uint> arrivals : register(u7);
+globallycoherent RWStructuredBuffer<uint> state : register(u4);
+RWStructuredBuffer<uint> update_args : register(u5);
+globallycoherent RWStructuredBuffer<uint> arrivals : register(u6);
 #else
 StructuredBuffer<float> product : register(t1);
 RWStructuredBuffer<float> solution : register(u0);

@@ -11,7 +11,6 @@
 [[vk::binding(6, 0)]] RWStructuredBuffer<float> direction : register(u0);
 [[vk::binding(7, 0)]] RWStructuredBuffer<float> residual : register(u1);
 [[vk::binding(8, 0)]] RWStructuredBuffer<float> residual_partials : register(u2);
-[[vk::binding(9, 0)]] RWStructuredBuffer<float> rho_partials : register(u3);
 #else
 [[vk::binding(5, 0)]] RWStructuredBuffer<float> direction : register(u0);
 [[vk::binding(6, 0)]] RWStructuredBuffer<float> residual : register(u1);
@@ -55,7 +54,7 @@ void main(uint3 group : SV_GroupID,uint3 lane : SV_GroupThreadID)
     {
 #ifdef MATHURGY_PRECONDITIONED
         residual_partials[group.x]=sum.x;
-        rho_partials[group.x]=sum.y;
+        residual_partials[(count+255u)/256u+group.x]=sum.y;
 #else
         residual_partials[group.x]=sum;
 #endif

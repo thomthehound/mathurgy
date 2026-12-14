@@ -97,7 +97,7 @@ class conjugate_gradient {
     Matrix matrix;
     vector solution;
     std::optional<preconditioner_type> preconditioner;
-    enum scratch_slot { residual_slot, direction_slot, product_slot, partials_slot, state_slot, rho_slot };
+    enum scratch_slot { residual_slot, direction_slot, product_slot, partials_slot, state_slot };
     std::vector<buffer> scratch;
     buffer row_args, tile_args;
     std::optional<buffer> arrivals;
@@ -105,10 +105,11 @@ class conjugate_gradient {
     static std::vector<buffer> allocate_scratch(Device& device, std::uint32_t n,
                                                 std::uint32_t tiles, bool preconditioned) {
         const auto vector_bytes = std::size_t(n)*sizeof(float);
-        const auto partial_bytes = std::size_t(tiles)*sizeof(float);
+        // Norm/curvature and optional rho occupy consecutive planes.
+        const auto partial_bytes = std::size_t(tiles)*sizeof(float)*(preconditioned ? 2 : 1);
         const std::array sizes{vector_bytes, vector_bytes, vector_bytes, partial_bytes,
-            sizeof(iteration_state) + (preconditioned ? sizeof(float) : 0), partial_bytes};
-        return device.allocate_group(std::span(sizes).first(preconditioned ? 6 : 5));
+            sizeof(iteration_state) + (preconditioned ? sizeof(float) : 0)};
+        return device.allocate_group(sizes);
     }
 
     static std::uint32_t extent(Matrix a, vector x, float tolerance,
@@ -167,7 +168,7 @@ class conjugate_gradient {
         if (preconditioner) {
             const range reads[]{range(scratch[direction_slot]),preconditioner->inverse.bytes()},
                         writes[]{solution.bytes(),range(scratch[residual_slot]),range(scratch[product_slot]),
-                                 range(scratch[partials_slot]),range(scratch[rho_slot]),
+                                 range(scratch[partials_slot]),
                                  range(scratch[state_slot]),range(tile_args),range(*arrivals)};
             device.dispatch_indirect(completion->update->residual,row_args,reads,writes,params);
         } else {
@@ -186,13 +187,8 @@ class conjugate_gradient {
     void control(std::uint32_t phase) {
         buffer* writes[]{&scratch[state_slot], &row_args, &tile_args};
         const constants params{phase, std::bit_cast<std::uint32_t>(tolerance_squared), matvec_groups, tiles};
-        if (preconditioner) {
-            buffer* reads[]{&scratch[partials_slot], &scratch[rho_slot]};
-            device.dispatch(preconditioner->control, {1}, reads, writes, params);
-        } else {
-            buffer* reads[]{&scratch[partials_slot]};
-            device.dispatch(kernels.control, {1}, reads, writes, params);
-        }
+        buffer* reads[]{&scratch[partials_slot]};
+        device.dispatch(preconditioner ? preconditioner->control : kernels.control, {1}, reads, writes, params);
     }
 
 public:
@@ -219,7 +215,7 @@ public:
                     const range reads[]{matrix.offsets().bytes(),matrix.indices().bytes(),matrix.values().bytes(),
                                         solution.bytes(),rhs.bytes(),preconditioner->inverse.bytes()},
                                 writes[]{range(scratch[direction_slot]),range(scratch[residual_slot]),
-                                         range(scratch[partials_slot]),range(scratch[rho_slot])};
+                                         range(scratch[partials_slot])};
                     device.dispatch(kernels.csr_pcg_init,{tiles},reads,writes,{rows,0,0,0});
                 } else {
                     const range reads[]{matrix.offsets().bytes(),matrix.indices().bytes(),matrix.values().bytes(),
@@ -233,7 +229,7 @@ public:
             multiply(solution);
             if (preconditioner) {
                 const range reads[]{rhs.bytes(), range(scratch[product_slot]), preconditioner->inverse.bytes()},
-                            writes[]{range(scratch[direction_slot]), range(scratch[residual_slot]), range(scratch[partials_slot]), range(scratch[rho_slot])};
+                            writes[]{range(scratch[direction_slot]), range(scratch[residual_slot]), range(scratch[partials_slot])};
                 device.dispatch(preconditioner->init,{tiles},reads,writes,{rows,0,0,0});
             } else {
                 const range reads[]{rhs.bytes(), range(scratch[product_slot])},
@@ -269,7 +265,7 @@ public:
         }
         if (preconditioner) {
             const range reads[]{range(scratch[direction_slot]),preconditioner->inverse.bytes(),range(scratch[state_slot])},
-                        writes[]{solution.bytes(),range(scratch[residual_slot]),range(scratch[product_slot]),range(scratch[partials_slot]),range(scratch[rho_slot])};
+                        writes[]{solution.bytes(),range(scratch[residual_slot]),range(scratch[product_slot]),range(scratch[partials_slot])};
             device.dispatch_indirect(preconditioner->update,tile_args,reads,writes,{rows,0,0,0});
         } else {
             const range reads[]{range(scratch[direction_slot]),range(scratch[product_slot]),range(scratch[state_slot])},
@@ -289,7 +285,8 @@ public:
     void record_residual_sq(vector rhs, vector total) {
         if (rhs.size() != rows || total.size() != 1)
             throw std::invalid_argument("invalid CG residual buffers");
-        const range partial_output[]{tiles == 1 ? total.bytes() : range(scratch[partials_slot])};
+        const auto norm_partials = view<float>(scratch[partials_slot],0,tiles).bytes();
+        const range partial_output[]{tiles == 1 ? total.bytes() : norm_partials};
         if (scalar_csr()) {
             if constexpr (!dense) {
                 const range reads[]{matrix.offsets().bytes(),matrix.indices().bytes(),matrix.values().bytes(),
@@ -302,7 +299,7 @@ public:
             device.dispatch(kernels.squared_distance,{tiles},reads,partial_output,{rows,256,0,0});
         }
         if (tiles > 1)
-            reduce_blocks_32(device,kernels.reduce,tiles,256,range(scratch[partials_slot]),total.bytes());
+            reduce_blocks_32(device,kernels.reduce,tiles,256,norm_partials,total.bytes());
     }
 
     // Copy the public state prefix after any recorded batch. The optional

@@ -43,7 +43,7 @@ int main(int argc, char** argv) {
             auto cg_curvature=device.create_pipeline(read_shader(shaders / "cg_curvature.dxil"),{4,5});
             auto pcg_curvature=device.create_pipeline(read_shader(shaders / "pcg_curvature.dxil"),{4,5});
             auto cg_residual=device.create_pipeline(read_shader(shaders / "cg_residual.dxil"),{2,6});
-            auto pcg_residual=device.create_pipeline(read_shader(shaders / "pcg_residual.dxil"),{2,8});
+            auto pcg_residual=device.create_pipeline(read_shader(shaders / "pcg_residual.dxil"),{2,7});
             auto direction=device.create_pipeline(read_shader(shaders / "cg_completion_direction.dxil"),{2,2});
             using Completion = gpu::cg_completion_pipelines<decltype(cg_curvature)>;
             const Completion cg_partial{cg_curvature,std::nullopt}, pcg_partial{pcg_curvature,std::nullopt};

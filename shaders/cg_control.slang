@@ -1,14 +1,7 @@
 [[vk::binding(0, 0)]] StructuredBuffer<float> scalar_value : register(t0);
-#ifdef MATHURGY_PRECONDITIONED
-[[vk::binding(1, 0)]] StructuredBuffer<float> rho_value : register(t1);
-[[vk::binding(2, 0)]] RWStructuredBuffer<uint> state : register(u0);
-[[vk::binding(3, 0)]] RWStructuredBuffer<uint> row_args : register(u1);
-[[vk::binding(4, 0)]] RWStructuredBuffer<uint> tile_args : register(u2);
-#else
 [[vk::binding(1, 0)]] RWStructuredBuffer<uint> state : register(u0);
 [[vk::binding(2, 0)]] RWStructuredBuffer<uint> row_args : register(u1);
 [[vk::binding(3, 0)]] RWStructuredBuffer<uint> tile_args : register(u2);
-#endif
 [[vk::push_constant]] cbuffer Parameters
 {
     uint phase;
@@ -29,7 +22,7 @@ typealias ReductionValue = Partial;
 Partial load_partial(uint i)
 {
 #ifdef MATHURGY_PRECONDITIONED
-    return float2(scalar_value[i], phase == 1 ? 0.0f : rho_value[i]);
+    return float2(scalar_value[i], phase == 1 ? 0.0f : scalar_value[tiles+i]);
 #else
     return scalar_value[i];
 #endif

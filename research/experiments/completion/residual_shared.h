@@ -19,7 +19,7 @@ void store_partial(uint group,Partial sum)
 {
 #ifdef MATHURGY_PRECONDITIONED
     residual_partials[group]=sum.x;
-    rho_partials[group]=sum.y;
+    residual_partials[tiles+group]=sum.y;
 #else
     residual_partials[group]=sum;
 #endif
@@ -27,7 +27,7 @@ void store_partial(uint group,Partial sum)
 Partial load_partial(uint group)
 {
 #ifdef MATHURGY_PRECONDITIONED
-    return Partial(residual_partials[group],rho_partials[group]);
+    return Partial(residual_partials[group],residual_partials[tiles+group]);
 #else
     return residual_partials[group];
 #endif
