@@ -38,5 +38,9 @@ void main(uint3 id : SV_DispatchThreadID)
     if (wx!=0.0) v+=wx*axis_difference(i,id.x,nx,1,periodic&1,center);
     if (wy!=0.0) v+=wy*axis_difference(i,id.y,ny,input_row,periodic&2,center);
     if (wz!=0.0) v+=wz*axis_difference(i,id.z,nz,input_plane,periodic&4,center);
+#ifdef MATHURGY_DIFFUSION_STEP
+    destination[id.z*output_plane+id.y*output_row+id.x]=center-v;
+#else
     destination[id.z*output_plane+id.y*output_row+id.x]=v;
+#endif
 }

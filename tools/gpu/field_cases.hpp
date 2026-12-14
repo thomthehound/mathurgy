@@ -143,10 +143,97 @@ void qualify_field_cg(Device& device,const std::filesystem::path& shaders) {
 }
 
 template<class Device>
+void qualify_diffusion(Device& device,const std::filesystem::path& shaders) {
+    using gpu::memory;
+    using enum field_boundary;
+    auto step=device.create_pipeline(gpu::kernel::diffuse_step,shaders);
+    constexpr std::array<std::size_t,3> shape{35,9,5};
+    const auto [nx,ny,nz]=shape;
+    const field_layout a{shape,nx+3,(nx+3)*ny+5},b{shape,nx+7,(nx+7)*ny+9};
+    const auto start=std::max<std::size_t>(1,device.storage_alignment()/sizeof(float));
+    constexpr float guard=-12345.f;
+    const auto index=[&](field_layout l,std::size_t x,std::size_t y,std::size_t z) {
+        return start+x+y*l.row_stride+z*l.plane_stride;
+    };
+    std::vector<float> initial(start+a.span_size()+3,guard),seed(start+b.span_size()+5,guard);
+    constexpr double pi=std::numbers::pi_v<double>;
+    constexpr std::array<double,3> amplitude{.5,.25,.125},total{1.,.75,.5};
+    std::array<double,3> decay{};
+    for (unsigned d=0;d<3;++d)
+        decay[d]=2.*(1.-std::cos(2*pi/shape[d]))*total[d];
+    const auto mode=[&](unsigned d,std::size_t q) {
+        return amplitude[d]*std::cos(2*pi*q/shape[d]);
+    };
+    double mass=0.,energy=0.;
+    for (std::size_t z=0;z<nz;++z) for (std::size_t y=0;y<ny;++y)
+        for (std::size_t x=0;x<nx;++x) {
+            const auto v=float(2.+mode(0,x)+mode(1,y)+mode(2,z));
+            initial[index(a,x,y,z)]=v;
+            mass+=v; energy+=(v-2.)*(v-2.);
+        }
+    auto ha=gpu::allocate<float>(device,initial.size(),memory::upload);
+    auto hb=gpu::allocate<float>(device,seed.size(),memory::upload);
+    auto da=gpu::allocate<float>(device,initial.size(),memory::device);
+    auto db=gpu::allocate<float>(device,seed.size(),memory::device);
+    auto ra=gpu::allocate<float>(device,initial.size(),memory::readback);
+    auto rb=gpu::allocate<float>(device,seed.size(),memory::readback);
+    const auto u=gpu::field(da.view(start,a.span_size()),a);
+    const auto v=gpu::field(db.view(start,b.span_size()),b);
+    constexpr std::array<field_boundary,3> boundaries{periodic,periodic,periodic};
+    ha.write(initial); hb.write(seed);
+    double previous=0.;
+    for (unsigned count:{8u,16u,32u}) {
+        const std::array<float,3> alpha{float(total[0]/count),float(total[1]/count),float(total[2]/count)};
+        device.begin();
+        gpu::copy(device,ha.view(),da.view()); gpu::copy(device,hb.view(),db.view());
+        for (unsigned i=0;i<count;++i)
+            gpu::diffuse_step(device,step,i%2?v:u,i%2?u:v,alpha,boundaries);
+        gpu::copy(device,da.view(),ra.view()); gpu::copy(device,db.view(),rb.view());
+        device.submit();
+        auto observed=initial,other=seed; ra.read(observed); rb.read(other);
+        double observed_mass=0.,observed_energy=0.,error=0.;
+        for (std::size_t z=0;z<nz;++z) for (std::size_t y=0;y<ny;++y)
+            for (std::size_t x=0;x<nx;++x) {
+                const std::array<std::size_t,3> q{x,y,z};
+                double semidiscrete=2.,euler=2.,penultimate=2.;
+                for (unsigned d=0;d<3;++d) {
+                    const double m=mode(d,q[d]),factor=1.-decay[d]/count;
+                    semidiscrete+=m*std::exp(-decay[d]);
+                    euler+=m*std::pow(factor,count);
+                    penultimate+=m*std::pow(factor,count-1);
+                }
+                const auto i=index(a,x,y,z),j=index(b,x,y,z);
+                const double value=observed[i],prior=other[j];
+                if (!(std::abs(value-euler)<=5e-6 && std::abs(prior-penultimate)<=5e-6 &&
+                      value>=1.125 && value<=2.875))
+                    throw std::runtime_error("diffusion modal solution or range mismatch");
+                observed_mass+=value; observed_energy+=(value-2.)*(value-2.);
+                error+=(value-semidiscrete)*(value-semidiscrete);
+                observed[i]=guard; other[j]=guard;
+            }
+        auto guards=initial;
+        for (std::size_t z=0;z<nz;++z) for (std::size_t y=0;y<ny;++y)
+            for (std::size_t x=0;x<nx;++x) guards[index(a,x,y,z)]=guard;
+        const double rms=std::sqrt(error/(nx*ny*nz));
+        if (observed!=guards || other!=seed || std::abs(observed_mass-mass)>2e-6*mass ||
+            !(observed_energy<energy) || (previous && !(previous/rms>1.8 && previous/rms<2.3)))
+            throw std::runtime_error("diffusion conservation, guards or temporal convergence mismatch");
+        std::cout << "Periodic diffusion: " << count << " steps, mass drift " << observed_mass-mass
+                  << ", semidiscrete RMS error " << rms << '\n';
+        previous=rms;
+    }
+    bool rejected=false;
+    try { gpu::diffuse_step(device,step,u,v,{.25f,.25f,.125f},boundaries); }
+    catch (const std::invalid_argument&) { rejected=true; }
+    if (!rejected) throw std::runtime_error("unstable diffusion step accepted");
+}
+
+template<class Device>
 void qualify_field(Device& device,const std::filesystem::path& shaders) {
     using gpu::memory;
     using enum field_boundary;
     auto lap=device.create_pipeline(gpu::kernel::negative_laplacian,shaders);
+    auto step=device.create_pipeline(gpu::kernel::diffuse_step,shaders);
     constexpr float guard=-12345.f;
     const auto start=std::max<std::size_t>(1,device.storage_alignment()/sizeof(float));
     constexpr std::array<std::size_t,3> shapes[]{{1,1,1},{2,1,1},{65,1,1},{33,7,1},{35,9,5},{7,3,2}};
@@ -209,9 +296,23 @@ void qualify_field(Device& device,const std::filesystem::path& shaders) {
             // Dyadic operands and weights make this reference exactly representable.
             if (observed!=expected || retained!=source)
                 throw std::runtime_error("field Laplacian or storage guard mismatch");
+            // Exactly representable one-step composition, including exterior flux.
+            for (std::size_t z=0;z<nz;++z)
+                for (std::size_t y=0;y<ny;++y)
+                    for (std::size_t x=0;x<nx;++x) {
+                        const auto i=start+index(a,x,y,z),j=start+index(b,x,y,z);
+                        expected[j]=source[i]-expected[j]*.0625f;
+                    }
+            device.begin();
+            gpu::diffuse_step(device,step,in,out,
+                {weights[0]*.0625f,weights[1]*.0625f,weights[2]*.0625f},boundary);
+            gpu::copy(device,dd.view(),rd.view()); device.submit();
+            rd.read(observed);
+            if (observed!=expected) throw std::runtime_error("field diffusion step or guard mismatch");
         }
     }
     std::cout << "Field Laplacian: pitched extents, boundaries, singleton axes, reuse and guards passed\n";
+    qualify_diffusion(device,shaders);
     qualify_discrete_poisson(device,shaders);
     qualify_field_cg(device,shaders);
 }
