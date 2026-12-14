@@ -310,7 +310,8 @@ access, and reusable coefficients in logical axis order. The signal-side
 contiguous axis uses a local mixed-radix or real plan. The outer axes use
 local mixed-radix plans. The prepared spectrum order is fastest to
 slowest; the inverse reverses the recorded pass sequence. Scaling applies
-independently to each transformed axis. Compact workspace is zero, one
+independently to each transformed axis. Singleton outer axes require no
+FFT or permutation dispatch. Compact workspace is zero, one
 or two arrays depending on the pass count. Rank has no fixed maximum;
 the supported axis lengths, shader index range and native dispatch
 extents bound executable grids. Qualification uses ranks 1, 2, 3, 4 and

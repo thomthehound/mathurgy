@@ -59,22 +59,26 @@ public:
         for (std::size_t i=0;i<axes.size();++i) {
             const auto n=axes[i].length;
             populations/=n;
+            const auto access=axes[i].access;
+            if (access==fft_axis_access::transposed) order.insert(order.begin(),i+1);
+            else if (access==fft_axis_access::strided) order.push_back(i+1);
+            else throw std::invalid_argument("invalid Fourier axis access");
+            // A singleton axis changes neither values nor physical storage.
+            if (n==1) continue;
             const row_major_layout columns{product(populations,n),inner};
             const row_major_layout rows{product(populations,inner),n};
-            if (axes[i].access==fft_axis_access::transposed) {
+            if (access==fft_axis_access::transposed) {
                 if (rows.rows>65535 || populations>65535)
                     throw std::length_error("transposed Fourier population exceeds dispatch extent");
                 schedule.push_back({operation::transpose,i+1,columns,rows,static_cast<std::uint32_t>(populations)});
                 schedule.push_back({operation::rows,i+1,rows,rows,0});
-                order.insert(order.begin(),i+1);
                 spectrum=rows;
-            } else if (axes[i].access==fft_axis_access::strided) {
+            } else {
                 if (populations>65535 || inner>65535)
                     throw std::length_error("strided Fourier population exceeds dispatch extent");
                 schedule.push_back({operation::columns,i+1,columns,columns,0});
-                order.push_back(i+1);
                 spectrum=columns;
-            } else throw std::invalid_argument("invalid Fourier axis access");
+            }
             inner=product(inner,n);
         }
     }
@@ -112,7 +116,8 @@ void fft_grid(Device& device, Pipeline& contiguous, Pipeline& rows, Pipeline& co
     const auto signal=plan.signal_layout(), spectrum=plan.spectrum_layout(), packed=plan.packed_layout();
     const auto a=input.layout(), b=output.layout();
     const auto expected_input=forward?signal:spectrum, expected_output=forward?spectrum:signal;
-    const auto passes=plan.passes(), axes=plan.outer_plans();
+    const auto passes=plan.passes();
+    const auto axes=plan.outer_plans();
     if (a.rows!=expected_input.rows || a.cols!=expected_input.cols ||
         b.rows!=expected_output.rows || b.cols!=expected_output.cols ||
         coefficients.size()!=axes.size()+1 || workspace.size()!=plan.workspace_count())

@@ -573,8 +573,8 @@ void exercise_fourier_grid(Device& device,const std::filesystem::path& shaders,
     using RootView=decltype(std::declval<RootStorage&>().view());
     std::vector<RootStorage> host_roots,roots;
     host_roots.reserve(rank); roots.reserve(rank);
-    for (auto n:lengths) {
-        const auto table=mathurgy::detail::fft_full_roots(n);
+    for (std::size_t a=0;a<rank;++a) {
+        const auto table=a==0?X(nx).coefficients():mixed_radix_fft_plan(lengths[a]).coefficients();
         host_roots.push_back(gpu::allocate<complex32>(device,table.size(),memory::upload));
         roots.push_back(gpu::allocate<complex32>(device,table.size(),memory::device));
         host_roots.back().write(table);
@@ -593,13 +593,18 @@ void exercise_fourier_grid(Device& device,const std::filesystem::path& shaders,
     for (unsigned schedule:schedules) {
         std::vector<gpu::fft_grid_axis> axes;
         std::vector<std::size_t> expected_order{0};
+        std::size_t expected_passes=0;
         for (std::size_t a=1;a<rank;++a) {
             const bool permuted=(schedule&(1u<<(a-1)))!=0;
             axes.push_back({lengths[a],permuted?gpu::fft_axis_access::transposed:gpu::fft_axis_access::strided});
             if (permuted) expected_order.insert(expected_order.begin(),a);
             else expected_order.push_back(a);
+            if (lengths[a]!=1) expected_passes+=permuted?2:1;
         }
         const gpu::fft_grid_plan<X> plan(X(nx),axes,batches);
+        if (plan.passes().size()!=expected_passes ||
+            plan.workspace_count()!=std::min<std::size_t>(2,expected_passes))
+            throw std::runtime_error("Fourier grid pass or workspace count mismatch");
         if (!std::equal(expected_order.begin(),expected_order.end(),plan.spectrum_order().begin(),plan.spectrum_order().end()))
             throw std::runtime_error("Fourier grid physical order mismatch");
         const auto physical=plan.spectrum_layout();
