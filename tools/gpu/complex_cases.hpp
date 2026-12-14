@@ -100,6 +100,129 @@ void qualify_complex_reductions(Device& device, const std::filesystem::path& sha
 }
 
 template<class Device>
+void qualify_complex_matrices(Device& device, const std::filesystem::path& shaders) {
+    using gpu::memory;
+    using gpu::matrix_op;
+    auto gemm=device.create_pipeline(gpu::kernel::complex_gemm,shaders);
+    auto gemv=device.create_pipeline(gpu::kernel::complex_gemv,shaders);
+    auto zero=device.create_pipeline(gpu::kernel::complex_zero,shaders);
+    constexpr std::array ops{matrix_op::none,matrix_op::transpose,matrix_op::adjoint};
+    constexpr complex32 guard{-12345.f,98765.f};
+    const auto start=std::max<std::size_t>(1,device.storage_alignment()/sizeof(complex32));
+    const auto wide=[](complex32 z){ return std::complex<double>(z.real,z.imag); };
+    const auto physical=[](unsigned rows,unsigned cols,matrix_op op,unsigned padding) {
+        if (op!=matrix_op::none) std::swap(rows,cols);
+        return row_major_layout{rows,cols,cols+padding};
+    };
+    const auto stage=[&](const auto& values,memory kind) {
+        auto storage=gpu::allocate<complex32>(device,values.size(),kind);
+        if (kind==memory::upload) storage.write(values);
+        return storage;
+    };
+    struct test { gpu::dimensions d; bool exact; unsigned padding; };
+    constexpr std::array cases{
+        test{{1,1,1},true,0}, test{{17,33,19},true,3}, test{{33,17,96},true,5},
+        test{{37,96,384},false,3}, test{{5,7,0},true,3},
+        test{{0,7,5},true,3}, test{{5,0,7},true,3}
+    };
+    for (const auto& [d,exact,padding]:cases) {
+        const auto values=[&](row_major_layout l,unsigned seed) {
+            std::vector<complex32> v(start+l.span_size()+3,guard);
+            for (std::size_t r=0; r<l.rows; ++r)
+                for (std::size_t c=0; c<l.cols; ++c) {
+                    const auto i=r*l.cols+c;
+                    const auto denom=exact?16.f:11.f;
+                    v[start+r*l.row_stride+c]={
+                        float(int((i*7+seed)%15)-7)/denom,
+                        float(int((i*11+seed+3)%15)-7)/denom};
+                }
+            return v;
+        };
+        const auto at=[&](const auto& v,row_major_layout l,matrix_op op,unsigned r,unsigned c) {
+            if (op!=matrix_op::none) std::swap(r,c);
+            const auto z=wide(v[start+r*l.row_stride+c]);
+            return op==matrix_op::adjoint?std::conj(z):z;
+        };
+        const auto check=[&](const auto& actual,const auto& expected,const auto& bounds) {
+            for (std::size_t i=0; i<actual.size(); ++i) {
+                const auto error=wide(actual[i])-expected[i];
+                if (!std::isfinite(error.real()) || !std::isfinite(error.imag()) ||
+                    std::abs(error.real())>bounds[i] || std::abs(error.imag())>bounds[i])
+                    throw std::runtime_error("complex matrix contraction or guard mismatch");
+            }
+        };
+        const auto tol=[&](unsigned k,double magnitude) {
+            return exact?0.0:(2.0*k+8.0)*std::numeric_limits<float>::epsilon()*magnitude;
+        };
+        for (const auto oa:ops) for (const auto ob:ops) {
+            const auto al=physical(d.rows,d.inner,oa,padding),
+                       bl=physical(d.inner,d.cols,ob,padding?padding+2:0),
+                       cl=physical(d.rows,d.cols,matrix_op::none,padding?padding+4:0);
+            const auto a=values(al,1), b=values(bl,5);
+            const auto x=values({1,d.inner},9), z=values({1,d.cols},12);
+            std::vector<complex32> c(start+cl.span_size()+3,guard), y(start+d.rows+3,guard);
+            std::vector<std::complex<double>> cr(c.size(),wide(guard)),
+                yr(y.size(),wide(guard)), zr(yr);
+            std::vector<double> cb(c.size()), yb(y.size()), zb(y.size());
+            for (unsigned r=0; r<d.rows; ++r) {
+                std::complex<double> v{}; double mag=0;
+                for (unsigned k=0; k<d.inner; ++k) {
+                    const auto t=at(a,al,oa,r,k), w=wide(x[start+k]);
+                    v+=t*w; mag+=std::abs(t)*std::abs(w);
+                }
+                yr[start+r]=v; yb[start+r]=tol(d.inner,mag);
+                for (unsigned col=0; col<d.cols; ++col) {
+                    std::complex<double> sum{}; double magnitude=0;
+                    for (unsigned k=0; k<d.inner; ++k) {
+                        const auto t=at(a,al,oa,r,k), w=at(b,bl,ob,k,col);
+                        sum+=t*w; magnitude+=std::abs(t)*std::abs(w);
+                    }
+                    const auto i=start+r*cl.row_stride+col;
+                    cr[i]=sum; cb[i]=tol(d.inner,magnitude);
+                }
+                std::complex<double> chain{}; double chain_mag=0, propagated=0;
+                for (unsigned col=0; col<d.cols; ++col) {
+                    const auto i=start+r*cl.row_stride+col;
+                    const auto w=wide(z[start+col]);
+                    chain+=cr[i]*w; chain_mag+=std::abs(cr[i])*std::abs(w);
+                    propagated+=2*cb[i]*std::abs(w);
+                }
+                zr[start+r]=chain;
+                zb[start+r]=propagated+tol(d.cols,chain_mag+propagated);
+            }
+
+            auto ha=stage(a,memory::upload), hb=stage(b,memory::upload),
+                 hx=stage(x,memory::upload), hz=stage(z,memory::upload),
+                 hc=stage(c,memory::upload), hy=stage(y,memory::upload);
+            auto da=stage(a,memory::device), db=stage(b,memory::device),
+                 dx=stage(x,memory::device), dz=stage(z,memory::device),
+                 dc=stage(c,memory::device), dy=stage(y,memory::device);
+            auto rc=stage(c,memory::readback), ry=stage(y,memory::readback),
+                 rz=stage(y,memory::readback);
+            device.begin();
+            gpu::copy(device,ha.view(),da.view()); gpu::copy(device,hb.view(),db.view());
+            gpu::copy(device,hx.view(),dx.view()); gpu::copy(device,hz.view(),dz.view());
+            gpu::copy(device,hc.view(),dc.view()); gpu::copy(device,hy.view(),dy.view());
+            gpu::gemm(device,gemm,zero,da.matrix(al,start),db.matrix(bl,start),
+                      dc.matrix(cl,start),oa,ob);
+            gpu::gemv(device,gemv,zero,da.matrix(al,start),dx.view(start,d.inner),
+                      dy.view(start,d.rows),oa);
+            gpu::copy(device,dy.view(),ry.view());
+            gpu::copy(device,hy.view(),dy.view());
+            gpu::gemv(device,gemv,zero,dc.matrix(cl,start),dz.view(start,d.cols),
+                      dy.view(start,d.rows));
+            gpu::copy(device,dy.view(),rz.view()); gpu::copy(device,dc.view(),rc.view());
+            device.submit();
+            rc.read(c); ry.read(y);
+            check(c,cr,cb); check(y,yr,yb);
+            rz.read(y); check(y,zr,zb);
+        }
+        std::cout << "Complex GEMM/GEMV: " << d.rows << "x" << d.cols << "x" << d.inner
+                  << ", pitched normal/transpose/adjoint and dependent results passed\n";
+    }
+}
+
+template<class Device>
 void qualify_complex(Device& device, const std::filesystem::path& shaders) {
     using gpu::memory;
     auto add = device.create_pipeline(gpu::kernel::complex_add, shaders);
@@ -191,5 +314,6 @@ void qualify_complex(Device& device, const std::filesystem::path& shaders) {
         std::cout << "Resident complex FP32: " << n << " elements, dependent arithmetic and guards passed\n";
     }
     qualify_complex_reductions(device, shaders);
+    qualify_complex_matrices(device, shaders);
 }
 }

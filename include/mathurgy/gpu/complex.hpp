@@ -1,7 +1,6 @@
 #pragma once
 #include <mathurgy/core/complex.hpp>
-#include <mathurgy/gpu/runtime.hpp>
-#include <mathurgy/gpu/view.hpp>
+#include <mathurgy/gpu/gemm.hpp>
 #include <bit>
 #include <stdexcept>
 
@@ -73,6 +72,69 @@ template<class Device, class Pipeline, class Buffer>
 void scale(Device& device, Pipeline& pipeline, complex32 factor, buffer_view<complex32, Buffer> x,
            buffer_view<complex32, Buffer> output) {
     detail::complex_unary(device, pipeline, factor, x, output);
+}
+
+// C = op(A)*op(B), with independent physical pitches. Transpose and adjoint
+// change the loads; no operand conversion, temporary storage or allocation.
+// Ordinary complex FP32 products and accumulation, contraction permitted.
+// The zero pipeline writes the identity for an empty inner dimension.
+template<class Device, class Pipeline, class Buffer>
+void gemm(Device& device, Pipeline& pipeline, Pipeline& zero,
+          matrix_view<complex32,Buffer> a, matrix_view<complex32,Buffer> b,
+          matrix_view<complex32,Buffer> c,
+          matrix_op op_a = matrix_op::none, matrix_op op_b = matrix_op::none) {
+    const auto al=a.layout(), bl=b.layout(), cl=c.layout();
+    const bool ta=op_a!=matrix_op::none, tb=op_b!=matrix_op::none;
+    const auto m=ta?al.cols:al.rows, k=ta?al.rows:al.cols, n=tb?bl.rows:bl.cols;
+    if (k!=(tb?bl.cols:bl.rows) || cl.rows!=m || cl.cols!=n ||
+        m>UINT32_MAX || n>UINT32_MAX || k>UINT32_MAX)
+        throw std::invalid_argument("invalid complex GEMM shape");
+    if (!m || !n) return;
+    validate_matrix_indexing(c);
+    const auto pitch=static_cast<std::uint32_t>(cl.row_stride);
+    if (!k) {
+        detail::fill_words(device,zero,c.bytes(),static_cast<std::uint32_t>(m*n),0,
+                           pitch==n?0u:static_cast<std::uint32_t>(n),pitch);
+        return;
+    }
+    const dimensions d{static_cast<std::uint32_t>(m),static_cast<std::uint32_t>(n),
+                       static_cast<std::uint32_t>(k)};
+    constexpr unsigned tile=specification(kernel::complex_gemm).dxil_tile;
+    static_assert(tile==specification(kernel::complex_gemm).spirv_tile);
+    if (!valid_dispatch(d,tile)) throw std::invalid_argument("invalid complex GEMM dispatch extent");
+    validate_matrix_indexing(a); validate_matrix_indexing(b);
+    const auto ar=static_cast<std::uint32_t>(al.row_stride), br=static_cast<std::uint32_t>(bl.row_stride);
+    const buffer_range<Buffer> reads[]{a.bytes(),b.bytes()}, writes[]{c.bytes()};
+    device.dispatch(pipeline,{(d.cols+tile-1)/tile,(d.rows+tile-1)/tile},reads,writes,
+                    {d.rows,d.cols,d.inner,ta?1u:ar,ta?ar:1u,tb?1u:br,tb?br:1u,pitch,
+                     op_a==matrix_op::adjoint?0x80000000u:0u,
+                     op_b==matrix_op::adjoint?0x80000000u:0u,0,0});
+}
+
+// y = op(A)*x. Transposed physical columns share coalesced loads across
+// lanes; the adjoint additionally conjugates each matrix value at load.
+template<class Device, class Pipeline, class Buffer>
+void gemv(Device& device, Pipeline& pipeline, Pipeline& zero,
+          matrix_view<complex32,Buffer> a, buffer_view<complex32,Buffer> x,
+          buffer_view<complex32,Buffer> y, matrix_op op = matrix_op::none) {
+    const auto l=a.layout();
+    const bool transposed=op!=matrix_op::none;
+    const auto rows=transposed?l.cols:l.rows, inner=transposed?l.rows:l.cols;
+    if (x.size()!=inner || y.size()!=rows || rows>65535 || inner>UINT32_MAX)
+        throw std::invalid_argument("invalid complex GEMV shape");
+    if (!rows) return;
+    const auto outputs=static_cast<std::uint32_t>(rows);
+    if (!inner) {
+        detail::fill_words(device,zero,y.bytes(),outputs,0);
+        return;
+    }
+    validate_matrix_indexing(a);
+    const auto pitch=static_cast<std::uint32_t>(l.row_stride);
+    const buffer_range<Buffer> reads[]{a.bytes(),x.bytes()}, writes[]{y.bytes()};
+    const auto groups=transposed&&pitch>1?(outputs+15)/16:outputs;
+    device.dispatch(pipeline,{groups},reads,writes,
+                    {outputs,static_cast<std::uint32_t>(inner),transposed?1u:pitch,
+                     transposed?pitch:1u,op==matrix_op::adjoint?0x80000000u:0u,0,0,0});
 }
 
 }

@@ -43,7 +43,8 @@ auto make_gemm_pipelines(Device& device, const std::filesystem::path& shaders, P
                                           device.create_pipeline(strided, shaders), fill};
 }
 
-enum class matrix_op { none, transpose };
+// Adjoint and transpose coincide for real operands.
+enum class matrix_op { none, transpose, adjoint };
 
 // C = op(A)*op(B), directly over row-major physical storage. Transposition
 // changes indexing, not storage. Compact untransposed operands select the
@@ -54,7 +55,7 @@ void gemm(Device& device, gemm_pipelines<Pipeline, Tile>& pipelines, matrix_view
           matrix_view<float, Buffer> b, matrix_view<float, Buffer> c,
           matrix_op op_a = matrix_op::none, matrix_op op_b = matrix_op::none) {
     const auto al = a.layout(), bl = b.layout(), cl = c.layout();
-    const bool ta = op_a == matrix_op::transpose, tb = op_b == matrix_op::transpose;
+    const bool ta = op_a != matrix_op::none, tb = op_b != matrix_op::none;
     const auto m = ta ? al.cols : al.rows, k = ta ? al.rows : al.cols;
     const auto n = tb ? bl.rows : bl.cols;
     if (k != (tb ? bl.cols : bl.rows) || cl.rows != m || cl.cols != n ||
@@ -95,7 +96,7 @@ void gemv(Device& device, Pipeline& pipeline, Pipeline& fill,
           buffer_view<float, Buffer> y, matrix_op op = matrix_op::none,
           Buffer* arguments = nullptr) {
     const auto l = a.layout();
-    const bool transpose = op == matrix_op::transpose;
+    const bool transpose = op != matrix_op::none;
     const auto rows = transpose ? l.cols : l.rows;
     const auto inner = transpose ? l.rows : l.cols;
     if (x.size() != inner || y.size() != rows || rows > 65535 ||
