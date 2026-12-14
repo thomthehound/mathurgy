@@ -163,6 +163,10 @@ device.submit();
 
 The collection owns the recurrence pipelines; multiple solvers and other operations can share them. Dense matrices use a pitched matrix view and the `gemv_fp32` pipeline instead. Optional Jacobi preconditioning borrows a resident positive inverse diagonal and the `vector_multiply_fp32` and `pcg_control` pipelines. The caller retains the collection, borrowed pipelines, buffers and solver through completion. See the installed consumer fixture for upload, readback and convergence checks.
 
+The direct solver interface in `mathurgy/gpu/direct_solve.hpp` provides in-place lower Cholesky factorization, repeated SPD solves using the resident factor, and standalone lower/upper triangular solves with optional transposition. Both factor and RHS accept independent row pitches. A resident `uint32_t` status reports the first invalid pivot; `gpu::no_invalid_pivot` denotes success. Failed factorization does not regularize the input and suppresses subsequent solves using that status.
+
+The reusable CSR transpose interface in `mathurgy/gpu/csr_transpose.hpp` prepares transposed topology and a stable value permutation separately from numerical updates. Sorting workspace can be released after preparation completes. Values can be refreshed without repeating the sort.
+
 ## Physical GPU qualification
 
 From a Windows x64 developer shell with Vulkan 1.4 SDK and Slang available:

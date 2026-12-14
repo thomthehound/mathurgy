@@ -7,6 +7,7 @@
 #include <mathurgy/gpu/significand_gemm.hpp>
 #include <mathurgy/gpu/storage.hpp>
 #include <mathurgy/gpu/conjugate_gradient.hpp>
+#include <mathurgy/gpu/direct_solve.hpp>
 #include <mathurgy/gpu/reduction.hpp>
 #include <array>
 #include <charconv>
@@ -226,6 +227,37 @@ int main(int argc, char** argv) {
             state[0].iterations != 1 || state[0].residual_squared != 0 || observed[0] != 0)
             throw std::runtime_error("installed GPU CG mismatch");
         std::cout << "Installed GPU consumer: exact resident CG with guarded CSR and solution views passed\n";
+
+        // A lower-triangle SPD input and two independently pitched RHS columns.
+        const std::array<float,5> spd{4.f,12345.f,12345.f,2.f,5.f};
+        const std::array<float,5> right{8.f,-4.f,12345.f,12.f,6.f};
+        const std::array<float,5> expected_factor{2.f,12345.f,12345.f,1.f,2.f};
+        const std::array<float,5> expected_solution{1.f,-2.f,12345.f,2.f,2.f};
+        auto h_factor = upload(spd), h_rhs = upload(right);
+        auto factor = gpu::allocate<float>(device,spd.size(),memory::device);
+        auto direct_rhs = gpu::allocate<float>(device,right.size(),memory::device);
+        auto read_factor = gpu::allocate<float>(device,spd.size(),memory::readback);
+        auto read_rhs = gpu::allocate<float>(device,right.size(),memory::readback);
+        auto direct_status = gpu::allocate<std::uint32_t>(device,1,memory::device);
+        auto read_status = gpu::allocate<std::uint32_t>(device,1,memory::readback);
+        auto cholesky = gpu::make_cholesky_pipelines(device,argv[1],fill);
+        auto triangular = gpu::make_triangular_pipelines(device,argv[1],fill);
+        device.begin();
+        gpu::copy(device,h_factor.view(),factor.view());
+        gpu::copy(device,h_rhs.view(),direct_rhs.view());
+        gpu::cholesky_factor(device,cholesky,factor.matrix({2,2,3}),direct_status.view());
+        gpu::cholesky_solve(device,triangular,factor.matrix({2,2,3}),direct_rhs.matrix({2,2,3}),direct_status.view());
+        gpu::copy(device,factor.view(),read_factor.view());
+        gpu::copy(device,direct_rhs.view(),read_rhs.view());
+        gpu::copy(device,direct_status.view(),read_status.view());
+        device.submit();
+        std::array<float,5> observed_factor{}, observed_solution{};
+        std::array<std::uint32_t,1> observed_status{};
+        read_factor.read(observed_factor); read_rhs.read(observed_solution); read_status.read(observed_status);
+        if (observed_status[0]!=gpu::no_invalid_pivot || observed_factor!=expected_factor ||
+            observed_solution!=expected_solution)
+            throw std::runtime_error("installed GPU direct solve mismatch");
+        std::cout << "Installed GPU consumer: exact resident Cholesky and triangular solves passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

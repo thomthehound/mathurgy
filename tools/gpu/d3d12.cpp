@@ -3,6 +3,7 @@
 #include "view_cases.hpp"
 #include "layout_cases.hpp"
 #include "linear_algebra_cases.hpp"
+#include "direct_solve_cases.hpp"
 #include "allocation_cases.hpp"
 #include "vector_cases.hpp"
 #include "cg_cases.hpp"
@@ -197,6 +198,7 @@ int main(int argc, char** argv) {
         qualify_vector(device, combine, update, resident_combine, resident_update, fp32_dot, fp32_reduce, fill);
         qualify_cg(device, cg, spmv, gemv);
         qualify_pcg(device, shaders, cg, spmv, gemv);
+        qualify_direct_solve(device, shaders, fill);
         qualify_graph(device, contraction, affine, activation, residual, mean);
         auto rms = device.create_pipeline(gpu::kernel::masked_rms, shaders);
         auto rms_final = device.create_pipeline(gpu::kernel::masked_rms_final, shaders);
