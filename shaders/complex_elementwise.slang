@@ -12,10 +12,7 @@
     uint padding;
 };
 
-float2 complex_product(float2 a, float2 b)
-{
-    return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
-}
+#include "complex_arithmetic.slangh"
 
 [shader("compute")]
 [numthreads(256, 1, 1)]

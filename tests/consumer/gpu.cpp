@@ -109,17 +109,26 @@ int main(int argc, char** argv) {
             auto dy = gpu::allocate<complex32>(device, 2, memory::device);
             auto dz = gpu::allocate<complex32>(device, 2, memory::device);
             auto out = gpu::allocate<complex32>(device, 2, memory::readback);
+            auto reductions = gpu::make_complex_sum_pipelines(device, argv[1], fill);
+            gpu::complex_sum complex_reduce(device,2);
+            auto inner = gpu::allocate<complex32>(device,1,memory::device);
+            auto read_inner = gpu::allocate<complex32>(device,1,memory::readback);
             device.begin();
             gpu::copy(device, hx.view(), dx.view());
             gpu::copy(device, hy.view(), dy.view());
             gpu::multiply(device, product, dx.view(), dy.view(), dz.view());
             gpu::conjugate(device, conjugate, dz.view(), dx.view());
+            complex_reduce.record_dotc(reductions, dx.view(), dz.view(), inner.view());
+            gpu::copy(device, inner.view(), read_inner.view());
             gpu::copy(device, dx.view(), out.view());
             device.submit();
             std::array<complex32,2> actual{};
             out.read(actual);
-            if (actual != std::array<complex32,2>{{{14.f,5.f},{-5.f,-5.f}}})
-                throw std::runtime_error("installed complex arithmetic mismatch");
+            std::array<complex32,1> observed{};
+            read_inner.read(observed);
+            if (actual != std::array<complex32,2>{{{14.f,5.f},{-5.f,-5.f}}} ||
+                observed[0] != complex32{171.f,-190.f})
+                throw std::runtime_error("installed complex arithmetic or Hermitian product mismatch");
         }
         std::cout << "Installed GPU consumer: dependent complex arithmetic passed\n";
 
