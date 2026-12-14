@@ -1,0 +1,32 @@
+// Each invocation owns disjoint butterfly pairs at a given stage.
+groupshared float2 values[1024];
+
+float2 fft_root(uint index, uint length, uint conjugate_root)
+{
+    // The table stores one half circle. Local butterflies use only that
+    // half; the cross-factor twiddle can use either half.
+    uint half_length=length/2;
+    bool negate=index>=half_length && length>1;
+    float2 w=roots[negate?index-half_length:index];
+    if (negate) w=-w;
+    w.y=asfloat(asuint(w.y)^conjugate_root);
+    return w;
+}
+
+void fft_butterflies(uint lane, uint local_length, uint length, uint conjugate_root)
+{
+    GroupMemoryBarrierWithGroupSync();
+    for (uint width=2;width<=local_length;width*=2)
+    {
+        uint half_width=width/2;
+        for (uint i=lane;i<local_length/2;i+=128)
+        {
+            uint j=i%half_width, a=(i/half_width)*width+j, b=a+half_width;
+            float2 w=fft_root(j*(length/width),length,conjugate_root);
+            float2 u=values[a], v=complex_product(values[b],w);
+            values[a]=u+v;
+            values[b]=u-v;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+}

@@ -25,7 +25,9 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 ## T2 — Fourier transforms
 
 - [ ] Explicit direction, normalization, length, batch count, layout, scratch, and aliasing contracts. Prepare reusable coefficients and schedules independently of invocation storage.
-- [ ] Workgroup-resident and larger staged complex 1D transforms; qualify non-power-of-two composite and prime lengths through explicit algorithms. Compare local radix, staged and convolution-based schedules on relevant shapes.
+- [x] Workgroup-resident radix-2 complex transforms through length 1024.
+- [ ] Qualify staged radix-2 complex transforms through length 1048576; compare local and staged schedules and measure workspace/pass costs.
+- [ ] Qualify non-power-of-two composite and prime lengths through explicit algorithms. Compare mixed-radix and convolution-based schedules on relevant shapes.
 - [ ] Real-to-complex and complex-to-real transforms with explicit Hermitian packing and odd/even lengths. Support batched/pitched operands without compulsory whole-array conversion.
 - [ ] Compose independent axis transforms for 2D and 3D with explicit striding, transpose and workspace decisions. Include rectangular grids and batches. Avoid materializing intermediate permutations when a profitable native schedule can consume the existing layout.
 - [ ] Qualify direct DFT agreement, impulse and frequency fixtures, round trip, Parseval, conjugate symmetry, normalization, nontrivial pitches and repeat invocation. Measure coefficient preparation, transform throughput, global passes and workspace.
