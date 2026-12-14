@@ -229,7 +229,8 @@ void fft_bluestein_staged(Device& device, Pipeline& prepare, Pipeline& product, 
 // pass, spectral multiplication into the forward second pass, and
 // truncation/chirp/normalization into the inverse second pass. The two
 // compact work arrays have the same layout as the unfused schedule.
-template<class Device, class Pipeline, class Buffer>
+// Tile=4 uses the corresponding tiled pipelines for all four passes.
+template<unsigned Tile=1, class Device, class Pipeline, class Buffer>
 void fft_bluestein_fused(Device& device, Pipeline& prepare_first, Pipeline& product_second,
                          Pipeline& first, Pipeline& finish_second, const bluestein_fft_plan& plan,
                          buffer_view<complex32,Buffer> chirp, buffer_view<complex32,Buffer> roots,
@@ -239,7 +240,11 @@ void fft_bluestein_fused(Device& device, Pipeline& prepare_first, Pipeline& prod
                          fft_direction direction, fft_normalization normalization) {
     const auto a=input.layout(), b=output.layout();
     const auto convolution=plan.convolution_plan();
+    static_assert(Tile==1 || Tile==4);
     const auto f=fft_staged_factors(convolution);
+    if constexpr (Tile==4) {
+        if (f.first<4) throw std::invalid_argument("tiled Bluestein requires factors of at least four");
+    }
     const auto n=plan.length(), m=convolution.length();
     const auto w=work.layout(), t=scratch.layout();
     if (a.cols!=n || b.cols!=n || a.rows!=b.rows || a.rows>65535 ||
@@ -255,17 +260,17 @@ void fft_bluestein_fused(Device& device, Pipeline& prepare_first, Pipeline& prod
     const auto scale=std::bit_cast<std::uint32_t>(plan.scale(normalization)/float(m));
     const buffer_range<Buffer> pre_reads[]{input.bytes(),roots.bytes(),chirp.bytes()};
     const buffer_range<Buffer> work_write[]{work.bytes()}, scratch_write[]{scratch.bytes()};
-    device.dispatch(prepare_first,{f.first,batches},pre_reads,work_write,
+    device.dispatch(prepare_first,{f.first/Tile,batches},pre_reads,work_write,
                     {m,f.first,f.second,static_cast<std::uint32_t>(a.row_stride),m,sign,0,n});
     const buffer_range<Buffer> product_reads[]{work.bytes(),roots.bytes(),spectrum.bytes()};
-    device.dispatch(product_second,{f.second,batches},product_reads,scratch_write,
+    device.dispatch(product_second,{f.second/Tile,batches},product_reads,scratch_write,
                     {m,f.first,f.second,m,m,0,0,0});
     const buffer_range<Buffer> inverse_reads[]{scratch.bytes(),roots.bytes()};
-    device.dispatch(first,{f.first,batches},inverse_reads,work_write,
+    device.dispatch(first,{f.first/Tile,batches},inverse_reads,work_write,
                     {m,f.first,f.second,m,m,0x80000000u,0,0});
     const buffer_range<Buffer> post_reads[]{work.bytes(),roots.bytes(),chirp.bytes()};
     const buffer_range<Buffer> post_writes[]{output.bytes()};
-    device.dispatch(finish_second,{f.second,batches},post_reads,post_writes,
+    device.dispatch(finish_second,{f.second/Tile,batches},post_reads,post_writes,
                     {m,f.first,f.second,m,static_cast<std::uint32_t>(b.row_stride),sign,scale,n});
 }
 

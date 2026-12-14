@@ -674,3 +674,21 @@ Same-length Bluestein GPU execution (µs), local / seven-pass staged:
 | 512 x 64 | 16.16 / 51.00 | 10.84 / 36.20 |
 
 At length 509 x 1, complete submission still favors local (67.4 / 71.5 µs D3D12, 52.7 / 53.0 µs Vulkan). More parallel GPU work does not guarantee lower invocation latency. Fuse the standalone chirp/extension, spectral product and final chirp/truncation into the neighboring FFT passes to test whether reducing dispatch and global intermediate traffic changes this tradeoff.
+
+### Bluestein pass fusion
+
+The four-pass campaign passed 13 stages and 4860 measured samples, with 162 configurations per API and five independent processes. GPU and complete submission medians were independently reproduced from the raw samples. The four-pass schedule improves 36 of 37 GPU medians and 35 of 37 complete submission medians on each API. Median seven-pass/four-pass speed ratios are 1.105/1.119 for GPU time and 1.094/1.064 for complete submission (D3D12/Vulkan).
+
+GPU execution (µs), seven-pass / four-pass:
+
+| Length x batch | D3D12 | Vulkan |
+|---:|---:|---:|
+| 509 x 1 | 8.76 / 6.48 | 7.72 / 6.40 |
+| 2053 x 1 | 13.64 / 9.48 | 14.20 / 12.16 |
+| 10125 x 8 | 149.08 / 128.24 | 135.80 / 115.24 |
+| 96000 x 8 | 2323.88 / 2857.48 | 2284.80 / 3273.64 |
+| 524287 x 1 | 1838.92 / 1832.68 | 2339.24 / 2275.08 |
+
+At 96000 x 8 the four-pass schedule loses in every process on both APIs. D3D12 seven-pass/four-pass process ranges are 2278.88–2408.20 / 2602.68–2935.88 µs; Vulkan ranges are 2085.92–2848.44 / 2361.92–3323.96 µs. Complete submission medians regress from 2444.5 to 3014.7 µs and from 2451.3 to 3484.5 µs respectively. This is a controlled workload-specific regression, not sufficient evidence of a particular hardware mechanism.
+
+The fused endpoints and spectral product couple additional coefficient loads to the strided staged FFT access pattern. Test the existing four-transform tile with fusion before retiring the seven-pass schedule. The tile changes shared-memory consumption and lane ownership, not the convolution arithmetic, coefficient representation, number of global passes or global workspace. The smooth length 96000 is already served by a substantially faster direct mixed-radix transform; include it as an execution diagnostic, not as a recommended convolution workload.

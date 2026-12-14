@@ -175,6 +175,9 @@ void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
     auto fused_prepare=device.create_pipeline(gpu::kernel::fft_bluestein_fused_prepare,shaders);
     auto fused_product=device.create_pipeline(gpu::kernel::fft_bluestein_fused_product,shaders);
     auto fused_finish=device.create_pipeline(gpu::kernel::fft_bluestein_fused_finish,shaders);
+    auto fused_tiled_prepare=device.create_pipeline(gpu::kernel::fft_bluestein_fused_tiled_prepare,shaders);
+    auto fused_tiled_product=device.create_pipeline(gpu::kernel::fft_bluestein_fused_tiled_product,shaders);
+    auto fused_tiled_finish=device.create_pipeline(gpu::kernel::fft_bluestein_fused_tiled_finish,shaders);
     for (unsigned n:{1u,2u,4u,16u,128u,256u,512u,1024u}) {
         const radix2_fft_plan plan(n);
         qualify_fourier_case(device,plan,"Local",false,[&](auto roots,auto in,auto out,auto direction,auto normalization) {
@@ -263,6 +266,14 @@ void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
                     gpu::fft_bluestein_fused(device,fused_prepare,fused_product,first,fused_finish,
                         plan,coefficients,dr.view(),spectrum.view(),in,out,work.matrix(layout),
                         scratch.matrix(layout),direction,normalization);
+                });
+        if (m>=16)
+            qualify_fourier_case(device,plan,"Tiled fused Bluestein",true,
+                [&](auto coefficients,auto in,auto out,auto direction,auto normalization) {
+                    const auto layout=gpu::fft_bluestein_workspace(plan,in.layout().rows);
+                    gpu::fft_bluestein_fused<4>(device,fused_tiled_prepare,fused_tiled_product,tiled_first,
+                        fused_tiled_finish,plan,coefficients,dr.view(),spectrum.view(),in,out,
+                        work.matrix(layout),scratch.matrix(layout),direction,normalization);
                 });
     }
 }

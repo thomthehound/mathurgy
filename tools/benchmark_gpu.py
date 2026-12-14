@@ -128,9 +128,10 @@ FOURIER_CASES = {
 }
 
 FOURIER_CASES |= {
-    ("fft_bluestein_fused", n, batches, m, variant)
+    (schedule, n, batches, m, variant)
     for op, n, batches, m, variant in FOURIER_CASES
     if op == "fft_bluestein_staged"
+    for schedule in ("fft_bluestein_fused", "fft_bluestein_fused_tiled")
 }
 
 COMPLEX_CASES = {

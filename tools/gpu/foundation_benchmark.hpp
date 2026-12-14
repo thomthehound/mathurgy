@@ -104,6 +104,9 @@ void benchmark_fourier(Device& device, const std::filesystem::path& shaders) {
     auto fused_prepare=device.create_pipeline(gpu::kernel::fft_bluestein_fused_prepare,shaders);
     auto fused_product=device.create_pipeline(gpu::kernel::fft_bluestein_fused_product,shaders);
     auto fused_finish=device.create_pipeline(gpu::kernel::fft_bluestein_fused_finish,shaders);
+    auto fused_tiled_prepare=device.create_pipeline(gpu::kernel::fft_bluestein_fused_tiled_prepare,shaders);
+    auto fused_tiled_product=device.create_pipeline(gpu::kernel::fft_bluestein_fused_tiled_product,shaders);
+    auto fused_tiled_finish=device.create_pipeline(gpu::kernel::fft_bluestein_fused_tiled_finish,shaders);
 
     const auto run=[&](unsigned n,unsigned batches,bool radix2,bool mixed_local,bool blue,
                        std::initializer_list<gpu::fft_factors> pairs) {
@@ -231,6 +234,12 @@ void benchmark_fourier(Device& device, const std::filesystem::path& shaders) {
                 gpu::fft_bluestein_fused(device,fused_prepare,fused_product,first,fused_finish,plan,
                     chirp.view(),roots.view(),spectrum.view(),x.matrix(layout),y.matrix(layout),
                     work.matrix(work_layout),scratch.matrix(work_layout),direction,normalization);
+            });
+            measure("fft_bluestein_fused_tiled",m,[&] {
+                gpu::fft_bluestein_fused<4>(device,fused_tiled_prepare,fused_tiled_product,tiled_first,
+                    fused_tiled_finish,plan,chirp.view(),roots.view(),spectrum.view(),x.matrix(layout),
+                    y.matrix(layout),work.matrix(work_layout),scratch.matrix(work_layout),
+                    direction,normalization);
             });
             if (!staged) {
                 measure("fft_bluestein_local",m,[&] {
