@@ -4,7 +4,7 @@ The [foundation baseline](../research/experiments/results/gpu-foundation.md) sup
 
 | Priority | Target | Measurement and acceptance |
 |---|---|---|
-| 1 | Solver dependencies | Qualify nonblocking last-arrival reduction and controller publication on ordinary compute. Investigate communication-avoiding recurrences with independent accuracy checks. Measure wider Cholesky panels and trailing updates. |
+| 1 | Solver dependencies | Extend the physically qualified last-arrival reduction to parallel final gathers and numerical controller publication; compare against separate reduction dispatches. Investigate communication-avoiding recurrences with independent accuracy checks. Measure wider Cholesky panels and trailing updates. |
 | 2 | Sparse and parallel primitive regressions | Resolve D3D12 wide SpMM regression; measure segmented subgroup schedules before retaining them. |
 | 3 | Dense contractions | Retain measured tile and split-column strategies; improve large contractions and fused epilogues at equal numerical accuracy. |
 | 4 | Sparse and ordering primitives | Improve locality and mixed row scheduling without penalizing clustered long rows. Investigate distinct radix timing modes. Preserve duplicates and stable ordering. |

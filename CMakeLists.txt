@@ -304,12 +304,16 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
             endif()
         endif()
         if(MATHURGY_VK AND NOT shader IN_LIST dxil_kernels)
+            set(spirv_options)
+            if(shader IN_LIST subgroup_kernels)
+                list(APPEND spirv_options -capability spvGroupNonUniform -capability spvGroupNonUniformArithmetic)
+            endif()
             set(spirv "${shader_dir}/${shader}.spv")
             add_custom_command(
                 OUTPUT "${spirv}"
                 COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
                 COMMAND "${SLANGC_EXECUTABLE}" "${source}" ${defines} -entry main -stage compute
-                        -target spirv -profile spirv_1_5 -o "${spirv}"
+                        -target spirv -profile spirv_1_5 ${spirv_options} -o "${spirv}"
                 DEPENDS ${shader_dependencies} "${kernel_catalog}"
                 VERBATIM)
             list(APPEND spirv_outputs "${spirv}")

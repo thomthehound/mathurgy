@@ -6,6 +6,10 @@ The DXIL implementation uses globally coherent storage, device memory barriers a
 
 The probe retains all partials and verifies every one, the exact modulo-uint32 total, the reset counter and an untouched guard across eight consecutive uses of each allocation. Extents range from one value to 1,048,579 values (4,097 groups). The final gather is deliberately serial for qualification of the memory contract, not a throughput schedule.
 
+## Physical qualification
+
+The Radeon 8060S (driver 26.11.2) passed all four extents on D3D12 and Vulkan. Each backend completed 32 reductions, including eight repetitions with 4,097 workgroups. Partial results, totals, reset counters and guards matched the independent references. This qualifies the serial last-arrival gather on this adapter, not a parallel gather or a fused solver controller.
+
 A completion join can combine a global reduction with a scalar continuation decision in the producer dispatch. It cannot launch a new ordinary compute grid. After qualification, measure a parallel final gather and fused numerical controllers before integrating the mechanism into production solvers. No inter-workgroup spin or residency assumption is permitted.
 
 Build from a Windows x64 developer shell with Slang, DXC and the Vulkan SDK:
