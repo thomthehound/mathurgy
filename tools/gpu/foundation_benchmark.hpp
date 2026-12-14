@@ -1,6 +1,7 @@
 #pragma once
 #include <mathurgy/gpu/storage.hpp>
 #include "cg_batch_fixture.hpp"
+#include "indexed_cases.hpp"
 #include <mathurgy/gpu/gemm.hpp>
 #include <mathurgy/gpu/csr.hpp>
 #include <mathurgy/gpu/sliced_csr.hpp>
@@ -63,12 +64,13 @@ auto foundation_upload(Device& device, const std::vector<T>& values) {
 template<class Device, class Pipeline, class Output, class T, class Record>
 void foundation_exact(Device& device, Pipeline& fill, std::string_view operation,
                       unsigned rows, unsigned cols, unsigned inner, unsigned variant,
-                      Output& output, const std::vector<T>& expected, Record record) {
+                      Output& output, const std::vector<T>& expected, Record record,
+                      T seed=(std::numeric_limits<T>::max)()) {
     auto readback=gpu::allocate<T>(device,expected.size(),gpu::memory::readback);
     std::vector<T> actual(expected.size());
     foundation_samples(device,operation,rows,cols,inner,variant,[&] {
         device.begin();
-        gpu::fill32(device,fill,output.view(),(std::numeric_limits<T>::max)());
+        gpu::fill32(device,fill,output.view(),seed);
         device.submit();
     },record,[&] {
         device.begin();
@@ -415,6 +417,45 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
         foundation_exact(device,fill,"dot",n,1,0,0,total,std::vector<float>{float(dot_reference)},[&] {
             workspace.record_dot(dot,reduce,fill,da.view(),db.view(),total.view());
         });
+    }
+
+    if (suite == "indexed-reductions") {
+        using op=gpu::indexed_operation;
+        auto atomic=device.create_pipeline(gpu::kernel::indexed_atomic_uint,shaders);
+        auto gather=device.create_pipeline(gpu::kernel::indexed_gather_uint,shaders);
+        auto fp=device.create_pipeline(gpu::kernel::indexed_gather_fp32,shaders);
+        for (unsigned n : {1024u,65536u,1048576u}) for (unsigned destinations : {64u,4096u})
+            for (unsigned pattern : {0u,1u,2u}) {
+                const indexed_fixture data(n,destinations,pattern);
+                auto keys=foundation_upload(device,data.keys),values=foundation_upload(device,data.values);
+                auto offsets=foundation_upload(device,data.offsets),incidence=foundation_upload(device,data.incidence);
+                auto out=gpu::allocate<std::uint32_t>(device,destinations,memory::device);
+                for (auto operation : {op::sum,op::minimum,op::maximum}) {
+                    const auto identity=gpu::indexed_identity(operation);
+                    const auto expected=data.expected(operation,identity);
+                    const auto name=operation==op::sum?"indexed_sum":operation==op::minimum?"indexed_min":"indexed_max";
+                    for (unsigned variant : {0u,1u,2u})
+                        foundation_exact(device,fill,name,n,destinations,pattern,variant,out,expected,[&] {
+                            if (variant==1)
+                                gpu::indexed_reduce(device,gather,fill,operation,values.view(),offsets.view(),incidence.view(),out.view());
+                            else {
+                                if (!variant) gpu::fill32(device,fill,out.view(),identity);
+                                gpu::indexed_accumulate(device,atomic,operation,keys.view(),values.view(),out.view());
+                            }
+                        },variant==2 ? identity : UINT32_MAX);
+                }
+                // Exact integer-valued FP32 fixture: all partial magnitudes <= n.
+                std::vector<float> fv(n),expected(destinations);
+                for (unsigned i=0;i<n;++i) {
+                    fv[i]=float(int(i%3)-1);
+                    expected[data.keys[i]]+=fv[i];
+                }
+                auto input=foundation_upload(device,fv);
+                auto result=gpu::allocate<float>(device,destinations,memory::device);
+                foundation_exact(device,fill,"indexed_fp32_sum",n,destinations,pattern,1,result,expected,[&] {
+                    gpu::indexed_reduce(device,fp,fill,op::sum,input.view(),offsets.view(),incidence.view(),result.view());
+                });
+            }
     }
 
     if (suite == "segmented-schedules") {
@@ -769,9 +810,9 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
 }
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,16> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse",
+    constexpr std::array<std::string_view,17> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
-        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "campaign"};
+        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)

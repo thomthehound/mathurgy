@@ -90,6 +90,17 @@ BATCHED_SOLVER_CASES = {
     for n in (64, 129, 256) for count in (1, 32, 256)
 }
 
+INDEXED_CASES = {
+    (op, n, destinations, pattern, variant)
+    for n in (1024, 65536, 1048576) for destinations in (64, 4096)
+    for pattern in (0, 1, 2) for op in ("indexed_sum", "indexed_min", "indexed_max")
+    for variant in (0, 1, 2)
+} | {
+    ("indexed_fp32_sum", n, destinations, pattern, 1)
+    for n in (1024, 65536, 1048576) for destinations in (64, 4096)
+    for pattern in (0, 1, 2)
+}
+
 PREPARED_SPARSE_CASES = {
     ("spmv_prepared", n, n, pattern, variant)
     for n in (1024, 32768, 65535) for pattern in range(4)
@@ -148,6 +159,7 @@ FOUNDATION_SUITES = {
     "direct": {"cholesky", "cholesky_solve"},
     "resident-solvers": {"cg_resident", "pcg_resident"},
     "batched-solvers": {"cg_batch", "pcg_batch"},
+    "indexed-reductions": {case[0] for case in INDEXED_CASES},
 }
 
 
@@ -159,7 +171,7 @@ FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in
 def foundation_cases(suite):
     if suite in COMPLETION_CASES:
         return COMPLETION_CASES[suite]
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 

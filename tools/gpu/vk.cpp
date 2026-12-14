@@ -29,6 +29,7 @@
 #include "indirect_cases.hpp"
 #include "completion_cases.hpp"
 #include "reduce_by_key_cases.hpp"
+#include "indexed_cases.hpp"
 #include "energy_cases.hpp"
 #include "matrix_cases.hpp"
 #include "integer_matrix_cases.hpp"
@@ -312,6 +313,7 @@ int main(int argc, char** argv) {
         qualify_csr_cg_schedules(device, shaders, cg, scalar_cg);
         qualify_csr_cg_batch(device,shaders);
         qualify_direct_solve(device, shaders, fill);
+        qualify_indexed(device,shaders,fill);
         qualify_graph(device, contraction, affine, activation, residual, mean);
         auto rms = device.create_pipeline(gpu::kernel::masked_rms, shaders);
         auto rms_final = device.create_pipeline(gpu::kernel::masked_rms_final, shaders);

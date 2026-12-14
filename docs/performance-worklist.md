@@ -4,7 +4,7 @@ Complete the native numerical execution foundation before expanding the operator
 
 ## 1. General primitives and sparse ownership
 
-- Establish indexed uint32 sum/min/max reduction contracts with explicit destination initialization or accumulation, producer-established index bounds, modulo sum and defined identities. Compare direct native atomic publication with destination-owned ordered reduction using existing ordering/segmentation machinery. Include an FP32 destination-owned sum with specified ordering and error contract; native floating atomics are capability-specific research, not a prerequisite.
+- Measure `indexed-reductions` on both APIs: native integer accumulation with explicit identity initialization versus destination-owned prepared incidence, including FP32 gather sum. Use measured contention and storage costs to justify further scheduling changes.
 - Qualify empty populations, repeated indices, unreferenced destinations, highly contended and dispersed keys, and repeated execution. Measure contention, preparation, temporary bytes and resident execution independently.
 - Measure original CSR and sliced topology construction, coefficient preparation, allocation, explicit placement and resident refresh. Preserve separate topology/value ownership and both measured packing schedules. Improve mixed-row scheduling only where measured deficiencies justify a bounded change. No implicit conversion or mandatory compaction.
 - Review existing scans, reductions, radix sorting and subgroup schedules. Investigate distinct timing populations and medium-size vector regressions using matched fixtures; remove redundant or consistently unproductive schedules without discarding independently justified capability paths.

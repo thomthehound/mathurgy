@@ -192,3 +192,17 @@ with TemporaryDirectory() as tmp:
         else:
             raise AssertionError("incomplete completion evidence accepted")
 print("Completion experiment evidence qualification passed")
+
+with TemporaryDirectory() as tmp:
+    raw = Path(tmp) / "indexed.csv"
+    cases = foundation_cases("indexed-reductions")
+    if len(cases) != 180 or cases & foundation_cases("campaign"):
+        raise AssertionError("incorrect indexed workload matrix")
+    with raw.open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow(FOUNDATION_FIELDS)
+        for key in sorted(cases):
+            for sample in range(3):
+                writer.writerow((*key, sample, 0.01, 0.02, 0.03, 0.05, 0))
+    read_foundation(raw, cases)
+print("Indexed reduction evidence qualification passed")
