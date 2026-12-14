@@ -78,6 +78,7 @@ struct buffer::implementation {
     gpu::memory kind;
     gpu::buffer_usage usage;
     D3D12_RESOURCE_STATES state;
+    const D3D12_GPU_VIRTUAL_ADDRESS address = resource->GetGPUVirtualAddress();
     UINT64 epoch = 0;
     bool host_mapped = false;
 
@@ -518,12 +519,12 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
     for (const auto& b : reads) {
         auto& x = *allocation(b)->impl;
         x.transition(barriers, count, impl->fence_value + 1, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        cmd->SetComputeRootShaderResourceView(slot++, x.resource->GetGPUVirtualAddress() + range_offset(b));
+        cmd->SetComputeRootShaderResourceView(slot++, x.address + range_offset(b));
     }
     for (const auto& b : writes) {
         auto& x = *allocation(b)->impl;
         x.transition(barriers, count, impl->fence_value + 1, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        cmd->SetComputeRootUnorderedAccessView(slot++, x.resource->GetGPUVirtualAddress() + range_offset(b));
+        cmd->SetComputeRootUnorderedAccessView(slot++, x.address + range_offset(b));
     }
     if (arguments) arguments->impl->transition(barriers, count, impl->fence_value + 1, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
     if (count) cmd->ResourceBarrier(count, barriers);
