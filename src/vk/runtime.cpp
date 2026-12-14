@@ -307,6 +307,7 @@ struct device::implementation {
     VkPipeline bound_pipeline = VK_NULL_HANDLE;
     bool cooperative = false;
     bool subgroup_arithmetic = false;
+    unsigned subgroup_min = 0, subgroup_max = 0;
     wide_arithmetic wide{};
 
     ~implementation() {
@@ -330,6 +331,8 @@ struct device::implementation {
         VkPhysicalDevicePushDescriptorPropertiesKHR push_limits{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
         VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
         VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+        VkPhysicalDeviceVulkan13Properties limits13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
+        subgroup.pNext = &limits13;
         push_limits.pNext = &subgroup;
         properties.pNext = &push_limits;
         vkGetPhysicalDeviceProperties2(adapter, &properties);
@@ -384,6 +387,17 @@ struct device::implementation {
         VkPhysicalDeviceVulkan12Features enabled12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
         VkPhysicalDeviceVulkan13Features enabled13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
         enabled13.synchronization2 = VK_TRUE;
+        VkPhysicalDeviceVulkan13Features subgroup_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        VkPhysicalDeviceFeatures2 available_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        available_features.pNext = &subgroup_features;
+        vkGetPhysicalDeviceFeatures2(adapter, &available_features);
+        if (subgroup_features.subgroupSizeControl && subgroup_features.computeFullSubgroups &&
+            (limits13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT)) {
+            enabled13.subgroupSizeControl = VK_TRUE;
+            enabled13.computeFullSubgroups = VK_TRUE;
+            subgroup_min = limits13.minSubgroupSize;
+            subgroup_max = limits13.maxSubgroupSize;
+        }
         info.pNext = core_push ? static_cast<const void*>(&enabled14) : &enabled13;
         if (core_push) enabled14.pNext = &enabled13;
         VkPhysicalDeviceCooperativeMatrixFeaturesKHR enabled_matrix{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
@@ -400,19 +414,15 @@ struct device::implementation {
             available12.pNext = &available13;
             available13.pNext = &available_matrix;
             vkGetPhysicalDeviceFeatures2(adapter, &available);
-            VkPhysicalDeviceVulkan13Properties limits13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
             VkPhysicalDeviceCooperativeMatrixPropertiesKHR matrix_limits{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR};
             VkPhysicalDeviceProperties2 limits{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-            limits.pNext = &limits13;
-            limits13.pNext = &matrix_limits;
+            limits.pNext = &matrix_limits;
             vkGetPhysicalDeviceProperties2(adapter, &limits);
             if ((fp16 ? (!available11.storageBuffer16BitAccess || !available12.shaderFloat16)
                       : (!available12.storageBuffer8BitAccess || !available12.shaderInt8)) ||
-                !available12.vulkanMemoryModel || !available13.subgroupSizeControl ||
-                !available13.computeFullSubgroups || !available_matrix.cooperativeMatrix ||
-                !(limits13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) ||
+                !available12.vulkanMemoryModel || !available_matrix.cooperativeMatrix ||
                 !(matrix_limits.cooperativeMatrixSupportedStages & VK_SHADER_STAGE_COMPUTE_BIT) ||
-                limits13.minSubgroupSize > 32 || limits13.maxSubgroupSize < 32)
+                subgroup_min > 32 || subgroup_max < 32)
                 throw std::runtime_error("cooperative matrix execution prerequisites unavailable");
             const auto configurations = matrix_configurations(api.handle, adapter);
             const auto operand = fp16 ? VK_COMPONENT_TYPE_FLOAT16_KHR : VK_COMPONENT_TYPE_SINT8_KHR;
@@ -432,8 +442,6 @@ struct device::implementation {
                 enabled12.shaderInt8 = VK_TRUE;
             }
             enabled12.vulkanMemoryModel = VK_TRUE;
-            enabled13.subgroupSizeControl = VK_TRUE;
-            enabled13.computeFullSubgroups = VK_TRUE;
             enabled_matrix.cooperativeMatrix = VK_TRUE;
             enabled11.pNext = &enabled12;
             enabled12.pNext = &enabled13;
@@ -649,8 +657,8 @@ std::vector<buffer> device::allocate_group(std::span<const std::size_t> sizes,
 }
 
 pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings layout, unsigned subgroup_size) {
-    if (subgroup_size && (!impl->cooperative || subgroup_size != 32))
-        throw std::invalid_argument("requested subgroup size not enabled");
+    if (subgroup_size && !supports_subgroup_size(subgroup_size))
+        throw std::invalid_argument("requested full subgroup size not enabled");
     if (!layout.parameter_words || layout.parameter_words > impl->parameter_limit)
         throw std::invalid_argument("invalid push constant count");
     if (!layout.writes || layout.reads > impl->binding_limit ||
@@ -774,6 +782,9 @@ double device::elapsed_ms() const {
 }
 
 bool device::supports_subgroup_arithmetic() const noexcept { return impl->subgroup_arithmetic; }
+bool device::supports_subgroup_size(unsigned size) const noexcept {
+    return size && !(size & (size - 1)) && size >= impl->subgroup_min && size <= impl->subgroup_max;
+}
 
 std::size_t device::storage_alignment() const noexcept {
     return static_cast<std::size_t>(std::max<VkDeviceSize>(4, impl->storage_offset_alignment));

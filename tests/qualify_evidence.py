@@ -104,16 +104,19 @@ with TemporaryDirectory() as tmp:
         raise AssertionError("zero completed steps accepted for active iteration")
 print("Solver phase evidence qualification passed")
 
-with TemporaryDirectory() as tmp:
-    raw = Path(tmp) / "subgroup.csv"
-    cases = foundation_cases("subgroup")
-    if len(cases) != 24 or cases & foundation_cases("all"):
-        raise AssertionError("subgroup cases changed the foundation matrix")
-    with raw.open("w", newline="", encoding="utf-8") as out:
-        writer = csv.writer(out)
-        writer.writerow(FOUNDATION_FIELDS)
-        for key in sorted(cases):
-            for sample in range(3):
-                writer.writerow((*key, sample, 0.01, 0.02, 0.03, 0.05, 0))
-    read_foundation(raw, cases)
+for suite, count in (("subgroup", 24), ("subgroup-scan", 6)):
+    with TemporaryDirectory() as tmp:
+        raw = Path(tmp) / "subgroup.csv"
+        cases = foundation_cases(suite)
+        if len(cases) != count or cases & foundation_cases("all"):
+            raise AssertionError("subgroup cases changed the foundation matrix")
+        with raw.open("w", newline="", encoding="utf-8") as out:
+            writer = csv.writer(out)
+            writer.writerow(FOUNDATION_FIELDS)
+            for key in sorted(cases):
+                for sample in range(3):
+                    writer.writerow((*key, sample, 0.01, 0.02, 0.03, 0.05, 0))
+        read_foundation(raw, cases)
+if foundation_cases("subgroup") & foundation_cases("subgroup-scan"):
+    raise AssertionError("subgroup reduction and scan cases overlap")
 print("Subgroup evidence qualification passed")

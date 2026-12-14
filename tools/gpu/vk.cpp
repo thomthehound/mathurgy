@@ -180,6 +180,7 @@ int main(int argc, char** argv) {
         auto run_heads = device.create_pipeline(gpu::kernel::run_heads_uint, shaders);
         auto run_encode = device.create_pipeline(gpu::kernel::run_encode_uint, shaders);
         qualify_runs(device, segmented_scan, run_heads, scan, scan_add, run_encode);
+        qualify_subgroup_scans(device, shaders, scan_add, compact, run_heads, run_encode);
         auto groups = device.create_pipeline(gpu::kernel::dispatch_groups, shaders);
         auto consume = device.create_pipeline(read_shader(shaders / "indirect_probe_uint.spv"), {2, 1});
         qualify_indirect(device, scan, scan_add, compact, groups, consume);

@@ -301,7 +301,7 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
 
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,11> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "iterative", "direct", "iterative-phases", "sparse-irregular", "subgroup"};
+    constexpr std::array<std::string_view,12> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "iterative", "direct", "iterative-phases", "sparse-irregular", "subgroup", "subgroup-scan"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     using gpu::memory;
@@ -381,7 +381,7 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         }
     }
 
-    if (suite == "all" || suite == "ordering") for (unsigned n : {1024u,65536u,1048576u}) {
+    if (suite == "all" || suite == "ordering" || suite == "subgroup-scan") for (unsigned n : {1024u,65536u,1048576u}) {
         std::vector<std::uint32_t> values(n),expected(n),actual(n);
         std::uint32_t sum=0;
         for (unsigned i=0;i<n;++i) {
@@ -394,23 +394,31 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         auto readback=gpu::allocate<std::uint32_t>(device,n,memory::readback);
         auto rt=gpu::allocate<std::uint32_t>(device,1,memory::readback);
         gpu::exclusive_scan workspace(device,n);
-        foundation_samples(device,"scan",n,1,0,0,[&] {
-            device.begin();
-            gpu::fill32(device,fill,output.view(),0xdeadbeefu);
-            gpu::fill32(device,fill,total.view(),~sum);
-            device.submit();
-        },[&] {
-            workspace.record(scan,add,input.native(),output.native(),total.native());
-        },[&] {
-            device.begin();
-            gpu::copy(device,output.view(),readback.view());
-            gpu::copy(device,total.view(),rt.view());
-            device.submit();
-            readback.read(actual);
-            std::array<std::uint32_t,1> observed{}; rt.read(observed);
-            if (actual!=expected || observed[0]!=sum) throw std::runtime_error("foundation scan mismatch");
-            return 0u;
-        });
+        const auto measure_scan = [&](auto& pipeline, unsigned variant) {
+            foundation_samples(device,suite == "subgroup-scan" ? "subgroup_scan" : "scan",n,1,0,variant,[&] {
+                device.begin();
+                gpu::fill32(device,fill,output.view(),0xdeadbeefu);
+                gpu::fill32(device,fill,total.view(),~sum);
+                device.submit();
+            },[&] {
+                workspace.record(pipeline,add,input.native(),output.native(),total.native());
+            },[&] {
+                device.begin();
+                gpu::copy(device,output.view(),readback.view());
+                gpu::copy(device,total.view(),rt.view());
+                device.submit();
+                readback.read(actual);
+                std::array<std::uint32_t,1> observed{}; rt.read(observed);
+                if (actual!=expected || observed[0]!=sum) throw std::runtime_error("foundation scan mismatch");
+                return 0u;
+            });
+        };
+        measure_scan(scan,0);
+        if (suite == "subgroup-scan") {
+            auto subgroup_scan=device.create_pipeline(gpu::kernel::scan_subgroup_uint,shaders);
+            measure_scan(subgroup_scan,1);
+            continue;
+        }
 
         gpu::radix_sort_uint sorting(device,n);
         auto hk=gpu::allocate<std::uint32_t>(device,n,memory::upload);

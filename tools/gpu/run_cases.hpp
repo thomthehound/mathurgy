@@ -1,6 +1,7 @@
 #pragma once
 #include <mathurgy/gpu/runs.hpp>
 #include "gemm_cases.hpp"
+#include "scan_cases.hpp"
 #include <algorithm>
 
 namespace mathurgy::qualification {
@@ -88,4 +89,17 @@ void qualify_runs(Device& device, Pipeline& segmented, Pipeline& mark,
                   << " elements, exact, single/distinct/repeated runs\n";
     }
 }
+template<class Device, class Pipeline>
+void qualify_subgroup_scans(Device& device, const std::filesystem::path& shaders,
+                            Pipeline& add, Pipeline& compact, Pipeline& mark, Pipeline& encode) {
+    if (!device.supports_subgroup_arithmetic() || !device.supports_subgroup_size(32)) {
+        std::cout << "Full 32-lane subgroup unavailable; subgroup scans not qualified\n";
+        return;
+    }
+    auto scan = device.create_pipeline(gpu::kernel::scan_subgroup_uint, shaders);
+    auto segmented = device.create_pipeline(gpu::kernel::segmented_scan_subgroup_uint, shaders);
+    qualify_scan(device, scan, add, compact);
+    qualify_runs(device, segmented, mark, scan, add, encode);
+}
+
 }

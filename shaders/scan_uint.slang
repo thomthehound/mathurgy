@@ -11,6 +11,7 @@
     uint count, padding0, padding1, padding2;
 };
 
+#ifndef MATHURGY_SUBGROUP_SCAN
 groupshared uint tree[64];
 #ifdef MATHURGY_SEGMENTED
 groupshared uint carry;
@@ -44,6 +45,8 @@ uint scan_tile(uint t, uint value, out uint total)
     return prefix;
 }
 
+#endif
+
 uint4 load_values(uint first, uint last)
 {
     uint4 values = uint4(0);
@@ -63,6 +66,45 @@ void store_prefixes(uint first, uint last, uint prefix, uint4 values)
     }
 }
 
+#ifdef MATHURGY_SUBGROUP_SCAN
+// A complete subgroup owns the entire tile. Logical ordering comes from
+// native lane indices, not the mapping of workgroup thread IDs.
+uint subgroup_scan_tile(uint base, uint last, uint carry_in)
+{
+    uint first = base + 8*WaveGetLaneIndex();
+    uint4 lo = load_values(first, last);
+    uint4 hi = load_values(first+4, last);
+    uint a = lo.x + lo.y + lo.z + lo.w;
+    uint b = hi.x + hi.y + hi.z + hi.w;
+    uint prefix = carry_in + WavePrefixSum(a+b);
+#ifdef MATHURGY_SEGMENTED
+    uint total = WaveActiveSum(a+b);
+#else
+    uint total = prefix+a+b;
+#endif
+    store_prefixes(first, last, prefix, lo);
+    store_prefixes(first+4, last, prefix+a, hi);
+    return total;
+}
+
+[shader("compute")]
+#ifdef MATHURGY_WAVE32
+[WaveSize(32)]
+#endif
+[numthreads(32, 1, 1)]
+void main(uint3 group : SV_GroupID)
+{
+#ifdef MATHURGY_SEGMENTED
+    uint first = offsets[group.x], last = offsets[group.x+1];
+    uint running = 0;
+    for (uint base = first; base < last; base += 256)
+        running += subgroup_scan_tile(base, last, running);
+#else
+    uint total = subgroup_scan_tile(group.x*256, count, 0);
+    if (WaveGetLaneIndex() == 31) totals[group.x] = total;
+#endif
+}
+#else
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
@@ -91,3 +133,4 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     store_prefixes(i, count, prefix, values);
 #endif
 }
+#endif

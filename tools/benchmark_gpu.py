@@ -64,6 +64,10 @@ SUBGROUP_CASES = {
     for n in (1024, 65536, 1048576, 8388608) for variant in (0, 1)
 }
 
+SUBGROUP_SCAN_CASES = {
+    ("subgroup_scan", n, 1, 0, variant) for n in (1024, 65536, 1048576) for variant in (0, 1)
+}
+
 FOUNDATION_SUITES = {
     "all": {case[0] for case in FOUNDATION_CASES},
     "vector": {"axpby", "dot"},
@@ -73,6 +77,7 @@ FOUNDATION_SUITES = {
     "sparse": {"spmv", "spmm"},
     "sparse-irregular": {"spmv_irregular"},
     "subgroup": {case[0] for case in SUBGROUP_CASES},
+    "subgroup-scan": {case[0] for case in SUBGROUP_SCAN_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
     "direct": {"cholesky", "cholesky_solve"},
@@ -80,7 +85,7 @@ FOUNDATION_SUITES = {
 
 
 def foundation_cases(suite):
-    return {case for case in FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SUBGROUP_CASES if case[0] in FOUNDATION_SUITES[suite]}
+    return {case for case in FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SUBGROUP_CASES | SUBGROUP_SCAN_CASES if case[0] in FOUNDATION_SUITES[suite]}
 
 
 MATRIX_FIELDS = "operation,rows,cols,inner,pattern,method,channels,scratch_bytes,sample,gpu_ms,wall_ms".split(",")

@@ -185,6 +185,7 @@ struct device::implementation {
     UINT64 fence_value = 0;
     bool recording = false;
     bool subgroup_arithmetic = false;
+    unsigned subgroup_min = 0, subgroup_max = 0;
     const pipeline::implementation* bound_pipeline = nullptr;
 
     implementation(IDXGIAdapter1* adapter, unsigned in_flight) : contexts(in_flight) {
@@ -193,6 +194,17 @@ struct device::implementation {
         D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves{};
         check(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves)), "Wave capabilities");
         subgroup_arithmetic = waves.WaveOps != FALSE;
+        if (subgroup_arithmetic) {
+            D3D12_FEATURE_DATA_SHADER_MODEL model{D3D_SHADER_MODEL_6_6};
+            const HRESULT status = device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof(model));
+            if (status != E_INVALIDARG) {
+                check(status, "Shader model capabilities");
+                if (model.HighestShaderModel >= D3D_SHADER_MODEL_6_6) {
+                    subgroup_min = waves.WaveLaneCountMin;
+                    subgroup_max = waves.WaveLaneCountMax;
+                }
+            }
+        }
         D3D12_COMMAND_QUEUE_DESC queue_desc{};
         queue_desc.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
         check(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)), "CreateCommandQueue");
@@ -399,8 +411,9 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
 
 pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& shaders) {
     const auto spec = gpu::specification(id);
-    if (spec.family == gpu::kernel_family::subgroup && !supports_subgroup_arithmetic())
-        throw std::invalid_argument("kernel requires subgroup arithmetic");
+    if (spec.family == gpu::kernel_family::subgroup &&
+        (!supports_subgroup_arithmetic() || (spec.subgroup_size && !supports_subgroup_size(spec.subgroup_size))))
+        throw std::invalid_argument("kernel requires unsupported subgroup arithmetic or size");
     if (spec.family == gpu::kernel_family::matrix)
         throw std::invalid_argument("kernel unavailable on D3D12");
     const auto code = gpu::detail::read_shader(shaders / (std::string(spec.name) + ".dxil"));
@@ -451,6 +464,9 @@ double device::elapsed_ms() const {
 }
 
 bool device::supports_subgroup_arithmetic() const noexcept { return impl->subgroup_arithmetic; }
+bool device::supports_subgroup_size(unsigned size) const noexcept {
+    return size && !(size & (size - 1)) && size >= impl->subgroup_min && size <= impl->subgroup_max;
+}
 
 std::size_t device::storage_alignment() const noexcept {
     return 4;

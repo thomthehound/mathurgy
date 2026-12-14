@@ -91,6 +91,7 @@ public:
     double elapsed_ms() const;
     std::size_t storage_alignment() const noexcept;
     bool supports_subgroup_arithmetic() const noexcept;
+    bool supports_subgroup_size(unsigned size) const noexcept;
     void copy(buffer& source, buffer& destination);
     // Byte ranges need four-byte aligned offsets and lengths. Empty copies do no work.
     void copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> destination);
