@@ -19,10 +19,19 @@ float axis_difference(uint i, uint coordinate, uint extent, uint stride, uint wr
 }
 
 [shader("compute")]
+#if defined(MATHURGY_LINEAR_FIELD)
+[numthreads(128,1,1)]
+void main(uint3 thread : SV_DispatchThreadID)
+{
+    if (thread.x>=nx*ny*nz) return;
+    uint row=thread.x/nx;
+    uint3 id=uint3(thread.x%nx,row%ny,row/ny);
+#else
 [numthreads(32,4,1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
     if (id.x>=nx || id.y>=ny) return;
+#endif
     uint i=id.z*input_plane+id.y*input_row+id.x;
     float center=source[i];
     float v=0.0;
