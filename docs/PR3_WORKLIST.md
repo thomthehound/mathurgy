@@ -24,7 +24,7 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 
 ## T2 — Fourier transforms
 
-- [ ] Explicit direction, normalization, length, batch count, layout, scratch, and aliasing contracts. Prepare reusable coefficients and schedules independently of invocation storage.
+- [x] Explicit direction, normalization, length, batch count, layout, scratch, and aliasing contracts. Prepare reusable coefficients and schedules independently of invocation storage.
 - [x] Workgroup-resident radix-2 complex transforms through length 1024.
 - [x] Qualify staged radix-2 complex transforms through length 1048576.
 - [x] Qualify local mixed-radix transforms for lengths with factors 2, 3 and 5.
@@ -44,16 +44,17 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Qualify strided and explicitly transposed 2D/3D complex and real schedules, including independent inverse, Parseval and pitched storage.
 - [x] Qualify hybrid per-axis permutations and measure all four 3D schedules alongside both 2D schedules; retain justified execution/layout choices.
 - [x] Qualify rank-independent prepared grid execution with representative higher-rank and singleton-axis cases.
-- [ ] Qualify direct DFT agreement, impulse and frequency fixtures, round trip, Parseval, conjugate symmetry, normalization, nontrivial pitches and repeat invocation. Measure coefficient preparation, transform throughput, global passes and workspace.
+- [x] Qualify direct DFT agreement, impulse and frequency fixtures, round trip, Parseval, conjugate symmetry, normalization, nontrivial pitches and repeat invocation. Measure coefficient preparation, transform throughput, global passes and workspace.
 - [x] Qualify resident periodic Poisson solve: continuous negative Laplacian, mean projection, analytic manufactured solutions and reusable layout-aware diagonal.
-- [ ] Measure resident spectral Poisson composition; compare the separately discretized matrix-free solve when available in T3.
+- [x] Measure resident spectral Poisson composition.
+- [ ] Complete installed Fourier/spectral consumer qualification and close T2.
 
 ## T3 — Structured fields and spatial computation
 
 - [ ] Establish only the multidimensional view, pitch, indexing, boundary and halo contracts required by field and transform workloads. Represent logical extents separately from allocation and storage layout.
 - [ ] Resident local stencils, periodic and explicit nonperiodic boundary conditions, separable basis actions, grouped/depthwise spatial contractions and quantized spatial contraction with stated accumulator, rounding and saturation behavior.
 - [ ] Block-sparse contraction with reusable topology and independently refreshed coefficients; compare directly against dense and scalar sparse representations including setup and memory costs.
-- [ ] Matrix-free elliptic operator and conservative field evolution; qualify manufactured solutions, assembled/reference operator agreement, grid/time refinement and conservation. Exercise a quantized spatial block against an exact integer reference.
+- [ ] Matrix-free elliptic operator and conservative field evolution; qualify manufactured solutions, assembled/reference operator agreement, grid/time refinement and conservation. Compare the periodic finite-difference elliptic solve against the continuous spectral solve under grid refinement. Exercise a quantized spatial block against an exact integer reference.
 - [ ] Measure direct indexing, local tiles, fused epilogues, halo materialization and intermediate lifetimes on both GPU APIs.
 
 ## T4 — Dense numerical algebra and precision

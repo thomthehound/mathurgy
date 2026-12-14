@@ -769,3 +769,25 @@ Single 128^3 real inverse GPU times (ms):
 | Transpose both | 0.887 | 1.264 |
 
 The fastest forward and inverse GPU schedules differ in 11 of 32 matched geometry/domain/population cases on each API. Selecting each direction in isolation can require a permutation between incompatible spectra. Optimize the dependent pipeline and retain physical order as part of the prepared execution contract. All four 3D schedules earn their place; express them as combinations of the same rank-independent axis passes rather than separate implementations. The results do not justify an automatic device-independent selection heuristic.
+
+### Resident periodic spectral Poisson composition
+
+The poisson campaign passed all 13 stages, with 50 configurations per API and 1500 measured solves. Raw per-process medians reproduce the summary GPU and complete-submission medians; stderr logs are empty. Each timed submission contains the complete forward transform, in-place spectral diagonal application, and inverse transform. Source transfers, reusable coefficient and diagonal preparation, guard seeding, and verification are excluded.
+
+Selected GPU medians (ms), best measured schedule per API:
+
+| Grid and batch count | D3D12 | Vulkan |
+|---|---:|---:|
+| 256 x 256 x 1 | 0.02192 | 0.02548 |
+| 64^3 x 1 | 0.22248 | 0.33588 |
+| 64^3 x 4 | 1.21052 | 1.81604 |
+| 96 x 100 x 120 x 1 | 1.02408 | 1.26100 |
+| 128^3 x 1 | 1.57608 | 1.99112 |
+
+For the single 128^3 solve, the respective best GPU schedules transpose z only and transpose both outer axes. Their complete-submission medians are 1.7884 and 2.2306 ms. All four layout combinations win at least one of the nine matched 3D workloads across the two APIs. The best hybrid improves over the better of the two extreme schedules in 2/9 and 3/9 GPU comparisons, with maximum ratios of 1.103/1.039 (D3D12/Vulkan).
+
+The minimum sum of the earlier isolated real forward and inverse GPU medians selects a different schedule from the measured complete solve in 6/16 and 7/16 workloads; complete-submission choices differ in 9/16 on both APIs. These are separate campaigns at different revisions, not a controlled measurement of fusion or locality. The measured pipeline-to-isolated-GPU-sum ratios range from 0.334 to 2.341 on D3D12 and 0.193 to 2.708 on Vulkan. They cannot be interpreted as the cost of the diagonal or as a guaranteed composition speedup. Use end-to-end matched measurements for future execution-plan decisions.
+
+The Vulkan 256 x 256 batch-eight strided solve has process GPU medians of 0.74040, 1.13392, 0.15404, 0.96488 and 0.15576 ms. The transposed medians are 0.14080, 1.01464, 0.13992, 0.68456 and 0.14660 ms. Their aggregate medians differ substantially but their process distributions overlap. No cause or portable schedule threshold is established. Retain explicit layout selection; future scheduler calibration must account for measurement variability.
+
+The periodic solver uses continuous spectral eigenvalues and projects out the constant mode. A separately discretized matrix-free elliptic solver is a distinct operator; compare both against manufactured solutions and grid refinement rather than demanding identical finite-grid solutions.
