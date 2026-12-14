@@ -19,14 +19,7 @@ groupshared uint long_count;
 groupshared uint long_rows[128];
 #endif
 
-float row_dot(uint row, uint local, uint width)
-{
-    float sum = 0.0f;
-    uint first = offsets[row], last = offsets[row + 1];
-    for (uint i = first + local; i < last; i += width)
-        sum += coefficients[i] * vector_values[columns[i]];
-    return sum;
-}
+#include "csr_row_dot.slangh"
 
 [shader("compute")]
 [numthreads(128, 1, 1)]

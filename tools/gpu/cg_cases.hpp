@@ -356,11 +356,15 @@ void qualify_pcg(Device& device, const std::filesystem::path& shaders, gpu::cg_p
     }
 }
 template<class Device, class Pipeline>
-void qualify_resident_cg(Device& device, const std::filesystem::path& shaders,
-                         gpu::cg_pipelines<Pipeline>& kernels, Pipeline& scalar) {
+void qualify_csr_cg_schedules(Device& device, const std::filesystem::path& shaders,
+                         gpu::cg_pipelines<Pipeline>& kernels, Pipeline& scalar,
+                         Pipeline* curvature = nullptr, Pipeline* pcg_curvature = nullptr) {
     using gpu::memory;
-    auto cg=device.create_pipeline(gpu::kernel::cg_resident,shaders);
-    auto pcg=device.create_pipeline(gpu::kernel::pcg_resident,shaders);
+    std::optional<Pipeline> cg,pcg;
+    if (!curvature) {
+        cg.emplace(device.create_pipeline(gpu::kernel::cg_resident,shaders));
+        pcg.emplace(device.create_pipeline(gpu::kernel::pcg_resident,shaders));
+    }
     auto init=device.create_pipeline(gpu::kernel::pcg_init,shaders);
     auto control=device.create_pipeline(gpu::kernel::pcg_control,shaders);
     auto update=device.create_pipeline(gpu::kernel::pcg_update,shaders);
@@ -373,9 +377,14 @@ void qualify_resident_cg(Device& device, const std::filesystem::path& shaders,
         return resident;
     };
     struct fixture { unsigned n, budget; bool exact_initial, indefinite; };
-    for (auto test : {fixture{17,0,false,false},fixture{129,1,false,false},
-                      fixture{1,32,false,false},fixture{17,32,true,false},
-                      fixture{256,32,false,false},fixture{1,32,false,true}}) {
+    const std::array tests = curvature ?
+        std::array{fixture{257,0,false,false},fixture{257,1,false,false},
+                   fixture{256,32,false,false},fixture{257,32,true,false},
+                   fixture{65535,32,false,false},fixture{257,32,false,true}} :
+        std::array{fixture{17,0,false,false},fixture{129,1,false,false},
+                   fixture{1,32,false,false},fixture{17,32,true,false},
+                   fixture{256,32,false,false},fixture{1,32,false,true}};
+    for (auto test : tests) {
         const auto n=test.n;
         std::vector<std::uint32_t> offsets(n+1),columns;
         std::vector<float> values,expected(n),rhs(n),initial(n),inverse(n);
@@ -403,7 +412,7 @@ void qualify_resident_cg(Device& device, const std::filesystem::path& shaders,
         auto rs=gpu::allocate<iteration_state>(device,1,memory::readback);
         const gpu::csr_view matrix(n,o.view(),i.view(),v.view());
         const gpu::diagonal_preconditioner preconditioner{inv.view(),init,control,update};
-        constexpr float tolerance=1e-10f;
+        const float tolerance=1e-10f*float(std::max(1u,n/256));
         for (bool preconditioned : {false,true}) {
             gpu::conjugate_gradient<Device,Pipeline,std::remove_cv_t<decltype(matrix)>> reference(
                 device,kernels,scalar,matrix,tolerance,x.view(),
@@ -421,12 +430,39 @@ void qualify_resident_cg(Device& device, const std::filesystem::path& shaders,
             for (unsigned step=0;step<test.budget;++step) reference.record_step();
             device.submit();
             const auto [baseline,baseline_x]=observe(reference.status_view());
-            device.begin(); gpu::copy(device,source.view(),x.view());
-            if (preconditioned)
-                gpu::record_csr_cg<true>(device,pcg,matrix,b.view(),x.view(),state.view(),tolerance,test.budget,inv.view());
-            else gpu::record_csr_cg(device,cg,matrix,b.view(),x.view(),state.view(),tolerance,test.budget);
-            device.submit();
-            const auto [result,actual]=observe(state.view());
+            auto execute=[&] {
+                if (curvature) {
+                    gpu::conjugate_gradient<Device,Pipeline,std::remove_cv_t<decltype(matrix)>> fused(
+                        device,kernels,scalar,matrix,tolerance,x.view(),gpu::csr_row_lanes::scalar,
+                        preconditioned ? std::optional{preconditioner} : std::nullopt,
+                        preconditioned ? pcg_curvature : curvature);
+                    device.begin(); gpu::copy(device,source.view(),x.view());
+                    fused.record_init(b.view());
+                    for (unsigned step=0;step<test.budget;++step) fused.record_step();
+                    device.submit();
+                    const auto first=observe(fused.status_view());
+                    // Continue terminal execution without restarting the counter.
+                    if (first.first.status!=iteration_status::running) {
+                        device.begin();
+                        for (unsigned step=0;step<4;++step) fused.record_step();
+                        device.submit();
+                        const auto after=observe(fused.status_view());
+                        if (after.first.status!=first.first.status ||
+                            after.first.iterations!=first.first.iterations ||
+                            after.first.residual_squared!=first.first.residual_squared ||
+                            after.first.coefficient!=first.first.coefficient || after.second!=first.second)
+                            throw std::runtime_error("fused curvature terminal state changed");
+                    }
+                    return first;
+                }
+                device.begin(); gpu::copy(device,source.view(),x.view());
+                if (preconditioned)
+                    gpu::record_csr_cg<true>(device,*pcg,matrix,b.view(),x.view(),state.view(),tolerance,test.budget,inv.view());
+                else gpu::record_csr_cg(device,*cg,matrix,b.view(),x.view(),state.view(),tolerance,test.budget);
+                device.submit();
+                return observe(state.view());
+            };
+            const auto [result,actual]=execute();
             const auto expected_status=test.indefinite ? iteration_status::breakdown :
                 test.budget<2 ? iteration_status::running : iteration_status::residual_converged;
             if (result.status!=expected_status || result.status!=baseline.status ||
@@ -434,18 +470,18 @@ void qualify_resident_cg(Device& device, const std::filesystem::path& shaders,
                 (result.status==iteration_status::running && result.iterations!=test.budget) ||
                 !std::isfinite(result.residual_squared) || result.residual_squared<0 ||
                 !std::isfinite(result.coefficient))
-                throw std::runtime_error("resident CSR CG state mismatch");
+                throw std::runtime_error("CSR CG schedule state mismatch");
             if ((test.exact_initial || test.indefinite || !test.budget) &&
                 (actual!=initial || result.iterations!=0 || result.coefficient!=0.f))
-                throw std::runtime_error("resident CSR CG initial/terminal preservation mismatch");
+                throw std::runtime_error("CSR CG schedule initial/terminal preservation mismatch");
             if (result.status==iteration_status::running &&
                 (std::abs(result.residual_squared-baseline.residual_squared)>2e-5f*baseline.residual_squared ||
                  std::abs(result.coefficient-baseline.coefficient)>2e-5f*std::abs(baseline.coefficient)))
-                throw std::runtime_error("resident CSR CG active recurrence mismatch");
+                throw std::runtime_error("CSR CG schedule active recurrence mismatch");
             double squared=0;
             for (unsigned r=0;r<n;++r) {
                 if (!std::isfinite(actual[r]) || std::abs(actual[r]-baseline_x[r])>2e-5f)
-                    throw std::runtime_error("resident CSR CG reference solution mismatch");
+                    throw std::runtime_error("CSR CG schedule reference solution mismatch");
                 double ax=0;
                 for (unsigned j=offsets[r];j<offsets[r+1];++j)
                     ax+=double(values[j])*actual[columns[j]];
@@ -453,14 +489,15 @@ void qualify_resident_cg(Device& device, const std::filesystem::path& shaders,
                 squared+=error*error;
                 if (result.status==iteration_status::residual_converged &&
                     std::abs(actual[r]-expected[r])>1e-5f)
-                    throw std::runtime_error("resident CSR CG solution mismatch");
+                    throw std::runtime_error("CSR CG schedule solution mismatch");
             }
             if (result.status==iteration_status::residual_converged &&
-                (result.residual_squared>tolerance || squared>4e-10))
-                throw std::runtime_error("resident CSR CG residual mismatch");
+                (result.residual_squared>tolerance || squared>4*double(tolerance)))
+                throw std::runtime_error("CSR CG schedule residual mismatch");
         }
     }
-    std::cout << "Single-workgroup CSR CG/PCG: bounded budget, convergence, breakdown and partial tiles passed\n";
+    std::cout << (curvature ? "Fused curvature CSR CG/PCG" : "Single-workgroup CSR CG/PCG")
+              << ": bounded budget, convergence, breakdown and partial tiles passed\n";
 }
 
 }

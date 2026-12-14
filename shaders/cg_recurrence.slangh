@@ -25,7 +25,9 @@ float positive_ratio_rne(float numerator, float denominator)
     if (exponent < 0) return 0.0f;
 
     uint remainder = x - y, quotient = 1;
+#ifndef MATHURGY_GLSL
     [unroll]
+#endif
     for (uint i = 0; i < 3; ++i)
     {
         uint dividend = remainder << 8;

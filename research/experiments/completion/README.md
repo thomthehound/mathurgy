@@ -8,7 +8,7 @@ The probe retains all partials and verifies every one, the exact modulo-uint32 t
 
 ## Physical qualification
 
-The Radeon 8060S (driver 26.11.2) passed all four extents on D3D12 and Vulkan. Each backend completed 32 reductions, including eight repetitions with 4,097 workgroups. Partial results, totals, reset counters and guards matched the independent references. The cooperative gather subsequently passed the same four extents on both APIs, with eight repetitions of each gather schedule per extent (64 dispatches per backend). The counter was reused across both schedules. Fused numerical controllers remain unqualified.
+The Radeon 8060S (driver 26.11.2) passed all four extents on D3D12 and Vulkan. Each backend completed 32 reductions, including eight repetitions with 4,097 workgroups. Partial results, totals, reset counters and guards matched the independent references. The cooperative gather subsequently passed the same four extents on both APIs, with eight repetitions of each gather schedule per extent (64 dispatches per backend). The counter was reused across both schedules. Fused numerical controllers require separate qualification.
 
 A completion join can combine a global reduction with a scalar continuation decision in the producer dispatch. It cannot launch a new ordinary compute grid. Measure the parallel final gather and fused numerical controllers before integrating the mechanism into production solvers. No inter-workgroup spin or residency assumption is permitted.
 
@@ -22,5 +22,11 @@ cmake --build build-completion --target mathurgy-qualify-d3d12 mathurgy-qualify-
 ```
 
 For paired timing, run the same executables with `--bench-completion` in place of `--completion`. Six sizes from 1 to 8,388,608 elements compare the production hierarchical sum (variant 0), serial last-arrival gather (1), and cooperative last-arrival gather (2). Each records one warmup and three measured submissions, with the same resident input, no timed allocation or readback, and independent exact verification after every submission. The join variants additionally verify all partials, counter reuse and guards. The CSV uses the foundation timing fields; the benchmark is separate from the historical foundation matrix.
+
+## Fused curvature
+
+The optional scalar CSR CG/PCG curvature pipeline combines the matrix-vector product, global dot reduction and recurrence coefficient control. The existing row reduction and coefficient arithmetic are shared across schedules. The curvature dispatch consumes the row packet and may disable the separate update packet; the final controller retires the row packet on breakdown. One additional four-byte device counter is initialized by a fill dispatch at the start of each recurrence and reset by the elected workgroup; a single tile does not need an arrival operation. An active scalar CSR iteration records four dispatches instead of five. The update, convergence controller and direction passes are unchanged.
+
+Run `--curvature` with the same shader directory and adapter to qualify both CG and PCG against the ordinary solver, including a partial tile, 65,535 rows, an exact initial solution, zero budget, a single step, negative curvature and repeated terminal steps. Run `--bench-curvature` for paired complete solves and initial, active and terminal phases; variant 1 is ordinary scalar CSR, variant 2 uses completion. These are separate from the foundation campaign.
 
 Vulkan explicitly requires device-scope shader memory model features for this mode. Common kernels retain their existing requirements. Neither probe is installed with the production shader catalog.

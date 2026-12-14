@@ -1,0 +1,45 @@
+#version 460
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_GOOGLE_include_directive : require
+#pragma use_vulkan_memory_model
+#define MATHURGY_GLSL
+#define asuint floatBitsToUint
+#define asfloat uintBitsToFloat
+#define groupshared shared
+#define GroupMemoryBarrierWithGroupSync() barrier()
+layout(local_size_x=128) in;
+layout(set=0,binding=0,std430) readonly buffer Offsets { uint offsets[]; };
+layout(set=0,binding=1,std430) readonly buffer Columns { uint columns[]; };
+layout(set=0,binding=2,std430) readonly buffer Coefficients { float coefficients[]; };
+layout(set=0,binding=3,std430) readonly buffer Direction { float vector_values[]; };
+layout(set=0,binding=4,std430) writeonly buffer Product { float product[]; };
+layout(set=0,binding=5,std430) devicecoherent buffer Partials { float dot_partials[]; };
+layout(set=0,binding=6,std430) buffer State { uint state[]; };
+layout(set=0,binding=7,std430) writeonly buffer UpdateArgs { uint update_args[]; };
+layout(set=0,binding=8,std430) devicecoherent buffer Arrivals { uint arrivals[]; };
+layout(push_constant) uniform Parameters { uint rows, tiles, padding0, padding1; };
+shared uint last_group;
+
+bool publish_partial(uint group, uint lane, float sum)
+{
+    if (lane==0)
+    {
+        dot_partials[group]=sum;
+        uint previous=atomicAdd(arrivals[0],1u,gl_ScopeDevice,gl_StorageSemanticsBuffer,
+            gl_SemanticsAcquireRelease);
+        last_group=uint(previous+1u==tiles);
+    }
+    controlBarrier(gl_ScopeWorkgroup,gl_ScopeDevice,
+        gl_StorageSemanticsShared|gl_StorageSemanticsBuffer,gl_SemanticsAcquireRelease);
+    return last_group!=0;
+}
+void reset_arrivals()
+{
+    atomicStore(arrivals[0],0u,gl_ScopeDevice,gl_StorageSemanticsBuffer,gl_SemanticsRelease);
+}
+
+#include "curvature_shared.h"
+void main()
+{
+    curvature(gl_WorkGroupID.x,gl_LocalInvocationIndex);
+}

@@ -40,7 +40,14 @@ Partial load_partial(uint i)
 void main(uint3 lane : SV_GroupThreadID)
 {
     if (tiles == 1 && lane.x != 0) return;
-    if (phase != 0 && state[0] != 0) return;
+    if (phase != 0 && state[0] != 0)
+    {
+        // A fused curvature producer can disable the update packet but
+        // cannot modify the indirect packet that launched it.
+        if (phase == 2 && lane.x == 0 && state[0] == 2)
+            row_args[0] = 0;
+        return;
+    }
     Partial sum = Partial(0);
     // The solver has at most 256 tiles. The final reduction is the same
     // tree as reduce_fp32, but its result is consumed in this workgroup.

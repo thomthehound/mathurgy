@@ -1,0 +1,8 @@
+float row_dot(uint row, uint local, uint width)
+{
+    float sum = 0.0f;
+    uint first = offsets[row], last = offsets[row + 1];
+    for (uint i = first + local; i < last; i += width)
+        sum += coefficients[i] * vector_values[columns[i]];
+    return sum;
+}

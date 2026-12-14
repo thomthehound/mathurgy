@@ -36,6 +36,27 @@ int main(int argc, char** argv) {
     using namespace mathurgy;
     using namespace mathurgy::qualification;
     try {
+        if (argc == 4 && (std::string_view(argv[1]) == "--curvature" ||
+                          std::string_view(argv[1]) == "--bench-curvature")) {
+            d3d12::device device(adapter_index(argv[3]));
+            const std::filesystem::path shaders(argv[2]);
+            auto cg_curvature=device.create_pipeline(read_shader(shaders / "cg_curvature.dxil"),{4,5});
+            auto pcg_curvature=device.create_pipeline(read_shader(shaders / "pcg_curvature.dxil"),{4,5});
+            auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
+            if (std::string_view(argv[1]) == "--curvature") {
+                auto kernels=gpu::make_cg_pipelines(device,shaders,fill);
+                auto scalar=device.create_pipeline(gpu::kernel::csr_cg_scalar,shaders);
+                qualify_csr_cg_schedules(device,shaders,kernels,scalar,&cg_curvature,&pcg_curvature);
+            } else {
+                auto spmv=device.create_pipeline(gpu::kernel::csr_spmv,shaders);
+                auto gemv=device.create_pipeline(gpu::kernel::gemv_fp32,shaders);
+                std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
+                          << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
+                for (auto suite : {"iterative","iterative-phases"})
+                    benchmark_solvers(device,shaders,fill,spmv,gemv,suite,&cg_curvature,&pcg_curvature);
+            }
+            return 0;
+        }
         if (argc == 4 && (std::string_view(argv[1]) == "--completion" ||
                           std::string_view(argv[1]) == "--bench-completion")) {
             d3d12::device device(adapter_index(argv[3]));
@@ -233,7 +254,7 @@ int main(int argc, char** argv) {
         auto scalar_cg = device.create_pipeline(gpu::kernel::csr_cg_scalar, shaders);
         qualify_cg(device, cg, spmv, gemv, scalar_cg);
         qualify_pcg(device, shaders, cg, spmv, gemv, scalar_cg);
-        qualify_resident_cg(device, shaders, cg, scalar_cg);
+        qualify_csr_cg_schedules(device, shaders, cg, scalar_cg);
         qualify_direct_solve(device, shaders, fill);
         qualify_graph(device, contraction, affine, activation, residual, mean);
         auto rms = device.create_pipeline(gpu::kernel::masked_rms, shaders);
