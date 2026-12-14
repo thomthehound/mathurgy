@@ -78,3 +78,28 @@ with TemporaryDirectory() as tmp:
     else:
         raise AssertionError("mismatched device accepted")
 print("Foundation benchmark evidence qualification passed")
+
+with TemporaryDirectory() as tmp:
+    raw = Path(tmp) / "phases.csv"
+    cases = foundation_cases("iterative-phases")
+    if len(cases) != 3 * len(foundation_cases("iterative")) or cases & foundation_cases("all"):
+        raise AssertionError("solver phase cases changed the foundation matrix")
+    with raw.open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow(FOUNDATION_FIELDS)
+        for key in sorted(cases):
+            for sample in range(3):
+                writer.writerow((*key, sample, 0.01, 0.02, 0.03, 0.05, int(key[0].endswith("_step"))))
+    groups, lines = read_foundation(raw, cases)
+    for i, line in enumerate(lines):
+        if line.startswith("cg_step,"):
+            lines[i] = line.rsplit(",", 1)[0] + ",0"
+            break
+    raw.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        read_foundation(raw, cases)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("zero completed steps accepted for active iteration")
+print("Solver phase evidence qualification passed")

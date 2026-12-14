@@ -48,6 +48,12 @@ FOUNDATION_CASES |= {
     ("cholesky_solve", n, cols, 0, 0) for n in (64, 256, 1024) for cols in (1, 32, 128)
 }
 
+ITERATIVE_PHASE_CASES = {
+    (f"{op}_{phase}", rows, cols, budget, variant)
+    for op, rows, cols, _, variant in FOUNDATION_CASES if op in ("cg", "pcg")
+    for phase, budget in (("init", 0), ("step", 1), ("terminal", 32))
+}
+
 FOUNDATION_SUITES = {
     "all": {case[0] for case in FOUNDATION_CASES},
     "vector": {"axpby", "dot"},
@@ -56,12 +62,13 @@ FOUNDATION_SUITES = {
     "gemv": {"gemv"},
     "sparse": {"spmv", "spmm"},
     "iterative": {"cg", "pcg"},
+    "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
     "direct": {"cholesky", "cholesky_solve"},
 }
 
 
 def foundation_cases(suite):
-    return {case for case in FOUNDATION_CASES if case[0] in FOUNDATION_SUITES[suite]}
+    return {case for case in FOUNDATION_CASES | ITERATIVE_PHASE_CASES if case[0] in FOUNDATION_SUITES[suite]}
 
 
 MATRIX_FIELDS = "operation,rows,cols,inner,pattern,method,channels,scratch_bytes,sample,gpu_ms,wall_ms".split(",")
@@ -187,9 +194,12 @@ def read_foundation(stdout, cases):
         timings = tuple(float(row[f]) for f in FOUNDATION_FIELDS[6:10])
         iterations = int(row["iterations"])
         gpu, record, submit, wall = timings
+        expected_iterations = (
+            1 <= iterations <= key[3] if key[0] in ("cg", "pcg")
+            else iterations == (1 if key[0] in ("cg_step", "pcg_step") else 0))
         if (key not in cases or not 0 <= sample < SAMPLES
                 or not all(map(math.isfinite, timings))
-                or (not 1 <= iterations <= key[3] if key[0] in ("cg", "pcg") else iterations != 0)
+                or not expected_iterations
                 or gpu <= 0 or record < 0 or submit <= 0 or wall <= 0
                 or not math.isclose(record + submit, wall, rel_tol=1e-9, abs_tol=1e-9)):
             raise ValueError("invalid foundation sample")

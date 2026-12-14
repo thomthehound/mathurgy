@@ -82,7 +82,8 @@ template<class Device, class Pipeline>
 void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
                        Pipeline& fill, Pipeline& spmv, Pipeline& gemv, std::string_view suite) {
     using gpu::memory;
-    if (suite == "all" || suite == "iterative") {
+    const bool phases = suite == "iterative-phases";
+    if (suite == "all" || suite == "iterative" || phases) {
         auto cg=gpu::make_cg_pipelines(device,shaders,fill);
         auto scalar=device.create_pipeline(gpu::kernel::csr_cg_scalar,shaders);
         auto init=device.create_pipeline(gpu::kernel::pcg_init,shaders);
@@ -122,19 +123,21 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
                 for (bool pcg : {false,true}) {
                     Solver solver(device,cg,matvec,matrix,tolerance,x.view(),schedule,
                                   pcg ? std::optional{preconditioner} : std::nullopt);
-                    foundation_samples(device,pcg?"pcg":"cg",n,n,32,variant,[&] {
+                    const auto reset=[&] {
                         device.begin();
                         gpu::fill32(device,fill,x.view(),0.f);
                         device.submit();
-                    },[&] {
-                        solver.record_init(b.view());
-                        for (unsigned step=0;step<32;++step) solver.record_step();
-                    },[&] {
+                    };
+                    const auto observe=[&] {
                         device.begin();
                         gpu::copy(device,x.view(),rx.view());
                         gpu::copy(device,solver.status_view(),rs.view());
                         device.submit();
-                        std::array<iteration_state,1> state{}; rs.read(state); rx.read(actual);
+                        std::array<iteration_state,1> state{};
+                        rs.read(state); rx.read(actual);
+                        return state[0];
+                    };
+                    const auto verify_converged=[&](iteration_state state) {
                         double residual=0;
                         for (unsigned r=0;r<n;++r) {
                             if (!std::isfinite(actual[r]) || std::abs(actual[r]-expected[r])>2e-4f)
@@ -144,11 +147,83 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
                                 ax+=double(values[j])*actual[columns[j]];
                             const double e=rhs[r]-ax; residual+=e*e;
                         }
-                        if (state[0].status!=iteration_status::residual_converged ||
-                            !(state[0].residual_squared>=0 && state[0].residual_squared<=tolerance) ||
-                            !state[0].iterations || state[0].iterations>32 || residual>4e-12*b_squared)
+                        if (state.status!=iteration_status::residual_converged ||
+                            !(state.residual_squared>=0 && state.residual_squared<=tolerance) ||
+                            !state.iterations || state.iterations>32 || residual>4e-12*b_squared)
                             throw std::runtime_error("foundation solver residual mismatch");
-                        return state[0].iterations;
+                        return state.iterations;
+                    };
+                    const auto steps=[&] {
+                        for (unsigned step=0;step<32;++step) solver.record_step();
+                    };
+                    if (!phases) {
+                        foundation_samples(device,pcg?"pcg":"cg",n,n,32,variant,reset,[&] {
+                            solver.record_init(b.view());
+                            steps();
+                        },[&] { return verify_converged(observe()); });
+                        continue;
+                    }
+
+                    // Independent first-iteration reference from x=0.
+                    std::vector<double> direction(n), product(n);
+                    double rho=0, curvature=0;
+                    for (unsigned r=0;r<n;++r) {
+                        direction[r]=double(rhs[r])*(pcg?inverse[r]:1.f);
+                        rho+=rhs[r]*direction[r];
+                    }
+                    for (unsigned r=0;r<n;++r) {
+                        for (auto j=offsets[r];j<offsets[r+1];++j)
+                            product[r]+=values[j]*direction[columns[j]];
+                        curvature+=direction[r]*product[r];
+                    }
+                    const double alpha=rho/curvature;
+                    double first_norm=0;
+                    for (unsigned r=0;r<n;++r) {
+                        const double residual=rhs[r]-alpha*product[r];
+                        first_norm+=residual*residual;
+                    }
+                    const auto verify_initial=[&] {
+                        const auto state=observe();
+                        if (state.status!=iteration_status::running || state.iterations!=0 ||
+                            !std::isfinite(state.residual_squared) ||
+                            std::abs(state.residual_squared-b_squared)>2e-5*b_squared ||
+                            std::any_of(actual.begin(),actual.end(),[](float v){return v!=0.f;}))
+                            throw std::runtime_error("foundation solver initialization mismatch");
+                        return 0u;
+                    };
+                    foundation_samples(device,pcg?"pcg_init":"cg_init",n,n,0,variant,reset,
+                        [&] { solver.record_init(b.view()); },verify_initial);
+                    foundation_samples(device,pcg?"pcg_step":"cg_step",n,n,1,variant,[&] {
+                        reset();
+                        device.begin(); solver.record_init(b.view()); device.submit();
+                        verify_initial();
+                    },[&] { solver.record_step(); },[&] {
+                        const auto state=observe();
+                        if (state.status!=iteration_status::running || state.iterations!=1 ||
+                            !std::isfinite(state.residual_squared) ||
+                            std::abs(state.residual_squared-first_norm)>2e-5*b_squared)
+                            throw std::runtime_error("foundation solver first-step residual mismatch");
+                        for (unsigned r=0;r<n;++r)
+                            if (!std::isfinite(actual[r]) ||
+                                std::abs(actual[r]-alpha*direction[r])>2e-5)
+                                throw std::runtime_error("foundation solver first-step solution mismatch");
+                        return 1u;
+                    });
+                    std::vector<float> terminal(n);
+                    iteration_state saved{};
+                    foundation_samples(device,pcg?"pcg_terminal":"cg_terminal",n,n,32,variant,[&] {
+                        reset();
+                        device.begin(); solver.record_init(b.view()); steps(); device.submit();
+                        saved=observe();
+                        verify_converged(saved);
+                        terminal=actual;
+                    },steps,[&] {
+                        const auto state=observe();
+                        if (state.status!=saved.status || state.iterations!=saved.iterations ||
+                            state.residual_squared!=saved.residual_squared ||
+                            state.coefficient!=saved.coefficient || actual!=terminal)
+                            throw std::runtime_error("foundation solver terminal state changed");
+                        return 0u;
                     });
                 }
             };
@@ -226,7 +301,7 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
 
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,8> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "iterative", "direct"};
+    constexpr std::array<std::string_view,9> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "iterative", "direct", "iterative-phases"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     using gpu::memory;
@@ -425,7 +500,7 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
             });
         }
     }
-    if (suite == "all" || suite == "iterative" || suite == "direct")
+    if (suite == "all" || suite == "iterative" || suite == "direct" || suite == "iterative-phases")
         benchmark_solvers(device,shaders,fill,spmv,gemv,suite);
 }
 }
