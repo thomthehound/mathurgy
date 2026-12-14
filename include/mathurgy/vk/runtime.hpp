@@ -40,6 +40,7 @@ public:
     void read(std::span<std::byte> data) const;
 };
 
+// Owns a native executable; immutable binding layouts belong to the device.
 class pipeline {
     struct implementation;
     std::unique_ptr<implementation> impl;

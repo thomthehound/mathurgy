@@ -6,6 +6,7 @@
 #include <wrl/client.h>
 #include <cstring>
 #include <algorithm>
+#include <array>
 #include <vector>
 #include <iostream>
 #include <stdexcept>
@@ -161,7 +162,7 @@ std::size_t buffer::size() const noexcept { return impl->bytes; }
 struct pipeline::implementation {
     ID3D12Device* owner;
     gpu::bindings layout;
-    ComPtr<ID3D12RootSignature> root;
+    ID3D12RootSignature* root;
     ComPtr<ID3D12PipelineState> state;
 };
 pipeline::pipeline(std::unique_ptr<implementation> value) : impl(std::move(value)) {}
@@ -190,7 +191,14 @@ struct device::implementation {
     bool recording = false;
     bool subgroup_arithmetic = false;
     unsigned subgroup_min = 0, subgroup_max = 0;
-    const pipeline::implementation* bound_pipeline = nullptr;
+    struct root_layout {
+        gpu::bindings shape;
+        ComPtr<ID3D12RootSignature> root;
+    };
+    std::vector<root_layout> layouts;
+    ID3D12PipelineState* bound_pipeline = nullptr;
+    ID3D12RootSignature* bound_root = nullptr;
+    std::array<D3D12_GPU_VIRTUAL_ADDRESS,31> bound_addresses{};
 
     implementation(IDXGIAdapter1* adapter, unsigned in_flight) : contexts(in_flight) {
         if (!in_flight) throw std::invalid_argument("zero recording contexts");
@@ -385,28 +393,37 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
     auto result = std::make_unique<pipeline::implementation>();
     result->owner = impl->device.Get();
     result->layout = layout;
-    std::vector<D3D12_ROOT_PARAMETER> parameters(layout.reads + layout.writes + 1);
-    for (unsigned i = 0; i < layout.reads; ++i) {
-        parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-        parameters[i].Descriptor.ShaderRegister = i;
-    }
-    for (unsigned i = 0; i < layout.writes; ++i) {
-        auto& parameter = parameters[layout.reads + i];
-        parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-        parameter.Descriptor.ShaderRegister = i;
-    }
-    parameters.back().ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    parameters.back().Constants.Num32BitValues = layout.parameter_words;
-    D3D12_ROOT_SIGNATURE_DESC root_desc{};
-    root_desc.NumParameters = static_cast<UINT>(parameters.size());
-    root_desc.pParameters = parameters.data();
-    ComPtr<ID3DBlob> serialized, errors;
-    check(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1,
-                                      &serialized, &errors), "D3D12SerializeRootSignature");
-    check(impl->device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
-                                          IID_PPV_ARGS(&result->root)), "CreateRootSignature");
+    auto found = std::find_if(impl->layouts.begin(),impl->layouts.end(),[&](const auto& entry) {
+        return entry.shape.reads == layout.reads && entry.shape.writes == layout.writes &&
+               entry.shape.parameter_words == layout.parameter_words;
+    });
+    if (found == impl->layouts.end()) {
+        implementation::root_layout entry{layout, {}};
+        std::vector<D3D12_ROOT_PARAMETER> parameters(layout.reads + layout.writes + 1);
+        for (unsigned i = 0; i < layout.reads; ++i) {
+            parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+            parameters[i].Descriptor.ShaderRegister = i;
+        }
+        for (unsigned i = 0; i < layout.writes; ++i) {
+            auto& parameter = parameters[layout.reads + i];
+            parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+            parameter.Descriptor.ShaderRegister = i;
+        }
+        parameters.back().ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        parameters.back().Constants.Num32BitValues = layout.parameter_words;
+        D3D12_ROOT_SIGNATURE_DESC root_desc{};
+        root_desc.NumParameters = static_cast<UINT>(parameters.size());
+        root_desc.pParameters = parameters.data();
+        ComPtr<ID3DBlob> serialized, errors;
+        check(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1,
+                                          &serialized, &errors), "D3D12SerializeRootSignature");
+        check(impl->device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
+                                              IID_PPV_ARGS(&entry.root)), "CreateRootSignature");
+        impl->layouts.push_back(std::move(entry));
+        result->root = impl->layouts.back().root.Get();
+    } else result->root = found->root.Get();
     D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
-    desc.pRootSignature = result->root.Get();
+    desc.pRootSignature = result->root;
     desc.CS = {shader.data(), shader.size()};
     check(impl->device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&result->state)),
           "CreateComputePipelineState");
@@ -445,6 +462,7 @@ bool device::try_begin(bool timed) {
     check(impl->active->allocator->Reset(), "Reset command allocator");
     check(impl->active->commands->Reset(impl->active->allocator.Get(), nullptr), "Reset command list");
     impl->bound_pipeline = nullptr;
+    impl->bound_root = nullptr;
     impl->recording = true;
     impl->active->timed = timed;
     if (timed) impl->active->commands->EndQuery(impl->active->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
@@ -536,10 +554,15 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
             throw std::invalid_argument("aliased writable allocation");
     }
     auto* cmd = impl->active->commands.Get();
-    if (impl->bound_pipeline != kernel.impl.get()) {
-        cmd->SetPipelineState(kernel.impl->state.Get());
-        cmd->SetComputeRootSignature(kernel.impl->root.Get());
-        impl->bound_pipeline = kernel.impl.get();
+    auto& p = *kernel.impl;
+    if (impl->bound_pipeline != p.state.Get()) {
+        cmd->SetPipelineState(p.state.Get());
+        impl->bound_pipeline = p.state.Get();
+    }
+    const bool new_root = impl->bound_root != p.root;
+    if (new_root) {
+        cmd->SetComputeRootSignature(p.root);
+        impl->bound_root = p.root;
     }
     // At most 31 root buffer bindings and one indirect argument resource.
     D3D12_RESOURCE_BARRIER barriers[32];
@@ -547,12 +570,22 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
     for (const auto& b : reads) {
         auto& x = *allocation(b)->impl;
         x.transition(barriers, count, impl->fence_value + 1, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        cmd->SetComputeRootShaderResourceView(slot++, x.address + range_offset(b));
+        const auto address = x.address + range_offset(b);
+        if (new_root || impl->bound_addresses[slot] != address) {
+            cmd->SetComputeRootShaderResourceView(slot, address);
+            impl->bound_addresses[slot] = address;
+        }
+        ++slot;
     }
     for (const auto& b : writes) {
         auto& x = *allocation(b)->impl;
         x.transition(barriers, count, impl->fence_value + 1, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        cmd->SetComputeRootUnorderedAccessView(slot++, x.address + range_offset(b));
+        const auto address = x.address + range_offset(b);
+        if (new_root || impl->bound_addresses[slot] != address) {
+            cmd->SetComputeRootUnorderedAccessView(slot, address);
+            impl->bound_addresses[slot] = address;
+        }
+        ++slot;
     }
     if (arguments) arguments->impl->transition(barriers, count, impl->fence_value + 1, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
     if (count) cmd->ResourceBarrier(count, barriers);

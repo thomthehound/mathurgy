@@ -245,17 +245,12 @@ unsigned buffer::memory_type_index() const noexcept { return impl->storage.memor
 struct pipeline::implementation {
     VkDevice owner{};
     gpu::bindings layout{};
-    VkDescriptorSetLayout descriptors{};
     VkPipelineLayout pipeline_layout{};
     VkShaderModule module{};
     VkPipeline state{};
-    std::vector<VkDescriptorBufferInfo> buffers;
-    std::vector<VkWriteDescriptorSet> writes;
     ~implementation() {
         if (state) vkDestroyPipeline(owner, state, nullptr);
         if (module) vkDestroyShaderModule(owner, module, nullptr);
-        if (pipeline_layout) vkDestroyPipelineLayout(owner, pipeline_layout, nullptr);
-        if (descriptors) vkDestroyDescriptorSetLayout(owner, descriptors, nullptr);
     }
 };
 pipeline::pipeline(std::unique_ptr<implementation> value) : impl(std::move(value)) {}
@@ -304,7 +299,23 @@ struct device::implementation {
         barriers.clear();
     }
     bool recording = false;
+    struct native_layout {
+        VkDevice owner;
+        unsigned count, words;
+        VkDescriptorSetLayout descriptors{};
+        VkPipelineLayout layout{};
+        native_layout(VkDevice device, unsigned bindings, unsigned parameters)
+            : owner(device), count(bindings), words(parameters) {}
+        ~native_layout() {
+            if (layout) vkDestroyPipelineLayout(owner, layout, nullptr);
+            if (descriptors) vkDestroyDescriptorSetLayout(owner, descriptors, nullptr);
+        }
+    };
+    std::vector<std::unique_ptr<native_layout>> layouts;
     VkPipeline bound_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout bound_layout = VK_NULL_HANDLE;
+    std::vector<VkDescriptorBufferInfo> bound_buffers;
+    std::vector<VkWriteDescriptorSet> changed_bindings;
     bool cooperative = false;
     bool subgroup_arithmetic = false;
     unsigned subgroup_min = 0, subgroup_max = 0;
@@ -314,6 +325,7 @@ struct device::implementation {
         if (!device) return;
         if (submitted > completed) vkDeviceWaitIdle(device);
         contexts.clear();
+        layouts.clear();
         vkDestroyDevice(device, nullptr);
     }
 
@@ -352,6 +364,8 @@ struct device::implementation {
                                   props.limits.maxDescriptorSetStorageBuffers,
                                   props.limits.maxPerStageResources, push_limits.maxPushDescriptors});
         barriers.reserve(std::max<std::size_t>(2, std::size_t(binding_limit) + 1));
+        bound_buffers.resize(binding_limit);
+        changed_bindings.reserve(binding_limit);
         uint32_t count{};
         vkGetPhysicalDeviceQueueFamilyProperties(adapter, &count, nullptr);
         std::vector<VkQueueFamilyProperties> families(count);
@@ -683,25 +697,33 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
     result->owner = impl->device;
     result->layout = layout;
     const unsigned count = layout.reads + layout.writes;
-    std::vector<VkDescriptorSetLayoutBinding> bindings(count);
-    for (unsigned i = 0; i < count; ++i) {
-        bindings[i].binding = i;
-        bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        bindings[i].descriptorCount = 1;
-        bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-    }
-    VkDescriptorSetLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layout_info.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-    layout_info.bindingCount = count;
-    layout_info.pBindings = bindings.data();
-    check(vkCreateDescriptorSetLayout(impl->device, &layout_info, nullptr, &result->descriptors), "vkCreateDescriptorSetLayout");
-    VkPipelineLayoutCreateInfo pipeline_layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pipeline_layout_info.setLayoutCount = 1;
-    pipeline_layout_info.pSetLayouts = &result->descriptors;
-    const VkPushConstantRange parameters{VK_SHADER_STAGE_COMPUTE_BIT, 0, layout.parameter_words * static_cast<std::uint32_t>(sizeof(std::uint32_t))};
-    pipeline_layout_info.pushConstantRangeCount = 1;
-    pipeline_layout_info.pPushConstantRanges = &parameters;
-    check(vkCreatePipelineLayout(impl->device, &pipeline_layout_info, nullptr, &result->pipeline_layout), "vkCreatePipelineLayout");
+    auto found = std::find_if(impl->layouts.begin(),impl->layouts.end(),[&](const auto& entry) {
+        return entry->count == count && entry->words == layout.parameter_words;
+    });
+    if (found == impl->layouts.end()) {
+        auto entry = std::make_unique<implementation::native_layout>(impl->device, count, layout.parameter_words);
+        std::vector<VkDescriptorSetLayoutBinding> bindings(count);
+        for (unsigned i = 0; i < count; ++i) {
+            bindings[i].binding = i;
+            bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            bindings[i].descriptorCount = 1;
+            bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        }
+        VkDescriptorSetLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        layout_info.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+        layout_info.bindingCount = count;
+        layout_info.pBindings = bindings.data();
+        check(vkCreateDescriptorSetLayout(impl->device, &layout_info, nullptr, &entry->descriptors), "vkCreateDescriptorSetLayout");
+        VkPipelineLayoutCreateInfo pipeline_layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pipeline_layout_info.setLayoutCount = 1;
+        pipeline_layout_info.pSetLayouts = &entry->descriptors;
+        const VkPushConstantRange parameters{VK_SHADER_STAGE_COMPUTE_BIT, 0, layout.parameter_words * static_cast<std::uint32_t>(sizeof(std::uint32_t))};
+        pipeline_layout_info.pushConstantRangeCount = 1;
+        pipeline_layout_info.pPushConstantRanges = &parameters;
+        check(vkCreatePipelineLayout(impl->device, &pipeline_layout_info, nullptr, &entry->layout), "vkCreatePipelineLayout");
+        result->pipeline_layout = entry->layout;
+        impl->layouts.push_back(std::move(entry));
+    } else result->pipeline_layout = (*found)->layout;
     if (shader.empty() || shader.size() % sizeof(uint32_t) != 0) throw std::runtime_error("invalid SPIR-V size");
     std::vector<uint32_t> words(shader.size() / sizeof(uint32_t));
     std::memcpy(words.data(), shader.data(), shader.size());
@@ -725,16 +747,6 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
           "vkCreateComputePipelines");
     vkDestroyShaderModule(impl->device, result->module, nullptr);
     result->module = VK_NULL_HANDLE;
-    result->buffers.resize(count);
-    result->writes.resize(count);
-    for (unsigned i = 0; i < count; ++i) {
-        auto& write = result->writes[i];
-        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstBinding = i;
-        write.descriptorCount = 1;
-        write.descriptorType = bindings[i].descriptorType;
-        write.pBufferInfo = &result->buffers[i];
-    }
     return pipeline(std::move(result));
 }
 
@@ -771,6 +783,7 @@ bool device::try_begin(bool timed) {
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     check(vkBeginCommandBuffer(impl->active->commands, &begin), "vkBeginCommandBuffer");
     impl->bound_pipeline = VK_NULL_HANDLE;
+    impl->bound_layout = VK_NULL_HANDLE;
     impl->recording = true;
     impl->active->timed = timed;
     if (timed) {
@@ -869,6 +882,8 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
             throw std::invalid_argument("aliased writable allocation");
     }
     auto& p = *kernel.impl;
+    const bool new_layout = impl->bound_layout != p.pipeline_layout;
+    impl->changed_bindings.clear();
     unsigned slot = 0;
     const auto bind = [&](const Binding& b, VkAccessFlags2 access) {
         auto& x = *allocation(b)->impl;
@@ -877,7 +892,19 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
             else return b.size();
         }();
         x.use(impl->barriers, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, access);
-        p.buffers[slot++] = {x.storage.handle, range_offset(b), bytes};
+        auto& previous = impl->bound_buffers[slot];
+        const auto offset = range_offset(b);
+        if (new_layout || previous.buffer != x.storage.handle ||
+            previous.offset != offset || previous.range != bytes) {
+            previous = {x.storage.handle, offset, bytes};
+            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            write.dstBinding = slot;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            write.pBufferInfo = &previous;
+            impl->changed_bindings.push_back(write);
+        }
+        ++slot;
     };
     for (const auto& b : reads) bind(b, VK_ACCESS_2_SHADER_READ_BIT);
     for (const auto& b : writes) bind(b, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
@@ -887,8 +914,11 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
         vkCmdBindPipeline(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.state);
         impl->bound_pipeline = p.state;
     }
-    impl->push_descriptors(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline_layout,
-                           0, static_cast<uint32_t>(p.writes.size()), p.writes.data());
+    if (!impl->changed_bindings.empty()) {
+        impl->push_descriptors(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline_layout, 0,
+                               static_cast<uint32_t>(impl->changed_bindings.size()), impl->changed_bindings.data());
+        impl->bound_layout = p.pipeline_layout;
+    }
     vkCmdPushConstants(impl->active->commands, p.pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
                        0, static_cast<std::uint32_t>(constants.size() * sizeof(std::uint32_t)), constants.begin());
 }
