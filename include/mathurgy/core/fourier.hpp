@@ -110,6 +110,27 @@ public:
     }
 };
 
+// Real local FFT: pack even/odd samples into a half-length complex
+// transform for even N; odd smooth N uses a full local transform.
+// Spectrum contains bins 0..floor(N/2), not a redundant full spectrum.
+class real_fft_plan {
+    std::uint32_t n;
+    mixed_radix_fft_plan local;
+
+public:
+    explicit real_fft_plan(std::uint32_t length)
+        : n(length), local(length%2==0?length/2:length) {}
+
+    std::uint32_t length() const noexcept { return n; }
+    std::uint32_t spectrum_count() const noexcept { return n/2+1; }
+    const mixed_radix_fft_plan& local_plan() const noexcept { return local; }
+    std::uint32_t coefficient_count() const noexcept { return n; }
+    std::vector<complex32> coefficients() const { return detail::fft_full_roots(n); }
+    float scale(fft_normalization normalization) const {
+        return detail::fft_scale(n,normalization);
+    }
+};
+
 // Explicit two-factor smooth schedule. Each factor has a local DIF plan;
 // order determines physical access and available parallelism.
 class staged_mixed_fft_plan {

@@ -158,7 +158,145 @@ void qualify_fourier_case(Device& device, const Plan& plan, const char* name,
 }
 
 template<class Device>
+void qualify_real_fourier(Device& device, const std::filesystem::path& shaders) {
+    using gpu::memory;
+    auto forward=device.create_pipeline(gpu::kernel::fft_real_forward,shaders);
+    auto inverse=device.create_pipeline(gpu::kernel::fft_real_inverse,shaders);
+    constexpr unsigned batches=3;
+    constexpr float guard=-12345.f;
+    constexpr complex32 complex_guard{guard,guard};
+    const auto align=device.storage_alignment();
+    const auto start=std::max<std::size_t>(1,align/sizeof(float));
+    const auto packed_start=std::max<std::size_t>(1,align/sizeof(complex32));
+    const auto wide=[](complex32 z){return std::complex<double>(z.real,z.imag);};
+    for (unsigned n:{1u,2u,3u,5u,6u,10u,25u,60u,125u,256u,512u,625u,1000u,2048u}) {
+        const real_fft_plan plan(n);
+        const auto bins=plan.spectrum_count();
+        const row_major_layout a{batches,n,n+3}, b{batches,bins,bins+5};
+        std::vector<float> input(start+a.span_size()+3,guard), real_seed(input.size(),guard);
+        std::vector<complex32> complex_seed(packed_start+b.span_size()+3,complex_guard),
+                               arbitrary=complex_seed;
+        std::vector<std::complex<double>> reference(std::size_t(batches)*bins);
+        std::vector<double> inverse_reference(std::size_t(batches)*n);
+        for (unsigned batch=0;batch<batches;++batch) {
+            for (unsigned j=0;j<n;++j) {
+                const double angle=2*std::numbers::pi_v<double>*double(j)*double(n/4)/n;
+                input[start+batch*a.row_stride+j]=batch==0?(j==n/2?1.f:0.f):
+                    batch==1?float(std::cos(angle)):
+                    float(int((7*j+3)%17)-8)/11.f;
+            }
+            for (unsigned k=0;k<bins;++k) {
+                arbitrary[packed_start+batch*b.row_stride+k]={
+                    float(int((3*k+batch)%11)-5)/7.f,float(int((5*k+batch)%13)-6)/9.f};
+                for (unsigned j=0;j<n;++j) {
+                    const double angle=-2*std::numbers::pi_v<double>*double(j)*double(k)/n;
+                    reference[std::size_t(batch)*bins+k]+=
+                        double(input[start+batch*a.row_stride+j])*
+                        std::complex<double>(std::cos(angle),std::sin(angle));
+                }
+            }
+            for (unsigned j=0;j<n;++j) {
+                double sum=arbitrary[packed_start+batch*b.row_stride].real;
+                for (unsigned k=1;k<bins;++k) {
+                    const auto z=wide(arbitrary[packed_start+batch*b.row_stride+k]);
+                    const double angle=2*std::numbers::pi_v<double>*double(j)*double(k)/n;
+                    if (n%2==0 && k==n/2)
+                        sum+=z.real*(j%2?-1.0:1.0);
+                    else
+                        sum+=2*std::real(z*std::complex<double>(std::cos(angle),std::sin(angle)));
+                }
+                inverse_reference[std::size_t(batch)*n+j]=sum;
+            }
+        }
+        auto hx=gpu::allocate<float>(device,input.size(),memory::upload);
+        auto hs=gpu::allocate<float>(device,input.size(),memory::upload);
+        auto hy=gpu::allocate<complex32>(device,complex_seed.size(),memory::upload);
+        auto hi=gpu::allocate<complex32>(device,arbitrary.size(),memory::upload);
+        const auto roots=plan.coefficients();
+        auto hc=gpu::allocate<complex32>(device,roots.size(),memory::upload);
+        auto dx=gpu::allocate<float>(device,input.size(),memory::device);
+        auto dz=gpu::allocate<float>(device,input.size(),memory::device);
+        auto dy=gpu::allocate<complex32>(device,complex_seed.size(),memory::device);
+        auto dc=gpu::allocate<complex32>(device,roots.size(),memory::device);
+        auto ry=gpu::allocate<complex32>(device,complex_seed.size(),memory::readback);
+        auto rz=gpu::allocate<float>(device,input.size(),memory::readback);
+        hx.write(input); hs.write(real_seed); hy.write(complex_seed); hi.write(arbitrary); hc.write(roots);
+        device.begin();
+        gpu::copy(device,hx.view(),dx.view()); gpu::copy(device,hc.view(),dc.view());
+        device.submit();
+        std::vector<float> result(input.size());
+        std::vector<complex32> spectrum(complex_seed.size());
+        const double bound=4e-6*(1+plan.local_plan().stages());
+        for (auto normalization:{fft_normalization::none,fft_normalization::by_length,fft_normalization::unitary}) {
+            const auto inv_norm=normalization==fft_normalization::none?fft_normalization::by_length:
+                normalization==fft_normalization::by_length?fft_normalization::none:fft_normalization::unitary;
+            const double scale=plan.scale(normalization), inv_scale=plan.scale(inv_norm);
+            device.begin();
+            gpu::copy(device,hy.view(),dy.view()); gpu::copy(device,hs.view(),dz.view());
+            gpu::rfft_local(device,forward,plan,dc.view(),dx.matrix(a,start),dy.matrix(b,packed_start),normalization);
+            gpu::irfft_local(device,inverse,plan,dc.view(),dy.matrix(b,packed_start),dz.matrix(a,start),inv_norm);
+            gpu::copy(device,dy.view(),ry.view()); gpu::copy(device,dz.view(),rz.view());
+            device.submit();
+            ry.read(spectrum); rz.read(result);
+            for (unsigned batch=0;batch<batches;++batch) {
+                double energy=0, magnitude=0, spectral_energy=0;
+                for (unsigned j=0;j<n;++j) {
+                    const auto i=start+batch*a.row_stride+j;
+                    const double x=input[i], error=std::abs(double(result[i])-x);
+                    if (!std::isfinite(error) || error>bound)
+                        throw std::runtime_error("real FFT round trip mismatch");
+                    energy+=x*x; magnitude+=std::abs(x); result[i]=guard;
+                }
+                for (unsigned k=0;k<bins;++k) {
+                    const auto i=packed_start+batch*b.row_stride+k;
+                    const bool endpoint=k==0 || (n%2==0 && k==n/2);
+                    const auto value=wide(spectrum[i]);
+                    const auto error=std::abs(value-reference[std::size_t(batch)*bins+k]*scale);
+                    if (!std::isfinite(error) || error>bound*magnitude*scale ||
+                        (endpoint && spectrum[i].imag!=0.f))
+                        throw std::runtime_error("real FFT half-spectrum mismatch");
+                    spectral_energy+=(endpoint?1.0:2.0)*std::norm(value);
+                    spectrum[i]=complex_guard;
+                }
+                if (std::abs(spectral_energy-energy*n*scale*scale)>bound*energy*n*scale*scale)
+                    throw std::runtime_error("real FFT Parseval mismatch");
+            }
+            if (spectrum!=complex_seed || result!=real_seed)
+                throw std::runtime_error("real FFT guard modified");
+            // Independently supplied Hermitian bins; nonzero imaginary
+            // endpoint values exercise the real-signal projection contract.
+            device.begin();
+            gpu::copy(device,hi.view(),dy.view()); gpu::copy(device,hs.view(),dz.view());
+            gpu::irfft_local(device,inverse,plan,dc.view(),dy.matrix(b,packed_start),dz.matrix(a,start),inv_norm);
+            gpu::copy(device,dz.view(),rz.view());
+            device.submit();
+            rz.read(result);
+            for (unsigned batch=0;batch<batches;++batch) {
+                double magnitude=0;
+                for (unsigned k=0;k<bins;++k)
+                    magnitude+=2*std::abs(wide(arbitrary[packed_start+batch*b.row_stride+k]));
+                for (unsigned j=0;j<n;++j) {
+                    const auto i=start+batch*a.row_stride+j;
+                    const auto error=std::abs(double(result[i])-inverse_reference[std::size_t(batch)*n+j]*inv_scale);
+                    if (!std::isfinite(error) || error>bound*magnitude*inv_scale)
+                        throw std::runtime_error("independent real inverse FFT mismatch");
+                    result[i]=guard;
+                }
+            }
+            if (result!=real_seed) throw std::runtime_error("real inverse FFT guard modified");
+        }
+        device.begin();
+        gpu::rfft_local(device,forward,plan,dc.view(),dx.matrix({0,n}),dy.matrix({0,bins}),fft_normalization::none);
+        gpu::irfft_local(device,inverse,plan,dc.view(),dy.matrix({0,bins}),dz.matrix({0,n}),fft_normalization::none);
+        device.submit();
+        std::cout << "Local real FFT: " << n << " x " << batches
+                  << ", Hermitian spectrum, independent inverse, normalization, Parseval and guards passed\n";
+    }
+}
+
+template<class Device>
 void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
+    qualify_real_fourier(device,shaders);
     using gpu::memory;
     auto local=device.create_pipeline(gpu::kernel::fft_local,shaders);
     auto mixed=device.create_pipeline(gpu::kernel::fft_mixed,shaders);

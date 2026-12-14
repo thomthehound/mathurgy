@@ -56,6 +56,49 @@ void fft_local(Device& device, Pipeline& pipeline, const mixed_radix_fft_plan& p
                      std::bit_cast<std::uint32_t>(plan.scale(normalization)),0,0});
 }
 
+namespace detail {
+template<bool Inverse, class Device, class Pipeline, class Buffer, class Input, class Output>
+void record_real_fft(Device& device, Pipeline& pipeline, const real_fft_plan& plan,
+                     buffer_view<complex32,Buffer> coefficients,
+                     matrix_view<Input,Buffer> input, matrix_view<Output,Buffer> output,
+                     fft_normalization normalization) {
+    const auto a=input.layout(), b=output.layout();
+    const auto n=plan.length(), bins=plan.spectrum_count();
+    const auto& local=plan.local_plan();
+    if (a.cols!=(Inverse?bins:n) || b.cols!=(Inverse?n:bins) ||
+        a.rows!=b.rows || a.rows>65535 || coefficients.size()!=plan.coefficient_count())
+        throw std::invalid_argument("invalid local real FFT extent");
+    if (!a.rows) return;
+    validate_matrix_indexing(input);
+    validate_matrix_indexing(output);
+    // The even inverse uses an unnormalized half-length complex inverse.
+    const auto scale=plan.scale(normalization)*(Inverse && n%2==0?2.f:1.f);
+    const buffer_range<Buffer> reads[]{input.bytes(),coefficients.bytes()}, writes[]{output.bytes()};
+    device.dispatch(pipeline,{static_cast<std::uint32_t>(a.rows)},reads,writes,
+                    {n,local.length(),local.radices(),static_cast<std::uint32_t>(a.row_stride),
+                     static_cast<std::uint32_t>(b.row_stride),Inverse?0x80000000u:0u,
+                     std::bit_cast<std::uint32_t>(scale),0});
+}
+}
+
+// Packed Hermitian bins 0..floor(N/2), with real DC and even Nyquist.
+// Distinct input/output storage, independent pitches, no global scratch.
+template<class Device, class Pipeline, class Buffer>
+void rfft_local(Device& device, Pipeline& pipeline, const real_fft_plan& plan,
+                buffer_view<complex32,Buffer> coefficients, matrix_view<float,Buffer> input,
+                matrix_view<complex32,Buffer> output, fft_normalization normalization) {
+    detail::record_real_fft<false>(device,pipeline,plan,coefficients,input,output,normalization);
+}
+
+// DC and even Nyquist imaginary components do not belong to the real
+// signal and are ignored. Odd lengths have no Nyquist endpoint.
+template<class Device, class Pipeline, class Buffer>
+void irfft_local(Device& device, Pipeline& pipeline, const real_fft_plan& plan,
+                 buffer_view<complex32,Buffer> coefficients, matrix_view<complex32,Buffer> input,
+                 matrix_view<float,Buffer> output, fft_normalization normalization) {
+    detail::record_real_fft<true>(device,pipeline,plan,coefficients,input,output,normalization);
+}
+
 // Two local factors with the first transforming the strided input
 // subsequences. The intermediate is compact [batch, second-frequency,
 // first-index]; no additional permutation or global butterfly passes.

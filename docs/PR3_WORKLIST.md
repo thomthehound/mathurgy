@@ -35,7 +35,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Qualify and measure four-pass fused Bluestein against seven-pass staging.
 - [x] Evaluate tiled fusion and retire the superseded seven-pass Bluestein schedule.
 - [ ] Measure coefficient and convolution-spectrum preparation costs.
-- [ ] Real-to-complex and complex-to-real transforms with explicit Hermitian packing and odd/even lengths. Support batched/pitched operands without compulsory whole-array conversion.
+- [ ] Qualify local real transforms with Hermitian half-spectrum storage, half-length complex packing for even smooth lengths, and direct odd smooth transforms.
+- [ ] Extend real transforms to staged and non-smooth lengths; measure packed versus full-complex execution.
 - [ ] Compose independent axis transforms for 2D and 3D with explicit striding, transpose and workspace decisions. Include rectangular grids and batches. Avoid materializing intermediate permutations when a profitable native schedule can consume the existing layout.
 - [ ] Qualify direct DFT agreement, impulse and frequency fixtures, round trip, Parseval, conjugate symmetry, normalization, nontrivial pitches and repeat invocation. Measure coefficient preparation, transform throughput, global passes and workspace.
 - [ ] Resident periodic Poisson solve, with specified mean-zero/nullspace and continuous spectral operator; compare analytic manufactured solution and a separately discretized matrix-free solve when available.
