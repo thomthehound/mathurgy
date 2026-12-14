@@ -124,6 +124,7 @@ public:
     std::uint32_t length() const noexcept { return n; }
     std::uint32_t spectrum_count() const noexcept { return n/2+1; }
     const mixed_radix_fft_plan& local_plan() const noexcept { return local; }
+    unsigned stages() const noexcept { return local.stages(); }
     std::uint32_t coefficient_count() const noexcept { return n; }
     std::vector<complex32> coefficients() const { return detail::fft_full_roots(n); }
     float scale(fft_normalization normalization) const {
@@ -150,6 +151,24 @@ public:
     std::vector<complex32> coefficients() const {
         return detail::fft_full_roots(length());
     }
+    float scale(fft_normalization normalization) const {
+        return detail::fft_scale(length(),normalization);
+    }
+};
+
+// Even real transforms with an explicitly factored half-length complex FFT.
+class staged_real_fft_plan {
+    staged_mixed_fft_plan packed;
+
+public:
+    staged_real_fft_plan(std::uint32_t first, std::uint32_t second) : packed(first,second) {}
+
+    const staged_mixed_fft_plan& packed_plan() const noexcept { return packed; }
+    std::uint32_t length() const noexcept { return 2*packed.length(); }
+    std::uint32_t spectrum_count() const noexcept { return packed.length()+1; }
+    unsigned stages() const noexcept { return packed.stages(); }
+    std::uint32_t coefficient_count() const noexcept { return length(); }
+    std::vector<complex32> coefficients() const { return detail::fft_full_roots(length()); }
     float scale(fft_normalization normalization) const {
         return detail::fft_scale(length(),normalization);
     }

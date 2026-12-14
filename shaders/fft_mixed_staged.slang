@@ -1,8 +1,16 @@
 #include "complex_arithmetic.slangh"
 
+#ifdef MATHURGY_REAL_FORWARD_FIRST
+[[vk::binding(0, 0)]] StructuredBuffer<float> input_values : register(t0);
+#else
 [[vk::binding(0, 0)]] StructuredBuffer<float2> input_values : register(t0);
+#endif
 [[vk::binding(1, 0)]] StructuredBuffer<float2> roots : register(t1);
+#ifdef MATHURGY_REAL_INVERSE_SECOND
+[[vk::binding(2, 0)]] RWStructuredBuffer<float> output_values : register(u0);
+#else
 [[vk::binding(2, 0)]] RWStructuredBuffer<float2> output_values : register(u0);
+#endif
 [[vk::push_constant]] cbuffer Dimensions
 {
     uint length, first_factor, second_factor, input_pitch;
@@ -11,6 +19,17 @@
 };
 
 #include "fft_mixed_butterfly.slangh"
+
+#ifdef MATHURGY_REAL_INVERSE_FIRST
+#include "fft_real_pair.slangh"
+
+float2 half_bin(uint source,uint k)
+{
+    float2 z=input_values[source+k];
+    if (k==0u || k==length/2u) z.y=0.0f;
+    return z;
+}
+#endif
 
 [shader("compute")]
 [numthreads(128,1,1)]
@@ -25,9 +44,22 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     for (uint i=lane.x;i<local_length;i+=128)
     {
 #ifdef MATHURGY_FFT_SECOND
-        values[i]=twiddle(input_values[source+group.x*first_factor+i],i*group.x);
+#ifdef MATHURGY_REAL_PACKED
+        const uint root_index=2*i*group.x;
 #else
-        values[i]=input_values[source+i*first_factor+group.x];
+        const uint root_index=i*group.x;
+#endif
+        values[i]=twiddle(input_values[source+group.x*first_factor+i],root_index);
+#else
+        uint k=i*first_factor+group.x;
+#ifdef MATHURGY_REAL_FORWARD_FIRST
+        values[i]=float2(input_values[source+2*k],input_values[source+2*k+1]);
+#elif defined(MATHURGY_REAL_INVERSE_FIRST)
+        float2 a=half_bin(source,k), b=conjugated(half_bin(source,length/2u-k));
+        values[i]=real_pair(a,b,conjugated(roots[k]),true);
+#else
+        values[i]=input_values[source+k];
+#endif
 #endif
     }
     mixed_butterflies(lane.x,local_length,radices);
@@ -35,7 +67,13 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     {
         float2 z=values[mixed_index(i,local_length,radices)];
 #ifdef MATHURGY_FFT_SECOND
-        output_values[destination+i*second_factor+group.x]=z*scale;
+        uint k=i*second_factor+group.x;
+#ifdef MATHURGY_REAL_INVERSE_SECOND
+        output_values[destination+2*k]=z.x*scale;
+        output_values[destination+2*k+1]=z.y*scale;
+#else
+        output_values[destination+k]=z*scale;
+#endif
 #else
         output_values[destination+i*first_factor+group.x]=z;
 #endif

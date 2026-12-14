@@ -18,10 +18,7 @@
 
 #include "fft_mixed_butterfly.slangh"
 
-float2 conjugated(float2 z)
-{
-    return float2(z.x,-z.y);
-}
+#include "fft_real_pair.slangh"
 
 #ifdef MATHURGY_REAL_INVERSE
 float2 half_bin(uint source,uint k)
@@ -44,7 +41,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
         if (even)
         {
             float2 a=half_bin(source,i), b=conjugated(half_bin(source,local_length-i));
-            values[i]=0.5f*(a+b+rotate_minus_i(twiddle(a-b,i)));
+            values[i]=real_pair(a,b,conjugated(roots[i]),true);
         }
         else
         {
@@ -82,7 +79,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
             uint mirror=j==0u?0u:local_length-j;
             float2 a=values[mixed_index(j,local_length,radices)];
             float2 b=conjugated(values[mixed_index(mirror,local_length,radices)]);
-            z=0.5f*(a+b+rotate_minus_i(twiddle(a-b,k)));
+            z=real_pair(a,b,roots[k],false);
         }
         else
             z=values[mixed_index(k,local_length,radices)];

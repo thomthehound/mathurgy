@@ -194,6 +194,66 @@ void fft_staged(Device& device, Pipeline& first, Pipeline& second,
                      plan.first().radices(),scale});
 }
 
+inline row_major_layout fft_staged_workspace(const staged_real_fft_plan& plan, std::size_t batches) {
+    return {batches,plan.packed_plan().length()};
+}
+
+// Both directions consume a half-length complex transform with full
+// real-length roots. Forward needs a second workspace for the global
+// frequency-pair reconstruction; inverse reconstructs at the first load.
+template<class Device, class Pipeline, class Buffer>
+void rfft_staged(Device& device, Pipeline& first, Pipeline& second, Pipeline& reconstruct,
+                 const staged_real_fft_plan& plan, buffer_view<complex32,Buffer> coefficients,
+                 matrix_view<float,Buffer> input, matrix_view<complex32,Buffer> output,
+                 matrix_view<complex32,Buffer> scratch, matrix_view<complex32,Buffer> packed,
+                 fft_normalization normalization) {
+    const auto a=input.layout(), b=output.layout(), w=scratch.layout(), z=packed.layout();
+    const auto& p=plan.packed_plan();
+    const auto n=plan.length(), h=p.length(), f=p.first().length(), g=p.second().length();
+    if (a.cols!=n || b.cols!=h+1 || a.rows!=b.rows || a.rows>65535 ||
+        w.rows!=a.rows || z.rows!=a.rows || w.cols!=h || z.cols!=h ||
+        w.row_stride!=h || z.row_stride!=h || coefficients.size()!=n)
+        throw std::invalid_argument("invalid staged real FFT extent");
+    if (!a.rows) return;
+    validate_matrix_indexing(input); validate_matrix_indexing(output);
+    validate_matrix_indexing(scratch); validate_matrix_indexing(packed);
+    const auto batches=static_cast<std::uint32_t>(a.rows);
+    const auto scale=std::bit_cast<std::uint32_t>(plan.scale(normalization));
+    const buffer_range<Buffer> first_reads[]{input.bytes(),coefficients.bytes()}, first_writes[]{scratch.bytes()};
+    device.dispatch(first,{f,batches},first_reads,first_writes,
+                    {n,f,g,static_cast<std::uint32_t>(a.row_stride),h,0,p.second().radices(),0});
+    const buffer_range<Buffer> second_reads[]{scratch.bytes(),coefficients.bytes()}, second_writes[]{packed.bytes()};
+    device.dispatch(second,{g,batches},second_reads,second_writes,
+                    {n,f,g,h,h,0,p.first().radices(),std::bit_cast<std::uint32_t>(1.f)});
+    const buffer_range<Buffer> last_reads[]{packed.bytes(),coefficients.bytes()}, last_writes[]{output.bytes()};
+    device.dispatch(reconstruct,{(h+128)/128,batches},last_reads,last_writes,
+                    {h,static_cast<std::uint32_t>(b.row_stride),scale,0});
+}
+
+template<class Device, class Pipeline, class Buffer>
+void irfft_staged(Device& device, Pipeline& first, Pipeline& second,
+                  const staged_real_fft_plan& plan, buffer_view<complex32,Buffer> coefficients,
+                  matrix_view<complex32,Buffer> input, matrix_view<float,Buffer> output,
+                  matrix_view<complex32,Buffer> scratch, fft_normalization normalization) {
+    const auto a=input.layout(), b=output.layout(), w=scratch.layout();
+    const auto& p=plan.packed_plan();
+    const auto n=plan.length(), h=p.length(), f=p.first().length(), g=p.second().length();
+    if (a.cols!=h+1 || b.cols!=n || a.rows!=b.rows || a.rows>65535 ||
+        w.rows!=a.rows || w.cols!=h || w.row_stride!=h || coefficients.size()!=n)
+        throw std::invalid_argument("invalid staged real inverse FFT extent");
+    if (!a.rows) return;
+    validate_matrix_indexing(input); validate_matrix_indexing(output);
+    validate_matrix_indexing(scratch);
+    const auto batches=static_cast<std::uint32_t>(a.rows);
+    const auto scale=std::bit_cast<std::uint32_t>(2.f*plan.scale(normalization));
+    const buffer_range<Buffer> first_reads[]{input.bytes(),coefficients.bytes()}, first_writes[]{scratch.bytes()};
+    device.dispatch(first,{f,batches},first_reads,first_writes,
+                    {n,f,g,static_cast<std::uint32_t>(a.row_stride),h,0x80000000u,p.second().radices(),0});
+    const buffer_range<Buffer> second_reads[]{scratch.bytes(),coefficients.bytes()}, second_writes[]{output.bytes()};
+    device.dispatch(second,{g,batches},second_reads,second_writes,
+                    {n,f,g,h,static_cast<std::uint32_t>(b.row_stride),0x80000000u,p.first().radices(),scale});
+}
+
 // A fused Bluestein transform: two local FFTs and the convolution product
 // execute in shared memory. Forward chirp and unnormalized forward
 // convolution spectrum are reusable for both directions. Distinct output.
