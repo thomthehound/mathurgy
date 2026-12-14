@@ -31,5 +31,5 @@ void main()
     uint total = 0;
     for (uint g=0; g<groups; ++g) total += completed[2+g];
     completed[1] = total;
-    atomicStore(completed[0],0u,gl_ScopeDevice,gl_StorageSemanticsBuffer,gl_SemanticsRelaxed);
+    atomicStore(completed[0],0u,gl_ScopeDevice,gl_StorageSemanticsBuffer,gl_SemanticsRelease);
 }

@@ -43,8 +43,9 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     uint load_col = first+width+tile_col*32+lane.y;
     const uint right = tile_row == tile_col ? 0u : 32u;
     [unroll]
-    for (uint k=lane.x; k<panel_extent; k+=16)
+    for (uint block=0; block<panel_extent/16; ++block)
     {
+        uint k = lane.x+16*block;
         tile[lane.y][k] = panel_value(row,k);
         tile[lane.y+16][k] = panel_value(row+16,k);
         if (right != 0)
