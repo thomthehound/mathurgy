@@ -5,8 +5,7 @@ Complete the native numerical execution foundation before expanding the operator
 ## 1. Execution architecture and bounded performance work
 
 - Review actual consumer paths for allocation and view lifetimes, placement and mapping, alignment, descriptor/binding costs, dependency tracking, async submission and workspace retirement. Provision persistent resources, numerical scratch and in-flight workspaces once for a bounded workload; separate provisioning and steady-state recording. Compare grouped native allocation with independent native buffers and reuse of provisioned storage in actual numerical compositions. Verify no native allocation, implicit transfer or wait enters repeated recording. Dynamic capacity growth belongs at explicit provisioning boundaries. Keep the existing explicit owner/borrower model; fix concrete defects and eliminate redundant work rather than introduce a general allocator, scheduler or graph abstraction.
-- Run the focused foundation `bandwidth` suite to establish operation-specific effective memory throughput across cache-sized and larger working sets. Fused vector chains reduce logical operand traffic and scratch with measured delivery improvements. Cached Vulkan placement restores host read throughput. Repeat medium-size vector cases in the final campaign; timing variability remains unresolved.
-- Retain measured dense contraction, split-column and fused epilogue strategies. Address material reproducible regressions or demonstrated high-cost memory/dependency bottlenecks in the current operator set. Do not require universal schedule selection, peak throughput or arbitrary hardware thresholds.
+- The provisioned, in-flight, placement, fusion and bandwidth studies establish memory-flow tradeoffs on the qualified adapter. Retain their measured mechanisms. Larger streaming operators achieve 210–247 GB/s of logical operand throughput except fill; no end-to-end deficiency attributable to fill is established. Repeat medium-size vector cases in the final campaign; timing variability remains unresolved. Address material reproducible regressions or demonstrated high-cost memory/dependency bottlenecks, not isolated peak-bandwidth targets.
 - Review common mathematical types and public interfaces for unnecessary GPU-specific assumptions, inconsistent naming or ownership. Preserve native execution boundaries and explicit arithmetic/representation choices. No speculative common IR or unimplemented backend interface.
 
 ## 2. Final acceptance
@@ -20,6 +19,7 @@ Complete the native numerical execution foundation before expanding the operator
 python tools/benchmark_gpu.py --experiment foundation --suite campaign --backend both --runs 5 --baseline "build-evidence/<baseline-directory>"
 python tools/benchmark_gpu.py --experiment foundation --suite prepared-sparse --backend both --runs 5
 python tools/benchmark_gpu.py --experiment foundation --suite batched-solvers --backend both --runs 5
+python tools/benchmark_gpu.py --experiment foundation --suite indexed-reductions --backend both --runs 5
 ```
 
 The existing campaign measures 250 configurations per API after numerical and asynchronous qualification; the prepared sparse and batched solver suites add 120 and 18 configurations. Extend the measurement matrix only for concrete closeout changes. The baseline directory must contain a successful manifest, raw CSVs and matching capability reports. Use independent process medians and ranges; neither speedup nor a fixed iteration budget establishes equal numerical accuracy.

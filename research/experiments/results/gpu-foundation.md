@@ -501,3 +501,33 @@ The 20:12 UTC campaign on 2026-12-14 passed all 21 stages and 972 measured batch
 | 8388608 | 16.0248 / 10.9534 | 16.7020 / 11.8546 | 24.9144 / 20.7181 | 26.4472 / 21.4015 |
 
 Delivery is the sample-wise sum of queue completion and CPU consumption; reference verification is excluded. Largest-case queue process medians span 14.9584–16.3186 / 10.1370–11.4733 ms on D3D12 and 16.3188–17.0077 / 10.8512–12.1548 ms on Vulkan. Logical operand traffic decreases from 3 GiB to 2 GiB and provisioned numerical storage from 224 to 160 MiB, with unchanged output capacity and submission count. The fused operation is justified by reduced materialization and measured execution benefit. Host consumption remains approximately 9.7–9.8 ms. Establish operation-specific bandwidth with the existing resident kernels rather than infer physical traffic from result delivery.
+
+### Effective resident operand bandwidth
+
+The 20:16 UTC campaign on 2026-12-14 passed all 21 stages and 1512 measured submissions (28 configurations per API, nine processes, three measured samples). All error logs were empty; every measured output passed its exact reference. Full physical qualification was not repeated. The build was Release on Windows and the only reported worktree change was an untracked evidence archive.
+
+Effective logical GB/s below are operand bytes divided by the median of process-median GPU times. Copy, fill, scale, AXPBY, fused AXPBY-add, sum and dot count respectively 8, 4, 8, 12, 16, 4 and 8 bytes per element; reductions exclude their small scratch and scalar output. Allocation, upload, output initialization and validation are untimed.
+
+| Operation | D3D12 65536 / 1048576 / 8388608 / 16776960 | Vulkan 65536 / 1048576 / 8388608 / 16776960 |
+|---|---:|---:|
+| Copy | 624.2 / 866.6 / 222.7 / 211.0 | 374.5 / 881.2 / 224.3 / 215.2 |
+| Fill | 297.9 / 699.1 / 152.2 / 153.4 | 327.7 / 667.9 / 151.9 / 172.2 |
+| Scale | 595.8 / 1033.1 / 241.2 / 221.0 | 546.1 / 1008.2 / 239.0 / 236.0 |
+| AXPBY | 728.2 / 967.9 / 221.2 / 213.0 | 531.4 / 983.0 / 221.4 / 229.5 |
+| Fused AXPBY-add | 546.1 / 802.0 / 215.7 / 212.0 | 557.8 / 980.0 / 218.4 / 225.7 |
+| Sum | 139.4 / 516.5 / 665.2 / 238.3 | 139.4 / 609.6 / 636.9 / 247.2 |
+| Dot | 214.9 / 620.5 / 232.7 / 232.8 | 218.5 / 728.2 / 234.7 / 242.4 |
+
+Largest extent medians and process-median ranges, microseconds:
+
+| Operation | D3D12 median / range | Vulkan median / range |
+|---|---:|---:|
+| Copy | 635.96 / 630.44–642.16 | 623.76 / 568.24–629.76 |
+| Fill | 437.60 / 344.20–439.44 | 389.80 / 213.00–439.12 |
+| Scale | 607.32 / 602.44–617.44 | 568.64 / 546.84–648.48 |
+| AXPBY | 945.16 / 943.72–959.04 | 877.36 / 857.44–896.04 |
+| Fused AXPBY-add | 1266.04 / 1262.68–1280.36 | 1189.36 / 1182.08–1210.44 |
+| Sum | 281.64 / 278.88–286.28 | 271.44 / 269.64–287.60 |
+| Dot | 576.44 / 572.96–580.52 | 553.68 / 550.64–555.40 |
+
+Smaller arrays show substantial cache effects, including the 32 MiB single-input sum. These measurements neither establish physical memory-controller traffic nor determine the system's sustained DRAM limit. Large mixed streams achieve 210–247 GB/s of logical throughput; write-only fill is slower and has distinct timing populations. No application-level bottleneck attributable to fill is established. Prioritize materialization elimination, locality, placement and storage lifetime over speculative isolated bandwidth tuning. The medium-size vector and radix timing variability remain unresolved.
