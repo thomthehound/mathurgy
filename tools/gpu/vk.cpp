@@ -87,7 +87,7 @@ int main(int argc, char** argv) {
         auto compact = device.create_pipeline(gpu::kernel::compact_uint, shaders);
         qualify_scan(device, scan, scan_add, compact);
         auto reduce = device.create_pipeline(gpu::kernel::reduce_uint, shaders);
-        auto segmented = device.create_pipeline(gpu::kernel::segmented_sum_uint, shaders);
+        auto segmented = gpu::make_segmented_sum_pipelines(device, shaders);
         auto histogram = device.create_pipeline(gpu::kernel::histogram_uint, shaders);
         qualify_reduction(device, reduce, segmented, histogram, scan, scan_add);
         auto network = device.create_pipeline(gpu::kernel::sort_network_uint, shaders);
@@ -112,9 +112,10 @@ int main(int argc, char** argv) {
                               groups, dynamic_reduce, false);
         auto& fp32_reduce = cg.reduce;
         auto& fp32_dot = cg.dot;
-        auto fp32_segmented = device.create_pipeline(gpu::kernel::segmented_sum_fp32, shaders);
         auto fp32_dynamic = device.create_pipeline(gpu::kernel::dynamic_segmented_sum_fp32, shaders);
-        qualify_fp32_reduction(device, fp32_reduce, fp32_dot, fp32_segmented);
+        qualify_fp32_reduction(device, fp32_reduce, fp32_dot, segmented);
+        qualify_segmented_views<std::uint32_t>(device, segmented);
+        qualify_segmented_views<float>(device, segmented);
         qualify_reduce_by_key(device, network, rank, scan, scan_add, scatter, run_heads, run_encode,
                               groups, fp32_dynamic, true);
         auto spring = device.create_pipeline(gpu::kernel::spring_energy, shaders);

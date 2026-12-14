@@ -109,6 +109,15 @@ mathurgy::gpu::gemm(device, contraction, a, b, c);
 
 Pass `gpu::matrix_op::transpose` for either input operation to consume its transposed orientation without a copy. The destination remains row-major.
 
+Segmented sums consume typed values, uint32 offsets and output views. Offsets are relative to the logical values and the producer guarantees valid monotone boundaries. The output extent determines the segment count.
+
+```cpp
+auto reductions = mathurgy::gpu::make_segmented_sum_pipelines(device, shader_directory);
+mathurgy::gpu::segmented_sum(device, reductions, values, offsets, sums);
+```
+
+FP32 and uint32 sums support empty segments and entirely empty logical inputs. A zero-segment output records no work. The shared `fill32` operation writes a 32-bit value over a typed destination range.
+
 For sparse computation, a CSR view combines typed row offsets, column indices and values. Its row and entry counts come from those views; the column count is explicit. The producer guarantees valid topology. SpMV and CG consume the same matrix representation without repacking. The current kernels require nonempty FP32 values and uint32 indices.
 
 ```cpp

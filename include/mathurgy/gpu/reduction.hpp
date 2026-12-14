@@ -1,6 +1,9 @@
 #pragma once
 #include <mathurgy/gpu/indirect.hpp>
 #include <mathurgy/gpu/view.hpp>
+#include <mathurgy/gpu/kernels.hpp>
+#include <bit>
+#include <filesystem>
 #include <stdexcept>
 #include <span>
 #include <optional>
@@ -118,19 +121,54 @@ public:
     }
 };
 
-// Offsets are monotone, start at zero and end at count. The producer owns that
-// invariant. Empty segments return zero.
-template<class Device, class Pipeline, class Buffer>
-void segmented_sum_32(Device& device, Pipeline& pipeline, std::uint32_t count,
-                      std::uint32_t segments, Buffer& input, Buffer& offsets, Buffer& output) {
-    if (!count || count > 65535u * 256 || !segments || segments > 65535 ||
-        input.size() != std::size_t(count) * 4 ||
-        offsets.size() != (std::size_t(segments) + 1) * 4 ||
-        output.size() != std::size_t(segments) * 4)
-        throw std::invalid_argument("invalid segmented reduction buffers");
-    Buffer* reads[]{&input, &offsets};
-    Buffer* writes[]{&output};
-    device.dispatch(pipeline, {segments}, reads, writes, {count, 0, 0, 0});
+// Fill a logical range with a bit-preserving 32-bit value.
+template<class Device, class Pipeline, class T, class Buffer>
+    requires (sizeof(T) == 4)
+void fill32(Device& device, Pipeline& pipeline, buffer_view<T, Buffer> output, T value) {
+    if (output.size() > 65535u * 256)
+        throw std::invalid_argument("invalid fill extent");
+    if (!output.size()) return;
+    const auto count = static_cast<std::uint32_t>(output.size());
+    const buffer_range<Buffer> writes[]{output.bytes()};
+    device.dispatch(pipeline, {(count + 255) / 256}, {}, writes,
+                    {count, std::bit_cast<std::uint32_t>(value), 0, 0});
+}
+
+template<class Pipeline>
+struct segmented_sum_pipelines {
+    Pipeline uint_sum, fp32_sum, fill;
+};
+
+template<class Device>
+auto make_segmented_sum_pipelines(Device& device, const std::filesystem::path& shaders) {
+    return segmented_sum_pipelines{device.create_pipeline(kernel::segmented_sum_uint, shaders),
+                                   device.create_pipeline(kernel::segmented_sum_fp32, shaders),
+                                   device.create_pipeline(kernel::fill32, shaders)};
+}
+
+// Offsets are relative to the logical input, monotone, start at zero and
+// end at input.size(). The producer owns that invariant. Empty segments
+// yield zero; an entirely empty input needs only the destination binding.
+template<class Device, class Pipeline, class T, class Buffer>
+    requires (std::is_same_v<T, float> || std::is_same_v<T, std::uint32_t>)
+void segmented_sum(Device& device, segmented_sum_pipelines<Pipeline>& pipelines,
+                   buffer_view<T, Buffer> input, buffer_view<std::uint32_t, Buffer> offsets,
+                   buffer_view<T, Buffer> output) {
+    if (input.size() > 65535u * 256 || output.size() > 65535 ||
+        offsets.size() != output.size() + 1 || (!output.size() && input.size()))
+        throw std::invalid_argument("invalid segmented reduction extent");
+    if (!output.size()) return;
+    if (!input.size()) {
+        fill32(device, pipelines.fill, output, T{0});
+        return;
+    }
+    auto& pipeline = [&]() -> Pipeline& {
+        if constexpr (std::is_same_v<T, float>) return pipelines.fp32_sum;
+        else return pipelines.uint_sum;
+    }();
+    const buffer_range<Buffer> reads[]{input.bytes(), offsets.bytes()}, writes[]{output.bytes()};
+    device.dispatch(pipeline, {static_cast<std::uint32_t>(output.size())}, reads, writes,
+                    {static_cast<std::uint32_t>(input.size()), 0, 0, 0});
 }
 
 // Device-generated segment count, at most capacity. Offsets contain count+1

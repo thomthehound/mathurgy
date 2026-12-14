@@ -6,7 +6,7 @@
 namespace mathurgy::qualification {
 
 template<class Device, class Pipeline>
-void qualify_reduction(Device& device, Pipeline& reduce, Pipeline& segmented,
+void qualify_reduction(Device& device, Pipeline& reduce, gpu::segmented_sum_pipelines<Pipeline>& segmented,
                        Pipeline& histogram, Pipeline& scan, Pipeline& add) {
     using gpu::memory;
     const auto stage = [&](const auto& values) {
@@ -42,7 +42,8 @@ void qualify_reduction(Device& device, Pipeline& reduce, Pipeline& segmented,
         device.copy(hv, input); device.copy(ho, ranges);
         device.copy(ht, total); device.copy(seed, results);
         sum.record(reduce, input, total);
-        gpu::segmented_sum_32(device, segmented, n, segments, input, ranges, results);
+        gpu::segmented_sum(device, segmented, gpu::view<std::uint32_t>(input, 0, n),
+            gpu::view<std::uint32_t>(ranges, 0, segments + 1), gpu::view<std::uint32_t>(results, 0, segments));
         device.copy(total, read_total); device.copy(results, read_results);
         device.submit();
         std::uint32_t expected_total = 0;
@@ -99,5 +100,51 @@ void qualify_reduction(Device& device, Pipeline& reduce, Pipeline& segmented,
         std::cout << "Uint32 reduction + segmented sum + histogram/scan: " << n
                   << " elements, " << segments << " segments, " << bins << " bins, exact\n";
     }
+}
+
+template<class T, class Device, class Pipeline>
+void qualify_segmented_views(Device& device, gpu::segmented_sum_pipelines<Pipeline>& pipelines) {
+    using gpu::memory;
+    const auto start = device.storage_alignment() / sizeof(T);
+    constexpr T guard = T{12345};
+    const auto stage = [&](const auto& values) {
+        auto bytes = std::as_bytes(std::span(values));
+        auto result = device.allocate(bytes.size(), memory::upload);
+        result.write(bytes);
+        return result;
+    };
+    for (const unsigned count : {7u, 0u}) {
+        std::vector<T> input(start + 8, guard), output(start + 5, guard);
+        std::vector<std::uint32_t> offsets(start + 5, 0xffffffffu);
+        for (unsigned i = 0; i < count; ++i) input[start + i] = T(i + 1);
+        const std::uint32_t boundaries[]{0, 0, count ? 2u : 0u, count, count};
+        std::copy(std::begin(boundaries), std::end(boundaries), offsets.begin() + start);
+        // Retain a guard after the logical offsets as well.
+        offsets.push_back(0xffffffffu);
+        auto expected = output;
+        expected[start] = expected[start + 3] = T{0};
+        expected[start + 1] = count ? T{3} : T{0};
+        expected[start + 2] = count ? T{25} : T{0};
+        auto hi = stage(input), ho = stage(offsets), hy = stage(output);
+        auto di = device.allocate(hi.size(), memory::device);
+        auto ds = device.allocate(ho.size(), memory::device);
+        auto dy = device.allocate(hy.size(), memory::device);
+        auto ry = device.allocate(hy.size(), memory::readback);
+        const auto values = gpu::view<T>(di, start, count);
+        const auto ranges = gpu::view<std::uint32_t>(ds, start, 5);
+        const auto sums = gpu::view<T>(dy, start, 4);
+        device.begin();
+        device.copy(hi, di); device.copy(ho, ds); device.copy(hy, dy);
+        gpu::segmented_sum(device, pipelines, values, ranges, sums);
+        // No output elements means no dispatch, even with empty input.
+        gpu::segmented_sum(device, pipelines, values.subview(0, 0),
+            ranges.subview(0, 1), sums.subview(0, 0));
+        device.copy(dy, ry);
+        device.submit();
+        ry.read(std::as_writable_bytes(std::span(output)));
+        if (output != expected) throw std::runtime_error("segmented sum view or guard mismatch");
+    }
+    std::cout << "Typed segmented sum: " << (std::is_same_v<T, float> ? "FP32" : "uint32")
+              << ", guarded subranges, all-empty input and zero segments passed\n";
 }
 }

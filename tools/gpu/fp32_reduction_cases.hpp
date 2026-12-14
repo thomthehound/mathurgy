@@ -16,7 +16,8 @@ inline double fp32_reduction_bound(unsigned depth, unsigned terms, double magnit
 }
 
 template<class Device, class Pipeline>
-void qualify_fp32_reduction(Device& device, Pipeline& reduce, Pipeline& dot, Pipeline& segmented) {
+void qualify_fp32_reduction(Device& device, Pipeline& reduce, Pipeline& dot,
+                            gpu::segmented_sum_pipelines<Pipeline>& segmented) {
     using gpu::memory;
     const auto stage = [&](const auto& values) {
         auto bytes = std::as_bytes(std::span(values));
@@ -61,7 +62,8 @@ void qualify_fp32_reduction(Device& device, Pipeline& reduce, Pipeline& dot, Pip
             device.copy(hs, sum); device.copy(hs, product); device.copy(hseg, results);
             workspace.record(reduce, da, sum);
             workspace.record_dot(dot, reduce, da, db, product);
-            gpu::segmented_sum_32(device, segmented, n, segments, da, offsets, results);
+            gpu::segmented_sum(device, segmented, gpu::view<float>(da, 0, n),
+                gpu::view<std::uint32_t>(offsets, 0, segments + 1), gpu::view<float>(results, 0, segments));
             device.copy(sum, rs); device.copy(product, rp); device.copy(results, rr);
             device.submit();
             std::array<float, 1> actual_sum{}, actual_dot{};

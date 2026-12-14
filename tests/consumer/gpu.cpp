@@ -29,6 +29,7 @@ int main(int argc, char** argv) {
 #endif
         auto gemm = gpu::make_gemm_pipelines(device, argv[1]);
         auto cg = gpu::make_cg_pipelines(device, argv[1]);
+        auto segmented = gpu::make_segmented_sum_pipelines(device, argv[1]);
         constexpr gpu::dimensions d{17, 33, 19};
         constexpr unsigned a_pitch = d.inner + 3;
         std::vector<float> a(d.rows * a_pitch, -12345.f), b(d.inner * d.cols), expected(d.rows * d.cols),
@@ -79,6 +80,25 @@ int main(int argc, char** argv) {
         if (actual != expected || observed[0] != expected_sum)
             throw std::runtime_error("installed GPU contraction/reduction mismatch");
         std::cout << "Installed GPU consumer: exact dependent pitched GEMM and reduction passed\n";
+
+        // The empty domain overwrites a nonzero resident scalar with the sum identity.
+        const std::array<std::uint32_t, 2> empty_offsets{0, 0};
+        auto he = upload(empty_offsets);
+        auto de = device.allocate(he.size(), memory::device);
+        auto read_seed = device.allocate(sizeof(float), memory::readback);
+        device.begin();
+        device.copy(he, de);
+        gpu::fill32(device, segmented.fill, gpu::view<float>(total, 0, 1), 12345.f);
+        device.copy(total, read_seed);
+        gpu::segmented_sum(device, segmented, gpu::view<float>(dc, 0, 0),
+            gpu::view<std::uint32_t>(de, 0, 2), gpu::view<float>(total, 0, 1));
+        device.copy(total, read_total);
+        device.submit();
+        read_total.read(std::as_writable_bytes(std::span(observed)));
+        std::array<float, 1> seed{};
+        read_seed.read(std::as_writable_bytes(std::span(seed)));
+        if (seed[0] != 12345.f || observed[0] != 0.f)
+            throw std::runtime_error("installed fill/empty segmented sum mismatch");
 
         // Solve a diagonal system across a reduction tile boundary.
         constexpr unsigned n = 257;
