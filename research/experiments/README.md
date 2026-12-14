@@ -92,10 +92,11 @@ The `significand53-matrix-native` and `significand53-matrix-native-cooperative` 
 ```sh
 python research/experiments/complex_and_rounding.py
 python research/experiments/scientific.py
+python research/experiments/single_reduction_cg.py
 python research/experiments/placement_model.py
 ```
 
-The scientific study requires NumPy, SciPy and mpmath. The other two require only Python. Reference output is under [results](results/). These are host mathematical and analytical experiments, not accelerator benchmarks. The solver results may vary with host math-library behavior; they illustrate four individual systems rather than a statistical convergence study. The unsuccessful refinement at condition number 1e9 and loss of positive definiteness after Gram rounding are important numerical constraints.
+The scientific study requires NumPy, SciPy and mpmath. The [single-reduction CG study](results/single-reduction-cg.md) uses NumPy and SciPy to compare finite-precision recurrences. The other two require only Python. Reference output is under [results](results/). These are host mathematical and analytical experiments, not accelerator benchmarks. The solver results may vary with host math-library behavior; they illustrate four individual systems rather than a statistical convergence study. The unsuccessful refinement at condition number 1e9 and loss of positive definiteness after Gram rounding are important numerical constraints.
 
 ## Physical evidence collection
 
