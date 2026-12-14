@@ -229,6 +229,107 @@ void qualify_diffusion(Device& device,const std::filesystem::path& shaders) {
 }
 
 template<class Device>
+void qualify_field_basis(Device& device,const std::filesystem::path& shaders) {
+    using gpu::memory;
+    auto pipeline=device.create_pipeline(gpu::kernel::field_basis,shaders);
+    constexpr float guard=-12345.f;
+    const auto start=std::max<std::size_t>(1,device.storage_alignment()/sizeof(float));
+    constexpr std::array<std::size_t,3> source_shapes[]{{7,5,3},{1,9,2}};
+    constexpr std::array<std::size_t,3> output_shapes[]{{35,4,6},{3,1,5}};
+    for (unsigned test=0;test<2;++test) {
+        const auto source_shape=source_shapes[test],target=output_shapes[test];
+        std::array<row_major_layout,3> matrices;
+        std::array<std::vector<float>,3> coefficients;
+        using Storage=decltype(gpu::allocate<float>(device,0,memory::device));
+        std::vector<Storage> bases;
+        bases.reserve(3);
+        for (unsigned d=0;d<3;++d) {
+            const row_major_layout m{target[d],source_shape[d],source_shape[d]+3+d};
+            matrices[d]=m;
+            auto& values=coefficients[d];
+            values.assign(start+m.span_size()+3,guard);
+            for (std::size_t j=0;j<m.rows;++j)
+                for (std::size_t i=0;i<m.cols;++i)
+                    values[start+j*m.row_stride+i]=float(int((7*j+3*i+d)%11)-5)*.125f;
+            auto upload=gpu::allocate<float>(device,values.size(),memory::upload);
+            bases.push_back(gpu::allocate<float>(device,values.size(),memory::device));
+            upload.write(values);
+            device.begin(); gpu::copy(device,upload.view(),bases.back().view()); device.submit();
+        }
+        const auto value=[](std::size_t x,std::size_t y,std::size_t z) {
+            return float(int((13*x+7*y+19*z)%31)-15)*.125f;
+        };
+        // Reverse the physical pass order without changing the mathematics.
+        for (const auto order:{std::array{0u,1u,2u},std::array{2u,1u,0u}}) {
+            std::array<field_layout,4> layouts;
+            std::vector<Storage> fields,uploads,readbacks;
+            std::array<std::vector<float>,4> seeds;
+            fields.reserve(4); uploads.reserve(4); readbacks.reserve(4);
+            auto shape=source_shape;
+            const auto index=[&](field_layout l,std::size_t x,std::size_t y,std::size_t z) {
+                return start+x+y*l.row_stride+z*l.plane_stride;
+            };
+            for (unsigned pass=0;pass<4;++pass) {
+                if (pass) shape[order[pass-1]]=target[order[pass-1]];
+                const auto row=shape[0]+3+pass;
+                const field_layout l{shape,row,row*shape[1]+5+pass};
+                layouts[pass]=l;
+                auto& seed=seeds[pass];
+                seed.assign(start+l.span_size()+3,guard);
+                if (!pass)
+                    for (std::size_t z=0;z<shape[2];++z)
+                        for (std::size_t y=0;y<shape[1];++y)
+                            for (std::size_t x=0;x<shape[0];++x)
+                                seed[index(l,x,y,z)]=value(x,y,z);
+                fields.push_back(gpu::allocate<float>(device,seed.size(),memory::device));
+                uploads.push_back(gpu::allocate<float>(device,seed.size(),memory::upload));
+                readbacks.push_back(gpu::allocate<float>(device,seed.size(),memory::readback));
+                uploads.back().write(seed);
+            }
+            const auto view=[&](unsigned i) {
+                return gpu::field(fields[i].view(start,layouts[i].span_size()),layouts[i]);
+            };
+            device.begin();
+            for (unsigned i=0;i<4;++i) gpu::copy(device,uploads[i].view(),fields[i].view());
+            for (unsigned i=0;i<3;++i) {
+                const auto d=order[i];
+                gpu::apply_field_basis(device,pipeline,view(i),bases[d].matrix(matrices[d],start),view(i+1),d);
+            }
+            for (unsigned i=0;i<4;++i) gpu::copy(device,fields[i].view(),readbacks[i].view());
+            device.submit();
+            std::array<bool,3> transformed{};
+            for (unsigned pass=0;pass<4;++pass) {
+                if (pass) transformed[order[pass-1]]=true;
+                auto expected=seeds[pass],actual=expected;
+                const auto l=layouts[pass];
+                for (std::size_t z=0;z<l.extent[2];++z)
+                    for (std::size_t y=0;y<l.extent[1];++y)
+                        for (std::size_t x=0;x<l.extent[0];++x) {
+                            const std::array q{x,y,z};
+                            double sum=0.;
+                            // Direct tensor-product reference; no sequential
+                            // axis contraction or dependence on pass order.
+                            for (std::size_t k=0;k<source_shape[2];++k)
+                                for (std::size_t j=0;j<source_shape[1];++j)
+                                    for (std::size_t i=0;i<source_shape[0];++i) {
+                                        const std::array p{i,j,k};
+                                        double v=value(i,j,k);
+                                        for (unsigned d=0;d<3;++d)
+                                            v*=transformed[d]?coefficients[d][start+q[d]*matrices[d].row_stride+p[d]]:
+                                                double(q[d]==p[d]);
+                                        sum+=v;
+                                    }
+                            expected[index(l,x,y,z)]=float(sum);
+                        }
+                readbacks[pass].read(actual);
+                if (actual!=expected) throw std::runtime_error("separable field basis or guard mismatch");
+            }
+        }
+    }
+    std::cout << "Separable field basis: rectangular axes, singleton extents, reversed pass order and guards passed\n";
+}
+
+template<class Device>
 void qualify_field(Device& device,const std::filesystem::path& shaders) {
     using gpu::memory;
     using enum field_boundary;
@@ -313,6 +414,7 @@ void qualify_field(Device& device,const std::filesystem::path& shaders) {
     }
     std::cout << "Field Laplacian: pitched extents, boundaries, singleton axes, reuse and guards passed\n";
     qualify_diffusion(device,shaders);
+    qualify_field_basis(device,shaders);
     qualify_discrete_poisson(device,shaders);
     qualify_field_cg(device,shaders);
 }

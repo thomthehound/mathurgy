@@ -1,6 +1,6 @@
 #pragma once
 #include <mathurgy/core/field.hpp>
-#include <mathurgy/gpu/view.hpp>
+#include <mathurgy/gpu/matrix_view.hpp>
 #include <mathurgy/gpu/runtime.hpp>
 #include <bit>
 #include <cmath>
@@ -94,6 +94,44 @@ void diffuse_step(Device& device,Pipeline& pipeline,
     if (double(alpha[0])+alpha[1]+alpha[2]>0.5)
         throw std::invalid_argument("unstable explicit diffusion step");
     detail::record_field_stencil(device,pipeline,input,output,alpha,mask);
+}
+
+// Apply a rectangular real basis B along one logical axis:
+// y[...,j,...] = sum_i B[j,i] * x[...,i,...].
+// Other extents are preserved; coefficients and both fields retain their
+// independent pitches. Nonempty contracted axis, finite FP32 products
+// and accumulations; no implicit transpose, packing or allocation.
+template<class Device,class Pipeline,class Buffer>
+void apply_field_basis(Device& device,Pipeline& pipeline,
+                       field_view<float,Buffer> input,matrix_view<float,Buffer> basis,
+                       field_view<float,Buffer> output,unsigned axis) {
+    const auto a=input.layout(),b=output.layout();
+    const auto m=basis.layout();
+    if (axis>=3 || m.cols!=a.extent[axis] || m.rows!=b.extent[axis] || !m.cols)
+        throw std::invalid_argument("invalid field basis extent");
+    for (unsigned d=0;d<3;++d)
+        if (d!=axis && a.extent[d]!=b.extent[d])
+            throw std::invalid_argument("field basis changes an uncontracted axis");
+    const auto [nx,ny,nz]=b.extent;
+    if (!nx || !ny || !nz) return;
+    validate_matrix_indexing(basis);
+    if (nx>65535u*32 || ny>65535u*4 || nz>65535u || m.cols>UINT32_MAX ||
+        a.row_stride>UINT32_MAX || a.plane_stride>UINT32_MAX ||
+        b.row_stride>UINT32_MAX || b.plane_stride>UINT32_MAX ||
+        input.bytes().size()/sizeof(float)>UINT32_MAX ||
+        output.bytes().size()/sizeof(float)>UINT32_MAX)
+        throw std::length_error("field basis exceeds shader index or dispatch range");
+    const auto owner=output.bytes().allocation_ptr();
+    if (owner==input.bytes().allocation_ptr() || owner==basis.bytes().allocation_ptr())
+        throw std::invalid_argument("field basis output must be distinct");
+    const buffer_range<Buffer> reads[]{input.bytes(),basis.bytes()},writes[]{output.bytes()};
+    device.dispatch(pipeline,{static_cast<std::uint32_t>((nx-1)/32+1),
+                              static_cast<std::uint32_t>((ny-1)/4+1),
+                              static_cast<std::uint32_t>(nz)},reads,writes,
+        {static_cast<std::uint32_t>(nx),static_cast<std::uint32_t>(ny),static_cast<std::uint32_t>(nz),axis,
+         static_cast<std::uint32_t>(a.row_stride),static_cast<std::uint32_t>(a.plane_stride),
+         static_cast<std::uint32_t>(b.row_stride),static_cast<std::uint32_t>(b.plane_stride),
+         static_cast<std::uint32_t>(m.cols),static_cast<std::uint32_t>(m.row_stride),0,0});
 }
 
 // Prepared compact field operator. No matrix coefficients or topology
