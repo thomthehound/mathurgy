@@ -15,7 +15,7 @@ namespace mathurgy::gpu {
 
 template<class Pipeline>
 struct cg_pipelines {
-    Pipeline combine, dot, reduce, control, update, direction, combine_inplace;
+    Pipeline init, dot, reduce, control, update, direction, combine_inplace;
     Pipeline& fill;
 };
 
@@ -24,7 +24,7 @@ struct cg_pipelines {
 template<class Device, class Pipeline>
 auto make_cg_pipelines(Device& device, const std::filesystem::path& shaders, Pipeline& fill) {
     return cg_pipelines{
-        device.create_pipeline(kernel::vector_combine_fp32, shaders),
+        device.create_pipeline(kernel::cg_init, shaders),
         device.create_pipeline(kernel::dot_fp32, shaders),
         device.create_pipeline(kernel::reduce_fp32, shaders),
         device.create_pipeline(kernel::cg_control, shaders),
@@ -35,11 +35,11 @@ auto make_cg_pipelines(Device& device, const std::filesystem::path& shaders, Pip
 
 // Optional Jacobi preconditioning. The producer establishes that inverse
 // contains finite positive diagonal reciprocals with representable products.
-// The multiply, PCG control and fused update pipelines are retained by the caller.
+// The PCG initialization, control and update pipelines are retained by the caller.
 template<class Pipeline, class Buffer>
 struct diagonal_preconditioner {
     buffer_view<float, Buffer> inverse;
-    Pipeline& multiply;
+    Pipeline& init;
     Pipeline& control;
     Pipeline& update;
 };
@@ -111,13 +111,6 @@ class conjugate_gradient {
         else device.dispatch(kernels.dot,{tiles},reads,writes,{rows,256,0,0});
     }
 
-    // Initialization uses product for z; iteration updates produce it in place.
-    void apply_preconditioner() {
-        gpu::multiply(device, preconditioner->multiply, preconditioner->inverse,
-                      view<float>(residual, 0, rows), view<float>(product, 0, rows));
-        dot_first(range(residual),range(product),range(*rho_partials));
-    }
-
     void control(std::uint32_t phase) {
         buffer* writes[]{&state, &row_args, &tile_args};
         const constants params{phase, std::bit_cast<std::uint32_t>(tolerance_squared), rows, tiles};
@@ -149,13 +142,15 @@ public:
     void record_init(vector rhs) {
         if (rhs.size() != rows) throw std::invalid_argument("invalid CG right-hand side");
         multiply(solution);
-        axpby(device, kernels.combine, 1.0f, rhs,
-              -1.0f, view<float>(product, 0, rows), view<float>(residual, 0, rows));
         if (preconditioner) {
-            apply_preconditioner();
-            device.copy(product, direction);
-        } else device.copy(residual, direction);
-        dot_first(range(residual),range(residual),range(partials));
+            const range reads[]{rhs.bytes(), range(product), preconditioner->inverse.bytes()},
+                        writes[]{range(direction), range(residual), range(partials), range(*rho_partials)};
+            device.dispatch(preconditioner->init,{tiles},reads,writes,{rows,0,0,0});
+        } else {
+            const range reads[]{rhs.bytes(), range(product)},
+                        writes[]{range(direction), range(residual), range(partials)};
+            device.dispatch(kernels.init,{tiles},reads,writes,{rows,0,0,0});
+        }
         control(0);
     }
 

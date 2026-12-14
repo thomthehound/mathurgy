@@ -191,7 +191,7 @@ int main(int argc, char** argv) {
         qualify_linear_algebra(device, gemv, spmm, gemm, spmv);
         qualify_diagonal_algebra(device, shaders, matrix_sum, fill, fp32_dot, fp32_reduce);
         qualify_allocation_group(device, contraction, fp32_reduce, fill);
-        auto& combine = cg.combine;
+        auto combine = device.create_pipeline(gpu::kernel::vector_combine_fp32, shaders);
         auto& update = cg.combine_inplace;
         auto resident_combine = device.create_pipeline(gpu::kernel::vector_combine_resident_fp32, shaders);
         auto resident_update = device.create_pipeline(gpu::kernel::vector_update_resident_fp32, shaders);

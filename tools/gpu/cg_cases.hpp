@@ -219,7 +219,7 @@ template<class Device, class Pipeline>
 void qualify_pcg(Device& device, const std::filesystem::path& shaders, gpu::cg_pipelines<Pipeline>& kernels,
                  Pipeline& spmv, Pipeline& gemv) {
     using gpu::memory;
-    auto multiply=device.create_pipeline(gpu::kernel::vector_multiply_fp32,shaders);
+    auto init=device.create_pipeline(gpu::kernel::pcg_init,shaders);
     auto control=device.create_pipeline(gpu::kernel::pcg_control,shaders);
     auto update=device.create_pipeline(gpu::kernel::pcg_update,shaders);
     auto reciprocal=device.create_pipeline(gpu::kernel::vector_reciprocal_fp32,shaders);
@@ -270,7 +270,7 @@ void qualify_pcg(Device& device, const std::filesystem::path& shaders, gpu::cg_p
         gpu::copy(device,hv.view(),dv.view()); gpu::copy(device,ho.view(),doff.view());
         gpu::copy(device,hi.view(),di.view()); device.submit();
         const auto exercise=[&](auto matrix, Pipeline& matvec, const char* name) {
-            const gpu::diagonal_preconditioner preconditioner{inverse.view(),multiply,control,update};
+            const gpu::diagonal_preconditioner preconditioner{inverse.view(),init,control,update};
             constexpr float tolerance=1e-8f;
             gpu::conjugate_gradient solver(device,kernels,matvec,matrix,tolerance,dx.view(),preconditioner);
             device.begin();
