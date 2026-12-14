@@ -103,12 +103,3 @@ Factorization and reuse of the resident factor pass the exact fixture checks. Th
 
 Some Vulkan cases exhibit substantial interprocess variation. Even with unchanged numerical kernels, the two campaigns differ in some timings: the first Vulkan three-entry SpMV workgroup median is 46.48 microseconds versus 90.32 in the second. Clock, cache, driver or execution-mode explanations remain unestablished. Compare repeated runs and matched configuration rather than selecting the fastest observation. These measurements establish a single-adapter baseline, not cross-device qualification, peak utilization or speedup over an earlier implementation.
 
-## Performance follow-on
-
-1. Split long column reductions into independently scheduled tiles, retaining an explicit workspace and reduction contract. Measure the crossover against the existing direct path.
-2. Reduce dependent solver commands, especially terminal slots and narrow-RHS triangular panels. Measure initialization, active iterations and terminal overhead separately. Preserve breakdown, residual and correctly rounded recurrence coefficient requirements.
-3. Improve GEMM microtiles, load scheduling and shared/register reuse. Evaluate native subgroup operations and matrix instructions under the same arithmetic contract; no implicit precision downgrade.
-4. Improve radix ranking/scatter and CSR execution on irregular row distributions. Compare sparse schedules and storage costs at equal workloads.
-5. Measure batched execution, native allocation and recording overhead, including independent installed consumers and additional devices where available.
-
-These are performance-development objectives, not conditions for completion of the initial numerical foundation. Resolve correctness, public contract and packaging defects before release; do not require exhaustive performance optimization or an arbitrary throughput threshold.

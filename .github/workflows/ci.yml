@@ -37,7 +37,7 @@ jobs:
       - name: Compare CRT algorithms
         run: python research/experiments/crt.py --samples 256 --iterations 1
       - name: Check experiment syntax
-        run: python -m py_compile tools/collect_platform.py tools/qualify_hardware.py backends/aie/characterize.py backends/aie/qualify.py backends/aie/gemm16.py research/experiments/scientific.py
+        run: python -m py_compile tools/collect_platform.py tools/qualify_hardware.py tools/benchmark_gpu.py backends/aie/characterize.py backends/aie/qualify.py backends/aie/gemm16.py research/experiments/scientific.py
       - name: Qualify evidence collection
         run: python tests/qualify_evidence.py
       - name: Qualify complex arithmetic and rounding
@@ -73,7 +73,7 @@ jobs:
       - name: Compare CRT algorithms
         run: python3 research/experiments/crt.py --samples 256 --iterations 1
       - name: Check experiment syntax
-        run: python3 -m py_compile tools/collect_platform.py tools/qualify_hardware.py backends/aie/characterize.py backends/aie/qualify.py backends/aie/gemm16.py research/experiments/scientific.py
+        run: python3 -m py_compile tools/collect_platform.py tools/qualify_hardware.py tools/benchmark_gpu.py backends/aie/characterize.py backends/aie/qualify.py backends/aie/gemm16.py research/experiments/scientific.py
       - name: Qualify evidence collection
         run: python3 tests/qualify_evidence.py
       - name: Qualify complex arithmetic and rounding

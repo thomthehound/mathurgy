@@ -2,6 +2,7 @@
 import argparse
 import csv
 import itertools
+import json
 import math
 import os
 import platform
@@ -46,6 +47,22 @@ FOUNDATION_CASES |= {
 } | {
     ("cholesky_solve", n, cols, 0, 0) for n in (64, 256, 1024) for cols in (1, 32, 128)
 }
+
+FOUNDATION_SUITES = {
+    "all": {case[0] for case in FOUNDATION_CASES},
+    "vector": {"axpby", "dot"},
+    "ordering": {"scan", "radix"},
+    "gemm": {"gemm"},
+    "gemv": {"gemv"},
+    "sparse": {"spmv", "spmm"},
+    "iterative": {"cg", "pcg"},
+    "direct": {"cholesky", "cholesky_solve"},
+}
+
+
+def foundation_cases(suite):
+    return {case for case in FOUNDATION_CASES if case[0] in FOUNDATION_SUITES[suite]}
+
 
 MATRIX_FIELDS = "operation,rows,cols,inner,pattern,method,channels,scratch_bytes,sample,gpu_ms,wall_ms".split(",")
 MATRIX_CASES = set()
@@ -155,7 +172,7 @@ def summarize_runs(directory, backend, runs, matrix=False):
                              *(() if matrix else (max(v[2] for v in samples),))))
 
 
-def summarize_foundation(stdout, directory, name):
+def read_foundation(stdout, cases):
     lines = stdout.read_text(encoding="utf-8").splitlines()
     header = ",".join(FOUNDATION_FIELDS)
     if lines.count(header) != 1:
@@ -170,7 +187,7 @@ def summarize_foundation(stdout, directory, name):
         timings = tuple(float(row[f]) for f in FOUNDATION_FIELDS[6:10])
         iterations = int(row["iterations"])
         gpu, record, submit, wall = timings
-        if (key not in FOUNDATION_CASES or not 0 <= sample < SAMPLES
+        if (key not in cases or not 0 <= sample < SAMPLES
                 or not all(map(math.isfinite, timings))
                 or (not 1 <= iterations <= key[3] if key[0] in ("cg", "pcg") else iterations != 0)
                 or gpu <= 0 or record < 0 or submit <= 0 or wall <= 0
@@ -180,8 +197,13 @@ def summarize_foundation(stdout, directory, name):
         if sample in samples:
             raise ValueError("duplicate foundation sample")
         samples[sample] = (*timings, iterations)
-    if set(groups) != FOUNDATION_CASES or any(len(s) != SAMPLES for s in groups.values()):
+    if set(groups) != cases or any(len(s) != SAMPLES for s in groups.values()):
         raise ValueError("incomplete foundation benchmark matrix")
+    return groups, data
+
+
+def summarize_foundation(stdout, directory, name, cases):
+    groups, data = read_foundation(stdout, cases)
     (directory / (name + ".csv")).write_text("\n".join(data) + "\n", encoding="utf-8")
     summarize_foundation_runs(directory, name, [groups])
     return groups
@@ -194,7 +216,7 @@ def summarize_foundation_runs(directory, name, runs):
                          "gpu_run_median_min_ms", "gpu_run_median_max_ms", "gpu_sample_min_ms",
                          "gpu_sample_max_ms", "record_median_ms", "submit_wait_median_ms", "wall_median_ms",
                          "iterations_min", "iterations_max"))
-        for key in sorted(FOUNDATION_CASES):
+        for key in sorted(runs[0]):
             groups = [list(run[key].values()) for run in runs]
             medians = [tuple(statistics.median(v[i] for v in group) for i in range(4)) for group in groups]
             all_samples = [v for group in groups for v in group]
@@ -203,6 +225,43 @@ def summarize_foundation_runs(directory, name, runs):
                              min(v[0] for v in all_samples), max(v[0] for v in all_samples),
                              *(statistics.median(m[i] for m in medians) for i in (1, 2, 3)),
                              min(v[4] for v in all_samples), max(v[4] for v in all_samples)))
+
+
+def compare_foundation(directory, baseline, backend, manifest, runs):
+    previous = json.loads((baseline / "manifest.json").read_text(encoding="utf-8"))
+    if not previous["complete"] or not previous["passed"] or previous["experiment"] != "foundation":
+        raise ValueError("baseline is not a successful foundation campaign")
+    for field in ("host", "configuration", "adapter", "warmup_submissions_per_case", "measured_submissions_per_case"):
+        if previous[field] != manifest[field]:
+            raise ValueError("baseline configuration mismatch: " + field)
+    capabilities = backend + "-capabilities.stdout.log"
+    if (baseline / capabilities).read_text(encoding="utf-8") != (directory / capabilities).read_text(encoding="utf-8"):
+        raise ValueError("baseline capability report differs: " + backend)
+    cases = foundation_cases(previous.get("suite", "all"))
+    keys = set(runs[0])
+    if not keys <= cases:
+        raise ValueError("baseline does not cover requested cases")
+    old_runs = [read_foundation(baseline / f"{backend}-run-{i+1}.csv", cases)[0]
+                for i in range(previous["runs"])]
+    if not old_runs:
+        raise ValueError("empty baseline campaign")
+
+    def median(runs, key, field):
+        return statistics.median(statistics.median(v[field] for v in run[key].values()) for run in runs)
+
+    with (directory / (backend + ".comparison.csv")).open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow((*FOUNDATION_FIELDS[:5], "baseline_gpu_ms", "gpu_ms", "gpu_speedup",
+                         "baseline_record_ms", "record_ms", "baseline_wall_ms", "wall_ms", "wall_speedup",
+                         "baseline_iterations_min", "baseline_iterations_max", "iterations_min", "iterations_max"))
+        for key in sorted(keys):
+            old_gpu, gpu = median(old_runs,key,0), median(runs,key,0)
+            old_wall, wall = median(old_runs,key,3), median(runs,key,3)
+            old_iterations = [v[4] for run in old_runs for v in run[key].values()]
+            iterations = [v[4] for run in runs for v in run[key].values()]
+            writer.writerow((*key, old_gpu, gpu, old_gpu/gpu, median(old_runs,key,1), median(runs,key,1),
+                             old_wall, wall, old_wall/wall, min(old_iterations), max(old_iterations),
+                             min(iterations), max(iterations)))
 
 
 def main():
@@ -218,10 +277,15 @@ def main():
     parser.add_argument("--adapter", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=1800)
     parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--suite", choices=FOUNDATION_SUITES, default="all", help="foundation workload group")
+    parser.add_argument("--baseline", type=Path, help="successful foundation evidence directory to compare")
     args = parser.parse_args()
     if args.adapter < 0 or args.timeout < 1 or args.runs < 1:
         parser.error("adapter must be nonnegative; timeout and runs must be positive")
     foundation = args.experiment == "foundation"
+    if not foundation and (args.suite != "all" or args.baseline):
+        parser.error("--suite and --baseline require the foundation experiment")
+    selected_cases = foundation_cases(args.suite) if foundation else set()
     matrix = args.experiment not in ("dot", "foundation")
     cooperative = args.experiment.endswith("-cooperative")
     full = args.experiment.startswith("significand-")
@@ -243,6 +307,10 @@ def main():
                 "adapter": args.adapter, "backend": args.backend, "experiment": args.experiment, "runs": args.runs,
                 "warmup_submissions_per_case": 1, "measured_submissions_per_case": SAMPLES,
                 "stages": [], "complete": False}
+    if foundation:
+        manifest["suite"] = args.suite
+        if args.baseline:
+            manifest["baseline"] = str(args.baseline.resolve())
     manifest_path = directory / "manifest.json"
     write_json(manifest_path, manifest)
     print("Evidence:", directory, flush=True)
@@ -252,7 +320,7 @@ def main():
         result = run_stage(name, command, directory, args.timeout, os.environ.copy())
         if benchmark and result["passed"]:
             try:
-                groups = (summarize_foundation(directory / result["stdout"], directory, name) if foundation else
+                groups = (summarize_foundation(directory / result["stdout"], directory, name, selected_cases) if foundation else
                           summarize(directory / result["stdout"], directory, name, matrix, matrix_cases))
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"
@@ -280,13 +348,21 @@ def main():
                     FUSED_CASES if cooperative else DOT4_CASES if matrix and backend == "d3d12" else ())
                 passed, groups = stage(f"{backend}-run-{run + 1}",
                     [executables[backend], "--bench-" + args.experiment,
-                     str(build / "shaders"), str(args.adapter)], True, cases)
+                     str(build / "shaders"), str(args.adapter), *([args.suite] if foundation else [])], True, cases)
                 if passed:
                     results[backend].append(groups)
         for backend, runs in results.items():
             if len(runs) == args.runs:
                 if foundation:
                     summarize_foundation_runs(directory, backend, runs)
+                    if args.baseline:
+                        result = {"name": backend + "-comparison", "passed": True}
+                        try:
+                            compare_foundation(directory, args.baseline.resolve(), backend, manifest, runs)
+                        except (OSError, ValueError, KeyError) as exc:
+                            result.update(passed=False, error=str(exc))
+                        manifest["stages"].append(result)
+                        print(result["name"] + (": PASS" if result["passed"] else ": FAIL (see manifest)"), flush=True)
                 else:
                     summarize_runs(directory, backend, runs, matrix)
     manifest["complete"] = True

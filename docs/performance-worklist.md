@@ -1,0 +1,19 @@
+# GPU performance worklist
+
+The [foundation baseline](../research/experiments/results/gpu-foundation.md) supplies the reference workloads. Preserve the numerical, ownership and explicit placement contracts; compare GPU execution and host costs separately. This worklist is temporary: remove completed items and delete the file when the milestone closes. Keep durable measurements in the experiment results and current contracts in the architecture.
+
+| Priority | Target | Measurement and acceptance |
+|---|---|---|
+| 1 | Long transposed GEMV and column reductions | Split reductions across independent groups, retain coalesced loads and account for partial storage. Improve 4096×256 transpose without regressing row GEMV or small shapes. |
+| 2 | Solver dependencies | Isolate initialization, useful iterations and terminal slots. Reduce triangular panel latency and narrow-RHS underutilization; retain correct pivot, breakdown and residual contracts. |
+| 3 | Dense contractions | Measure microtiles, register pressure, shared-memory traffic and native subgroup/matrix arithmetic. Compare ordinary, pitched/transposed and fused epilogues at equal numerical accuracy. |
+| 4 | Sparse and ordering primitives | Measure irregular row lengths and locality, stable radix ranking/scatter, transpose and compaction. Preserve duplicate semantics and stable ordering; include topology preparation costs. |
+| 5 | Native execution overhead | Measure resident batches, recording, submission, allocation and resource reuse. Compare repeated dependent and independent workloads without introducing hidden waits or copies. |
+
+Use focused foundation suites while tuning; run the complete matrix on both APIs before accepting cumulative changes. Extend representative workloads when the current fixtures cannot distinguish competing designs. Compare multiple independent process medians and ranges, not isolated best samples. Additional hardware and instruction-specific variants require their own qualification; no arbitrary throughput threshold or implicit precision downgrade.
+
+```powershell
+python tools/benchmark_gpu.py --experiment foundation --suite gemv --backend both --runs 3 --baseline "build-evidence/<baseline-directory>"
+```
+
+The baseline directory must contain the successful manifest, raw CSVs and capability reports. Comparison reports retain actual CG/PCG iteration ranges; a speedup in a fixed recording budget is not necessarily an iteration speedup.

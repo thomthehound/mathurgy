@@ -121,7 +121,7 @@ Register blocking (32-by-32 output tile) passed all four workload sizes with unc
 | 4097 | 0.34436 | 0.4648 | 0.4291 | 0.5319 |
 | 16385 | 1.03128 | 1.56228 | 1.1732 | 1.7008 |
 
-The 32-by-32 tile improves D3D12 at larger sizes and regresses Vulkan at all tested sizes. The backend builds therefore use 32-by-32 and 16-by-16 output tiles respectively.
+The 32-by-32 tile improves D3D12 at larger sizes and regresses Vulkan at all tested sizes. At that stage the backend builds used 32-by-32 and 16-by-16 output tiles respectively. The current layout-aware register-blocked implementation uses 32-by-32 output tiles on both APIs.
 
 The interval excludes input upload, output readback, pipeline creation and CPU reference evaluation. The host interval includes GPU execution and completion. These are single-graph latency measurements.
 
@@ -257,7 +257,12 @@ The initial resident FP32 conjugate-gradient qualification solves manufactured d
 
 These manufactured systems qualify the recurrence and diagnostic under ordinary FP32 arithmetic; they do not establish general convergence guarantees or performance.
 
-Device-controlled CG scheduling extends this qualification with exact full/zero indirect packet checks across initialization, curvature breakdown, convergence and reinitialization. Existing numerical cases retain their bounds. Both physical APIs passed the scheduling extension and all preceding numerical suites, reproducing the reported CG results above. The installed-consumer extension exercises a 257-row exact diagonal solve using the reusable CG pipeline collection, including terminal suppression and residual recomputation; both installed GPU consumers passed physical qualification. The Vulkan push-binding migration passed both native numerical suites, Vulkan asynchronous submission and workspace reuse, Vulkan host-visible access, and both installed consumers. Both common shader targets subsequently rebuilt without binding-overlap diagnostics; the native suites, asynchronous and host-visible cases, and installed consumers passed again. Optional cooperative matrix requalification remains outstanding. Typed GEMM shape qualification passed on both APIs, including guarded views, both host-visible cases and installed consumers. Hierarchical sum and dot over guarded subranges, host-visible composition on both APIs, indirect CG and installed consumers passed physical qualification. The renamed vk component and typed CSR/CG interfaces passed both native suites and fresh installed-consumer qualification. Independent pitches and all four GEMM input orientations passed twelve exact guarded contractions on each API; the installed pitched GEMM/reduction composition and preceding suites passed. Both typed segmented sum representations passed guarded subranges, all-empty input and zero segments; both installed consumers passed the fill and empty segmented sum extension.
+Device-controlled CG scheduling passed exact full/zero indirect packet checks for initialization, curvature breakdown, convergence and reinitialization, including terminal suppression and residual recomputation. Guarded typed GEMM covers independent pitches and all four input orientations. Typed sum, dot and segmented reductions cover guarded subranges and empty domains. Both installed GPU consumers exercise these contracts through dependent numerical sequences.
+
+
+## Foundation integration
+
+The final ordinary GPU qualification passed on both APIs, including dense and CSR algebra, all four CSR row schedules, fused CG/PCG, independent residual checks, guarded direct solves and exact arithmetic. The host numerical test and independently installed core, D3D12 and Vulkan consumers passed. Each native backend passed 12 asynchronous batches with cross-submission dependencies and context reuse, 16 batches with two completion-aware workspaces, and both host-visible contraction/reduction cases with three access cycles and exact guards. See the [foundation performance baseline](../research/experiments/results/gpu-foundation.md) for validated resident timing results. The physical qualification covers the tested Radeon adapter and does not establish minimum-device compatibility.
 
 ## Shader inspection
 
