@@ -64,10 +64,12 @@ auto make_exact_fp16_dot_pipelines(Device& device, const std::filesystem::path& 
 }
 
 // Round resident exact accumulators directly to FP32, nearest even.
-// Every nonzero accumulator is in the normal finite FP32 range.
-template<class Device, class Pipeline, class Buffer>
+// The supplied pipeline must match the accumulator representation.
+template<class Device, class Pipeline, class Buffer, class Accumulator>
+    requires (std::is_same_v<Accumulator, fp16_dot_accumulator> ||
+              std::is_same_v<Accumulator, bf16_dot_accumulator>)
 void round_fp32(Device& device, Pipeline& pipeline,
-                buffer_view<fp16_dot_accumulator, Buffer> input, buffer_view<float, Buffer> output) {
+                buffer_view<Accumulator, Buffer> input, buffer_view<float, Buffer> output) {
     if (input.size() != output.size() || input.size() > 65535u * 256)
         throw std::invalid_argument("invalid accumulator conversion extent");
     if (!input.size()) return;
