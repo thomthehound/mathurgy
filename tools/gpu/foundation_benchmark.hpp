@@ -422,6 +422,7 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
     if (suite == "indexed-reductions") {
         using op=gpu::indexed_operation;
         auto atomic=device.create_pipeline(gpu::kernel::indexed_atomic_uint,shaders);
+        auto local=device.create_pipeline(gpu::kernel::indexed_atomic_local_uint,shaders);
         auto gather=device.create_pipeline(gpu::kernel::indexed_gather_uint,shaders);
         auto fp=device.create_pipeline(gpu::kernel::indexed_gather_fp32,shaders);
         auto finish=device.create_pipeline(gpu::kernel::indexed_finish_uint,shaders);
@@ -438,7 +439,7 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
                     const auto identity=gpu::indexed_identity(operation);
                     const auto expected=data.expected(operation,identity);
                     const auto name=operation==op::sum?"indexed_sum":operation==op::minimum?"indexed_min":"indexed_max";
-                    for (unsigned variant : {0u,1u,2u,3u})
+                    for (unsigned variant : {0u,1u,2u,3u,4u,5u})
                         foundation_exact(device,fill,name,n,destinations,pattern,variant,out,expected,[&] {
                             if (variant==3)
                                 gpu::indexed_reduce_tiled(device,gather,finish,fill,operation,values.view(),incidence.view(),
@@ -446,10 +447,11 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
                             else if (variant==1)
                                 gpu::indexed_reduce(device,gather,fill,operation,values.view(),offsets.view(),incidence.view(),out.view());
                             else {
-                                if (!variant) gpu::fill32(device,fill,out.view(),identity);
-                                gpu::indexed_accumulate(device,atomic,operation,keys.view(),values.view(),out.view());
+                                if (variant==0 || variant==4) gpu::fill32(device,fill,out.view(),identity);
+                                auto& pipeline=variant>=4?local:atomic;
+                                gpu::indexed_accumulate(device,pipeline,operation,keys.view(),values.view(),out.view());
                             }
-                        },variant==2 ? identity : UINT32_MAX);
+                        },variant==2 || variant==5 ? identity : UINT32_MAX);
                 }
                 // Exact integer-valued FP32 fixture: all partial magnitudes <= n.
                 std::vector<float> fv(n),expected(destinations);

@@ -77,6 +77,8 @@ inline void prepare_indexed_tiles(std::span<const std::uint32_t> offsets,
 // Sum is modulo 2^32; min/max use unsigned ordering. Unreferenced
 // destinations remain unchanged. Producer guarantees keys < output.size()
 // and disjoint writable storage. No allocation, initialization or wait.
+// Select indexed_atomic_uint for direct publication or indexed_atomic_local_uint
+// for bounded workgroup-local aggregation with direct publication of collisions.
 template<class Device, class Pipeline, class Buffer>
 void indexed_accumulate(Device& device, Pipeline& atomic, indexed_operation op,
                         buffer_view<std::uint32_t, Buffer> keys,

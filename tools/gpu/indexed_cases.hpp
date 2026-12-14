@@ -15,7 +15,7 @@ struct indexed_fixture {
         for (unsigned i=0;i<n;++i) {
             const auto mixed=(i*0x9e3779b9u)^(i>>7);
             keys[i]=pattern==0 ? 0u : pattern==1 ? mixed%destinations :
-                i%8 ? 0u : mixed%destinations;
+                pattern==2 ? (i%8 ? 0u : mixed%destinations) : (i&1u)*256u;
             values[i]=i==0 ? UINT32_MAX : i==1 ? 0u : (i+1)*0xf1234567u;
         }
         gpu::prepare_indexed(keys,offsets,incidence);
@@ -41,6 +41,7 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
     using gpu::memory;
     using op=gpu::indexed_operation;
     auto atomic=device.create_pipeline(gpu::kernel::indexed_atomic_uint,shaders);
+    auto local=device.create_pipeline(gpu::kernel::indexed_atomic_local_uint,shaders);
     auto gather=device.create_pipeline(gpu::kernel::indexed_gather_uint,shaders);
     auto fp=device.create_pipeline(gpu::kernel::indexed_gather_fp32,shaders);
     auto finish=device.create_pipeline(gpu::kernel::indexed_finish_uint,shaders);
@@ -55,7 +56,7 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
         }
         return resident;
     };
-    for (unsigned n : {0u,1u,257u,1025u,65537u}) for (unsigned pattern : {0u,1u,2u}) {
+    for (unsigned n : {0u,1u,257u,1025u,65537u}) for (unsigned pattern : {0u,1u,2u,3u}) {
         constexpr unsigned destinations=257;
         const indexed_fixture data(n,destinations,pattern);
         // Verify stable incidence independently, including empty rows.
@@ -83,8 +84,8 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
         auto read=gpu::allocate<std::uint32_t>(device,initial.size(),memory::readback);
         auto logical=out.view(start,destinations);
         for (auto operation : {op::sum,op::minimum,op::maximum}) {
-            for (unsigned schedule : {0u,1u,2u}) {
-                const bool atomic_path=schedule==0;
+            for (unsigned schedule : {0u,1u,2u,3u}) {
+                const bool atomic_path=schedule==0 || schedule==3;
                 const auto initial_value=atomic_path?0x80000000u:gpu::indexed_identity(operation);
                 auto expected=data.expected(operation,initial_value);
                 if (atomic_path && operation==op::sum)
@@ -93,8 +94,9 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
                 gpu::copy(device,seed.view(),out.view());
                 if (atomic_path) {
                     gpu::fill32(device,fill,logical,initial_value);
-                    gpu::indexed_accumulate(device,atomic,operation,keys.view(),values.view(),logical);
-                    gpu::indexed_accumulate(device,atomic,operation,keys.view(),values.view(),logical);
+                    auto& pipeline=schedule==0?atomic:local;
+                    gpu::indexed_accumulate(device,pipeline,operation,keys.view(),values.view(),logical);
+                    gpu::indexed_accumulate(device,pipeline,operation,keys.view(),values.view(),logical);
                 } else if (schedule==1) {
                     gpu::indexed_reduce(device,gather,fill,operation,values.view(),offsets.view(),incidence.view(),logical);
                 } else {

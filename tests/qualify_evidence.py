@@ -196,7 +196,7 @@ print("Completion experiment evidence qualification passed")
 with TemporaryDirectory() as tmp:
     raw = Path(tmp) / "indexed.csv"
     cases = foundation_cases("indexed-reductions")
-    if len(cases) != 252 or cases & foundation_cases("campaign"):
+    if len(cases) != 360 or cases & foundation_cases("campaign"):
         raise AssertionError("incorrect indexed workload matrix")
     with raw.open("w", newline="", encoding="utf-8") as out:
         writer = csv.writer(out)

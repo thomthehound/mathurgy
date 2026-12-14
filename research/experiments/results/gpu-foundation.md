@@ -317,3 +317,20 @@ The 18:58 UTC focused campaign on 2026-12-14 passed the build and all 3240 timed
 | 4096 skewed | 327.92 / 2159.00 / 327.40 | 332.52 / 2240.92 / 331.84 |
 
 Unsigned extrema exhibit similar timing. FP32 gather at 4096 destinations takes 2340.36 / 103.48 / 2151.16 and 2354.16 / 124.40 / 2082.04 µs for concentrated, dispersed and skewed keys. One workgroup per destination exposes insufficient parallelism when incidence is concentrated. Native atomics distribute input processing but serialize contended publication. A bounded tiled gather with a contiguous second reduction can distribute long lists while retaining independently owned values and reusable topology. Preparation, placement and scratch costs remain outside these intervals.
+
+### Tiled indexed reductions
+
+The 19:04 UTC campaign on 2026-12-14 passed the build and all 4536 timed submissions (252 configurations per API, three processes, three measured submissions). All error logs were empty. The only reported worktree change was an untracked evidence archive. Each timed output was validated; full numerical and asynchronous qualification was not repeated. Times are medians of process medians in microseconds, with 1048576 contributions.
+
+| Destinations / distribution | D3D12 uint sum atomic+fill / gather / tiled | Vulkan uint sum atomic+fill / gather / tiled |
+|---|---:|---:|
+| 64 concentrated | 368.96 / 2458.32 / 20.00 | 372.32 / 2498.12 / 20.36 |
+| 64 dispersed | 50.40 / 45.84 / 41.00 | 53.40 / 52.40 / 79.20 |
+| 64 skewed | 338.36 / 2067.40 / 22.52 | 341.40 / 2249.56 / 30.40 |
+| 4096 concentrated | 369.04 / 2443.92 / 21.92 | 373.20 / 2465.96 / 25.04 |
+| 4096 dispersed | 54.40 / 102.96 / 110.12 | 106.12 / 126.60 / 138.48 |
+| 4096 skewed | 327.88 / 2203.72 / 36.56 | 332.32 / 2238.48 / 43.68 |
+
+For 4096 destinations, FP32 single-workgroup / tiled medians are 2424.68 / 21.44, 102.52 / 108.64, 2067.36 / 35.92 on D3D12 and 2385.00 / 23.52, 124.08 / 134.64, 2042.80 / 41.72 on Vulkan (concentrated, dispersed, skewed). Integer min/max show the same concentrated-case benefit. Largest concentrated integer sum tiled process medians span 19.04–22.12 and 24.72–25.08 µs. Synchronous wall medians decrease from 2560.2 to 80.2 and 2568.3 to 82.2 µs versus single-workgroup gather.
+
+Tiling is useful for long lists, not a universal replacement for direct publication or single-workgroup gathering. For 1048576 contributions to one destination, 1024 partials require 4096 scratch bytes; the prepared tile-offset and destination-tile arrays contain 1025 and D+1 words respectively. Preparation and placement remain outside these timings. Dynamic keys still incur contended global atomics; a bounded local bucket table can aggregate matching keys before publication without requiring topology preparation.
