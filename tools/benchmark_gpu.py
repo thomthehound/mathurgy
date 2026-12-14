@@ -167,6 +167,20 @@ for n in (127, 254, 509, 521, 1018, 1034, 4106, 65521, 131042, 524286, 524287):
                 if h <= 1024:
                     REAL_FOURIER_CASES.add(("realbench_packed_blue_local", n, batches, h, direction))
 
+# Variant encodes 8*batches + 4*direction + permutation mask.
+ND_FOURIER_CASES = {
+    (op, nz, ny, nx, 8*batches + 4*direction + schedule)
+    for nz, ny, nx, batches in (
+        (1,16,32,1),(1,16,32,64),(1,60,125,1),(1,60,125,8),
+        (1,256,256,1),(1,256,256,8),(1,1000,1024,1),
+        (8,12,15,1),(8,12,15,8),(32,40,60,1),(32,40,60,8),
+        (64,64,64,1),(64,64,64,4),(96,100,120,1),(96,100,120,2),(128,128,128,1)
+    )
+    for op in ("nd_fft_real", "nd_fft_complex")
+    for direction in (0,1)
+    for schedule in range(2 if nz == 1 else 4)
+}
+
 COMPLEX_CASES = {
     (op, n, 1, 0, variant)
     for n in (1024, 65536, 1048576, 8388608)
@@ -283,6 +297,7 @@ FOUNDATION_SUITES = {
     "complex": {case[0] for case in COMPLEX_CASES},
     "fourier": {case[0] for case in FOURIER_CASES},
     "real-fourier": {case[0] for case in REAL_FOURIER_CASES},
+    "nd-fourier": {case[0] for case in ND_FOURIER_CASES},
     "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
@@ -301,7 +316,7 @@ FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in
 def foundation_cases(suite):
     if suite in COMPLETION_CASES:
         return COMPLETION_CASES[suite]
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES | ND_FOURIER_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 

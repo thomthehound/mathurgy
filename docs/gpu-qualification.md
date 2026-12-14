@@ -290,3 +290,16 @@ creation and readback checks are excluded. Smooth real and complex
 transforms share full-circle coefficients. Bluestein preparation checks
 coefficient uploads, selected independently calculated spectrum bins and
 Parseval; the resulting spectrum is then used in the resident benchmark.
+
+The `nd-fourier` foundation suite times complete resident axis
+compositions, including explicit permutations, with independently
+prepared inverse spectra. Its rows/cols/inner fields are z/y/x grid
+extents (z=1 for 2D). Variant is `8*batches + 4*direction + schedule`.
+Direction 0 is unnormalized forward, direction 1 length-normalized
+inverse. Schedule bits 0 and 1 select a transpose before the y and z
+axes respectively. Unset bits select direct strided column FFTs.
+Each schedule consumes and produces its own physical spectrum order;
+no canonicalization copies are included. All use the same analytic
+fixture, pitched endpoints and guard checks as qualification. Each
+3D schedule uses two compact complex work arrays; the permutations
+add dispatches and traffic, not additional workspace allocations.
