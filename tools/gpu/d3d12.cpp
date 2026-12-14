@@ -23,6 +23,7 @@
 #include "wide_matrix_cases.hpp"
 #include "sort_cases.hpp"
 #include "sparse_cases.hpp"
+#include "csr_transpose_cases.hpp"
 #include "run_cases.hpp"
 #include "indirect_cases.hpp"
 #include "reduce_by_key_cases.hpp"
@@ -126,6 +127,8 @@ int main(int argc, char** argv) {
         auto cg = gpu::make_cg_pipelines(device, shaders, fill);
         auto spmv = device.create_pipeline(gpu::kernel::csr_spmv, shaders);
         qualify_sparse(device, iota, network, rank, scan, scan_add, scatter, offsets_kernel, gather, spmv, fill);
+        auto transpose_rows = device.create_pipeline(gpu::kernel::csr_transpose_rows, shaders);
+        qualify_csr_transpose(device,iota,network,rank,scan,scan_add,scatter,offsets_kernel,transpose_rows,gather,spmv,fill);
         auto segmented_scan = device.create_pipeline(gpu::kernel::segmented_scan_uint, shaders);
         auto run_heads = device.create_pipeline(gpu::kernel::run_heads_uint, shaders);
         auto run_encode = device.create_pipeline(gpu::kernel::run_encode_uint, shaders);

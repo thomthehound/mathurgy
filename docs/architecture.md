@@ -112,6 +112,8 @@ Performance work proceeds alongside each priority. Compare representative sizes,
 
 The typed FP32 algebra includes dense GEMV and CSR SpMM, elementwise products, immediate scaling, reciprocal and in-place square root, dense and CSR diagonal extraction, in-place row/column diagonal scaling, and row/column sums. Euclidean norm composes the ordinary dot reduction and resident square root without additional scratch; its squared intermediate must satisfy the ordinary FP32 contract. CSR diagonal extraction sums duplicate diagonal entries and produces zero for missing entries. Diagonal inversion requires nonzero representable entries; no implicit regularization is applied. Matrix operations preserve pitched padding and use the shared fill for empty reductions.
 
+CSR transpose retains a stable destination-to-source permutation and transposed offsets/indices. Topology preparation sorts a copy of the source column indices and resolves source row ownership from the original offsets. Temporary sorting storage has a separate lifetime; subsequent numerical updates gather only the changed values, without rebuilding topology or densifying the matrix. Duplicate entries retain their multiplicity and original order.
+
 ## Native GPU foundation merge gates
 
 The initial GPU foundation includes the following library-level completion gates. The scope is a coherent FP32 scientific computing foundation, not an exhaustive catalogue of numerical algorithms. Each operation is qualified on physical D3D12 and Vulkan devices with explicit placement, ownership and numerical contracts.
