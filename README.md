@@ -106,7 +106,7 @@ Set `CMAKE_PREFIX_PATH` to the installation prefix and request `d3d12`, `vk`, or
 
 `mathurgy_SHADER_DIR` points to installed precompiled GPU artifacts. Deploy the required artifacts alongside the application and pass their directory at pipeline creation. Installed consumers do not need a shader compiler.
 
-The independent consumer fixture builds against the installation rather than the source tree and exercises dependent contraction/reduction, exact significand contraction and resident CG:
+The independent consumer fixture builds against the installation rather than the source tree and exercises dependent contraction/reduction, exact significand contraction, resident CG, prepared sparse/fused/indexed composition and direct solves:
 
 ```powershell
 cmake -S tests/consumer -B build-consumer -A x64 `

@@ -531,3 +531,29 @@ Largest extent medians and process-median ranges, microseconds:
 | Dot | 576.44 / 572.96–580.52 | 553.68 / 550.64–555.40 |
 
 Smaller arrays show substantial cache effects, including the 32 MiB single-input sum. These measurements neither establish physical memory-controller traffic nor determine the system's sustained DRAM limit. Large mixed streams achieve 210–247 GB/s of logical throughput; write-only fill is slower and has distinct timing populations. No application-level bottleneck attributable to fill is established. Prioritize materialization elimination, locality, placement and storage lifetime over speculative isolated bandwidth tuning. The medium-size vector and radix timing variability remain unresolved.
+
+### Final performance qualification
+
+The final Release campaign on Windows, 2026-12-14, passed 87 stages and 26,880 measured samples across both native APIs on the Radeon 8060S. Each configuration has five independent processes and three measured samples per process. All recorded error logs were empty. The foundation suite includes physical numerical and asynchronous qualification; solver closeout also includes optional completion qualification.
+
+| Suite | Configurations per API | Samples across both APIs |
+|---|---:|---:|
+| Foundation campaign | 250 | 7500 |
+| Prepared sparse | 120 | 3600 |
+| Batched solvers | 18 | 540 |
+| Indexed reductions | 360 | 10800 |
+| Solver closeout | 46 | 1380 |
+| Sparse lifecycle | 102 | 3060 |
+
+Installed-package core, D3D12 and Vulkan consumer tests passed independently, including the prepared sparse, fused vector and indexed reduction composition. Windows/Linux core and installed core tests, evidence qualification and GPU/shader compilation passed in CI.
+
+The original 107 configurations per API were compared against matched baseline evidence. GPU speedup exceeds 1.10 for 13 D3D12 and 26 Vulkan cases; 92 and 79 remain within a factor of 1.10; two on each API are slower by more than that factor. Completed iteration ranges are unchanged for all matched cases. Transposed GEMV (4096 by 256) improves 10.86x/11.02x on D3D12/Vulkan; single-RHS Cholesky solve at order 1024 improves 1.88x/2.15x.
+
+| Slower matched case | Baseline GPU µs | Final median µs | Final process median range µs |
+|---|---:|---:|---:|
+| D3D12 AXPBY 1048576 | 12.88 | 15.72 | 12.36–15.80 |
+| D3D12 dot 1048576 | 11.48 | 13.52 | 11.32–13.60 |
+| Vulkan GEMM 32 cubed | 2.04 | 2.28 | 2.28–2.48 |
+| Vulkan GEMM 128 cubed | 5.64 | 6.32 | 6.28–6.32 |
+
+The medium-size vector cases retain distinct timing populations, including process medians near baseline. The Vulkan GEMM differences are small in absolute time but reproducible within this campaign; corresponding median host wall times change from 41.7 to 44.2 µs and 45.8 to 48.1 µs. No causal implementation defect has been established. Radix variability and lower fill throughput remain documented in the focused evidence. The qualified foundation retains these results rather than claiming uniform acceleration. Physical coverage is limited to the measured adapter and driver; the unsupported graph execution mechanisms and other hardware targets remain independently unqualified.
