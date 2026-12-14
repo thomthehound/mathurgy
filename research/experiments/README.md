@@ -16,17 +16,15 @@ Keep platform and timing output in a local evidence directory. Record the compil
 
 ## Resident GPU dot benchmarks
 
-From a configured Release build on Windows:
+From a configured Windows build:
 
 ```powershell
-foreach ($api in @("d3d12", "vk")) {
-    & ".\build-gpu\Release\mathurgy-qualify-$api.exe" --bench-dot build-gpu/shaders 0 |
-        Tee-Object "build-gpu/dot-$api.csv"
-    if ($LASTEXITCODE -ne 0) { throw "$api dot benchmark failed" }
-}
+python tools/benchmark_gpu.py
 ```
 
-Identical finite dyadic inputs across FP16, BF16 and FP32 permit an exact independent integer reference. The common inputs use full BF16 significands; concentrated and spread exponents exercise band contention. Error reporting uses a binary64 reference approximation, while exact comparison and rounding use the independent integer reference. Ordinary FP32 accumulation, retained exact accumulation and exact accumulation followed by resident FP32 rounding are separate measurements, not equivalent numerical contracts. Each case has three warmup and seven measured submissions. GPU timestamps bracket the complete resident operation; wall time includes command recording, submission and completion. Allocation, upload, output poisoning, readback and verification are outside both timings. Each result is checked, including retained exact values converted to binary80 without rounding. Output contains adapter identification followed by CSV rows. Compare raw samples, median, and input product throughput; do not interpret the latter as hardware floating-point instruction throughput.
+The runner builds Release, records backend capabilities, and executes each selected physical backend. Each run has its own directory under build-evidence with a manifest, build and capability logs, raw benchmark stdout/stderr, clean sample CSVs and median/min/max summaries. Use `--backend d3d12` or `--backend vk` for a single backend; `--adapter` selects the index for the selected backends. The runner rejects incomplete or duplicate sample matrices and retains failed runs. A direct invocation of either qualification executable with `--bench-dot <shader-directory> <adapter-index>` runs the same instrument without evidence collection.
+
+Identical finite dyadic inputs across FP16, BF16 and FP32 permit an exact independent integer reference. The common inputs use full BF16 significands; concentrated and spread exponents exercise band contention. Error reporting uses a binary64 reference approximation, while exact comparison and rounding use the independent integer reference. Ordinary FP32 accumulation, retained exact accumulation and exact accumulation followed by resident FP32 rounding are separate measurements, not equivalent numerical contracts. Each case has three warmup and seven measured submissions. GPU timestamps bracket the complete resident operation; wall time includes command recording, submission and completion. Allocation, upload, output poisoning, readback and verification are outside both timings. Each result is checked, including retained exact values converted to binary80 without rounding. Raw output contains adapter identification followed by CSV rows. Compare raw samples, median, and input product throughput; do not interpret the latter as hardware floating-point instruction throughput.
 
 ## Numerical studies
 
