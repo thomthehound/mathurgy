@@ -49,7 +49,7 @@ for rows, cols, inner, pattern in (
     for method, count, scratch in (("scalar", 1, 0), ("digits", 16, 4*inputs+plane),
                                     ("crt", channels, inputs+plane)):
         SIGNIFICAND_CASES.add((rows, cols, inner, pattern, method, count, scratch))
-    for method in ("native_int64", "native_fp64_int64"):
+    for method in ("native_int64", "native_int64_blocked", "native_fp64_int64"):
         NATIVE_CASES.add((rows, cols, inner, pattern, method, 1, 0))
 
 
@@ -120,7 +120,7 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--experiment", choices=("dot", "wide-matrix", "wide-matrix-cooperative",
                                                 "significand-matrix", "significand-matrix-cooperative",
-                                                "significand-matrix-native"), default="dot")
+                                                "significand-matrix-native", "significand-matrix-native-cooperative"), default="dot")
     parser.add_argument("--backend", choices=("d3d12", "vk", "both"))
     parser.add_argument("--adapter", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=1800)
@@ -131,7 +131,7 @@ def main():
     matrix = args.experiment != "dot"
     cooperative = args.experiment.endswith("-cooperative")
     full = args.experiment.startswith("significand-")
-    native = args.experiment == "significand-matrix-native"
+    native = args.experiment in ("significand-matrix-native", "significand-matrix-native-cooperative")
     args.backend = args.backend or ("vk" if cooperative else "both")
     if cooperative and args.backend != "vk":
         parser.error("cooperative matrix experiments require Vulkan cooperative INT8")

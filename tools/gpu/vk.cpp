@@ -42,10 +42,14 @@ int main(int argc, char** argv) {
             qualify_packed_matrix(adapter_index(argv[3]), argv[2]);
             return 0;
         }
-        if (argc == 4 && std::string_view(argv[1]) == "--bench-significand-matrix-native") {
-            vk::device device(adapter_index(argv[3]), 1, vk::matrix_arithmetic::none, {true, true});
-            benchmark_wide_matrix<true, true>(device, argv[2], gpu::kernel::gemm_int8,
-                                              gpu::specification(gpu::kernel::gemm_int8).spirv_tile);
+        if (argc == 4 && (std::string_view(argv[1]) == "--bench-significand-matrix-native" ||
+                          std::string_view(argv[1]) == "--bench-significand-matrix-native-cooperative")) {
+            const bool cooperative = std::string_view(argv[1]) == "--bench-significand-matrix-native-cooperative";
+            vk::device device(adapter_index(argv[3]), 1,
+                              cooperative ? vk::matrix_arithmetic::int8 : vk::matrix_arithmetic::none,
+                              {true, true});
+            const auto kernel = cooperative ? gpu::kernel::cooperative_int8_blocked : gpu::kernel::gemm_int8;
+            benchmark_wide_matrix<true, true>(device, argv[2], kernel, gpu::specification(kernel).spirv_tile);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-significand-matrix") {
@@ -112,7 +116,7 @@ int main(int argc, char** argv) {
             vk::report_capabilities(adapter_index(argv[2]));
             return 0;
         }
-        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vk <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --memory <shader-directory> <adapter-index> <memory-type-index> | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --bench-dot <shader-directory> <adapter-index> | --list | --capabilities <adapter-index> | --matrix/--matrix-bounded/--matrix-int8/--matrix-packed/--bench-wide-matrix/--bench-wide-matrix-cooperative/--bench-significand-matrix/--bench-significand-matrix-cooperative/--bench-significand-matrix-native <shader-directory> <adapter-index>");
+        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vk <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --memory <shader-directory> <adapter-index> <memory-type-index> | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --bench-dot <shader-directory> <adapter-index> | --list | --capabilities <adapter-index> | --matrix/--matrix-bounded/--matrix-int8/--matrix-packed/--bench-wide-matrix/--bench-wide-matrix-cooperative/--bench-significand-matrix/--bench-significand-matrix-cooperative/--bench-significand-matrix-native/--bench-significand-matrix-native-cooperative <shader-directory> <adapter-index>");
         const std::filesystem::path shaders(argv[1]);
         vk::device device(adapter_index(argv[2]));
         auto pack_fp16 = device.create_pipeline(gpu::kernel::pack_fp16, shaders);

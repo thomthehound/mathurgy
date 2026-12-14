@@ -28,9 +28,10 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
     auto digits = device.create_pipeline(gpu::kernel::matrix_accumulate_digit, shaders);
     auto residues = device.create_pipeline(gpu::kernel::matrix_accumulate_residue, shaders);
     std::optional<decltype(matrix)> packed, packed_blocked, fused, fused_blocked;
-    std::optional<decltype(matrix)> native_int64, native_fp64;
+    std::optional<decltype(matrix)> native_int64, native_int64_blocked, native_fp64;
     if constexpr (Native) {
         native_int64.emplace(device.create_pipeline(gpu::kernel::gemm_significand_int64, shaders));
+        native_int64_blocked.emplace(device.create_pipeline(gpu::kernel::gemm_significand_int64_blocked, shaders));
         native_fp64.emplace(device.create_pipeline(gpu::kernel::gemm_significand_fp64, shaders));
     }
     if (direct_packed) {
@@ -124,15 +125,16 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
             device.dispatch(matrix, {(d.cols+tile-1)/tile, (d.rows+tile-1)/tile}, reads, writes,
                             {d.rows,d.cols,d.inner,0});
         };
-        const auto direct = [&](const char* name, auto& pipeline) {
+        const auto direct = [&](const char* name, auto& pipeline, unsigned width = 16) {
             measure(name, 1, 0, [&] {
                 buffer* reads[]{&da,&db}; buffer* writes[]{&output};
-                device.dispatch(pipeline, {d.cols/16,d.rows/16}, reads,writes,{d.rows,d.cols,d.inner,0});
+                device.dispatch(pipeline, {d.cols/width,d.rows/width}, reads,writes,{d.rows,d.cols,d.inner,0});
             });
         };
         direct("scalar", scalar);
         if constexpr (Native) {
             direct("native_int64", *native_int64);
+            direct("native_int64_blocked", *native_int64_blocked, 32);
             direct("native_fp64_int64", *native_fp64);
         }
         if (packed) {
