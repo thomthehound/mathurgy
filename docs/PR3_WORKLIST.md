@@ -54,7 +54,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Qualify x-contiguous pitched field views and anisotropic resident FP32 negative Laplacian on both GPUs, including periodic and zero exterior boundaries, partial tiles and storage guards.
 - [x] Qualify centered-difference spectral Poisson reference and its resident spatial residual.
 - [x] Qualify compact matrix-free field CG, including the mean-zero periodic subspace, mixed boundaries, true residual, iteration budget and terminal state.
-- [ ] Qualify matrix-free CG beyond 65535 unknowns, including partial reduction tiles and large periodic fields.
+- [x] Qualify matrix-free CG beyond 65535 unknowns, including partial reduction tiles and large periodic fields.
+- [ ] Measure matched continuous/discrete spectral Poisson, matrix-free CG and assembled CSR CG under fixed-domain grid refinement.
 
 - [ ] Establish only the multidimensional view, pitch, indexing, boundary and halo contracts required by field and transform workloads. Represent logical extents separately from allocation and storage layout.
 - [ ] Resident local stencils, periodic and explicit nonperiodic boundary conditions, separable basis actions, grouped/depthwise spatial contractions and quantized spatial contraction with stated accumulator, rounding and saturation behavior.

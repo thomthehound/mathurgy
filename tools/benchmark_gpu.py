@@ -188,6 +188,17 @@ POISSON_CASES = {
     if op == "nd_fft_real" and variant%8 < 4
 }
 
+FIELD_POISSON_CASES = {
+    (op, n, n, n, variant)
+    for n in (16, 32, 64, 128)
+    for op in ("field_poisson_continuous", "field_poisson_discrete")
+    for variant in (0, 3)
+} | {
+    ("field_poisson_cg", n, n, n, 32) for n in (16, 32, 64, 128)
+} | {
+    ("field_poisson_csr", n, n, n, 32) for n in (16, 32)
+}
+
 COMPLEX_CASES = {
     (op, n, 1, 0, variant)
     for n in (1024, 65536, 1048576, 8388608)
@@ -306,6 +317,7 @@ FOUNDATION_SUITES = {
     "real-fourier": {case[0] for case in REAL_FOURIER_CASES},
     "nd-fourier": {case[0] for case in ND_FOURIER_CASES},
     "poisson": {case[0] for case in POISSON_CASES},
+    "field-poisson": {case[0] for case in FIELD_POISSON_CASES},
     "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
@@ -324,7 +336,7 @@ FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in
 def foundation_cases(suite):
     if suite in COMPLETION_CASES:
         return COMPLETION_CASES[suite]
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES | ND_FOURIER_CASES | POISSON_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES | ND_FOURIER_CASES | POISSON_CASES | FIELD_POISSON_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 
@@ -453,6 +465,7 @@ def read_foundation(stdout, cases):
         gpu, record, submit, wall = timings
         expected_iterations = (
             1 <= iterations <= key[3] if key[0] in ("cg", "pcg", "cg_resident", "pcg_resident", "cg_budget", "pcg_budget")
+            else 1 <= iterations <= key[4] if key[0] in ("field_poisson_cg", "field_poisson_csr")
             else key[2] <= iterations <= key[2] * key[3] if key[0] in ("cg_batch", "pcg_batch")
             else iterations == (1 if key[0] in ("cg_step", "pcg_step") else 0))
         if (key not in cases or not 0 <= sample < SAMPLES

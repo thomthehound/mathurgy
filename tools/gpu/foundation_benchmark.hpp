@@ -587,6 +587,174 @@ void benchmark_periodic_poisson(Device& device,const std::filesystem::path& shad
     }
 }
 
+// Common continuous RHS, fixed physical domain, and independent analytic
+// solutions of the continuous and centered-difference operators.
+template<class Device>
+void benchmark_field_poisson(Device& device,const std::filesystem::path& shaders) {
+    using gpu::memory;
+    using enum field_boundary;
+    auto forward=device.create_pipeline(gpu::kernel::fft_real_forward,shaders);
+    auto inverse=device.create_pipeline(gpu::kernel::fft_real_inverse,shaders);
+    auto rows=device.create_pipeline(gpu::kernel::fft_mixed,shaders);
+    auto columns=device.create_pipeline(gpu::kernel::fft_mixed_columns,shaders);
+    auto transpose=device.create_pipeline(gpu::kernel::matrix_transpose_64,shaders);
+    auto scale=device.create_pipeline(gpu::kernel::spectral_diagonal,shaders);
+    auto lap=device.create_pipeline(gpu::kernel::negative_laplacian_linear,shaders);
+    auto csr_lap=device.create_pipeline(gpu::kernel::csr_cg_scalar,shaders);
+    auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
+    auto cg=gpu::make_cg_pipelines(device,shaders,fill);
+    constexpr double pi=std::numbers::pi_v<double>;
+    constexpr double periods[]{1.,1.,1.};
+    constexpr unsigned budget=32;
+    double previous_discretization=0.;
+    for (unsigned n:{16u,32u,64u,128u}) {
+        const unsigned cells=n*n*n;
+        const float weight=float(n*n);
+        struct mode { unsigned x,y,z; double amplitude; };
+        constexpr mode modes[]{{3,0,0,.5},{1,2,0,.25},{1,2,1,.125}};
+        std::array<double,3> continuous{},discrete{};
+        for (unsigned j=0;j<3;++j) {
+            const auto [x,y,z,a]=modes[j];
+            continuous[j]=4*pi*pi*(x*x+y*y+z*z);
+            const auto term=[&](unsigned k) { return 2.*(1.-std::cos(2*pi*k/n))*weight; };
+            discrete[j]=term(x)+term(y)+term(z);
+        }
+        std::vector<float> rhs(cells),actual(cells);
+        std::vector<double> exact(cells),finite_difference(cells);
+        double rhs_sq=0.,exact_sq=0.,fd_sq=0.,discretization_sq=0.;
+        for (unsigned z=0;z<n;++z) for (unsigned y=0;y<n;++y)
+            for (unsigned x=0;x<n/2;++x) {
+                double f=0.,u=0.,v=0.;
+                for (unsigned j=0;j<3;++j) {
+                    const auto m=modes[j];
+                    const double wave=m.amplitude*std::cos(2*pi*(m.x*x+m.y*y+m.z*z)/n);
+                    u+=wave; f+=continuous[j]*wave; v+=continuous[j]/discrete[j]*wave;
+                }
+                const auto i=(z*n+y)*n+x;
+                // All modes are odd in the half-period x translation.
+                // Mirroring preserves an exactly compatible FP32 RHS.
+                rhs[i]=float(f); rhs[i+n/2]=-rhs[i];
+                exact[i]=u; exact[i+n/2]=-u;
+                finite_difference[i]=v; finite_difference[i+n/2]=-v;
+                rhs_sq+=2.*double(rhs[i])*rhs[i];
+                exact_sq+=2*u*u; fd_sq+=2*v*v; discretization_sq+=2*(v-u)*(v-u);
+            }
+        auto source=foundation_upload(device,rhs);
+        auto solution=gpu::allocate<float>(device,cells,memory::device);
+        auto readback=gpu::allocate<float>(device,cells,memory::readback);
+        const auto verify=[&](bool centered) {
+            device.begin(); gpu::copy(device,solution.view(),readback.view()); device.submit();
+            readback.read(actual);
+            double error=0.,physical_error=0.,residual=0.,mean=0.;
+            const auto& reference=centered?finite_difference:exact;
+            for (unsigned z=0;z<n;++z) for (unsigned y=0;y<n;++y)
+                for (unsigned x=0;x<n;++x) {
+                    const auto i=(z*n+y)*n+x;
+                    const double u=actual[i],e=u-reference[i],p=u-exact[i];
+                    error+=e*e; physical_error+=p*p; mean+=u;
+                    if (centered) {
+                        const auto at=[&](unsigned a,unsigned b,unsigned c) {
+                            return double(actual[(c*n+b)*n+a]);
+                        };
+                        const double ax=weight*(6*u-at((x+n-1)%n,y,z)-at((x+1)%n,y,z)
+                            -at(x,(y+n-1)%n,z)-at(x,(y+1)%n,z)
+                            -at(x,y,(z+n-1)%n)-at(x,y,(z+1)%n));
+                        const double r=ax-rhs[i]; residual+=r*r;
+                    }
+                }
+            const double relative=std::sqrt(error/(centered?fd_sq:exact_sq));
+            const double physical=std::sqrt(physical_error/exact_sq);
+            const double residual_relative=std::sqrt(residual/rhs_sq);
+            const double predicted=std::sqrt(discretization_sq/exact_sq);
+            if (!(relative<=2e-4 && std::abs(mean/cells)<=2e-5 &&
+                  (!centered || (residual_relative<=3e-4 &&
+                                 std::abs(physical-predicted)<=2e-4))))
+                throw std::runtime_error("matched Poisson solution or residual mismatch");
+            return physical;
+        };
+        // Reuse the root table on all three equally sized axes.
+        auto roots=foundation_upload(device,mathurgy::detail::fft_full_roots(n));
+        const std::array coefficients{roots.view(),roots.view(),roots.view()};
+        auto work_a=gpu::allocate<complex32>(device,std::size_t(n)*n*(n/2+1),memory::device);
+        auto work_b=gpu::allocate<complex32>(device,work_a.size(),memory::device);
+        const std::array workspace{work_a.view(),work_b.view()};
+        auto spectrum=gpu::allocate<complex32>(device,work_a.size(),memory::device);
+        double measured_discretization=0.;
+        for (unsigned variant:{0u,3u}) {
+            const auto access=variant?gpu::fft_axis_access::transposed:gpu::fft_axis_access::strided;
+            const gpu::fft_grid_axis axes[]{{n,access},{n,access}};
+            const gpu::fft_grid_plan<real_fft_plan> plan(real_fft_plan(n),axes,1);
+            for (bool centered:{false,true}) {
+                const auto kind=centered?gpu::poisson_operator::centered_difference:gpu::poisson_operator::continuous;
+                auto diagonal=foundation_upload(device,gpu::periodic_poisson_diagonal(plan,periods,kind));
+                const auto record=[&] {
+                    gpu::fft_grid<fft_direction::forward>(device,forward,rows,columns,transpose,plan,
+                        coefficients,source.matrix(plan.signal_layout()),spectrum.matrix(plan.spectrum_layout()),
+                        std::span(workspace).first(plan.workspace_count()),fft_normalization::none);
+                    gpu::apply_spectral_diagonal(device,scale,plan,diagonal.view(),spectrum.matrix(plan.spectrum_layout()));
+                    gpu::fft_grid<fft_direction::inverse>(device,inverse,rows,columns,transpose,plan,
+                        coefficients,spectrum.matrix(plan.spectrum_layout()),solution.matrix(plan.signal_layout()),
+                        std::span(workspace).first(plan.workspace_count()),fft_normalization::by_length);
+                };
+                foundation_samples(device,centered?"field_poisson_discrete":"field_poisson_continuous",
+                    n,n,n,variant,[]{},record,[&] {
+                        const auto physical=verify(centered);
+                        if (centered && variant==0) measured_discretization=physical;
+                        return 0u;
+                    });
+            }
+        }
+        if (previous_discretization && !(previous_discretization/measured_discretization>3.5 &&
+                                          previous_discretization/measured_discretization<4.5))
+            throw std::runtime_error("periodic Poisson second-order grid refinement mismatch");
+        std::cerr << "Poisson grid " << n << "^3, relative discretization error " << measured_discretization
+                  << ", analytic " << std::sqrt(discretization_sq/exact_sq) << '\n';
+        previous_discretization=measured_discretization;
+        const auto measure_cg=[&](auto matrix,auto& pipeline,gpu::csr_row_lanes schedule,
+                                  std::string_view operation) {
+            gpu::conjugate_gradient solver(device,cg,pipeline,matrix,float(rhs_sq*1e-8),solution.view(),schedule);
+            auto state_readback=gpu::allocate<iteration_state>(device,1,memory::readback);
+            foundation_samples(device,operation,n,n,n,budget,[]{},[&] {
+                gpu::fill32(device,fill,solution.view(),0.f);
+                solver.record_init(source.view());
+                for (unsigned i=0;i<budget;++i) solver.record_step();
+            },[&] {
+                verify(true);
+                device.begin(); gpu::copy(device,solver.status_view(),state_readback.view()); device.submit();
+                std::array<iteration_state,1> state{}; state_readback.read(state);
+                if (state[0].status!=iteration_status::residual_converged ||
+                    !(state[0].residual_squared>=0 && state[0].residual_squared<=float(rhs_sq*1e-8)) ||
+                    !state[0].iterations || state[0].iterations>budget)
+                    throw std::runtime_error("matched Poisson CG convergence mismatch");
+                return state[0].iterations;
+            });
+        };
+        const gpu::field_laplacian op({n,n,n},{weight,weight,weight},{periodic,periodic,periodic});
+        measure_cg(op,lap,gpu::csr_row_lanes::workgroup,"field_poisson_cg");
+        if (cells<=65535) {
+            std::vector<std::uint32_t> offsets(cells+1),indices;
+            std::vector<float> values;
+            indices.reserve(7*cells); values.reserve(7*cells);
+            for (unsigned z=0;z<n;++z) for (unsigned y=0;y<n;++y)
+                for (unsigned x=0;x<n;++x) {
+                    const auto i=(z*n+y)*n+x;
+                    const std::uint32_t neighbors[]{i,(z*n+y)*n+(x+n-1)%n,(z*n+y)*n+(x+1)%n,
+                        (z*n+(y+n-1)%n)*n+x,(z*n+(y+1)%n)*n+x,
+                        (((z+n-1)%n)*n+y)*n+x,(((z+1)%n)*n+y)*n+x};
+                    indices.insert(indices.end(),std::begin(neighbors),std::end(neighbors));
+                    values.push_back(6*weight);
+                    values.insert(values.end(),6,-weight);
+                    offsets[i+1]=static_cast<std::uint32_t>(indices.size());
+                }
+            gpu::validate_csr(cells,cells,offsets,indices);
+            auto off=foundation_upload(device,offsets),idx=foundation_upload(device,indices);
+            auto val=foundation_upload(device,values);
+            const gpu::csr_view matrix(cells,off.view(),idx.view(),val.view());
+            measure_cg(matrix,csr_lap,gpu::csr_row_lanes::scalar,"field_poisson_csr");
+        }
+    }
+}
+
 template<class Device>
 void benchmark_complex(Device& device, const std::filesystem::path& shaders) {
     using gpu::memory;
@@ -1593,7 +1761,7 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
 }
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,24> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson",
+    constexpr std::array<std::string_view,25> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
         "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
@@ -1608,6 +1776,8 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         benchmark_nd_fourier(device,shaders);
     } else if (suite == "poisson") {
         benchmark_periodic_poisson(device,shaders);
+    } else if (suite == "field-poisson") {
+        benchmark_field_poisson(device,shaders);
     } else if (suite == "complex") {
         benchmark_complex(device,shaders);
     } else if (suite == "campaign") {
