@@ -37,6 +37,42 @@ inline void prepare_indexed(std::span<const std::uint32_t> keys,
     offsets[0]=0;
 }
 
+// Split each destination's incidence into contiguous tiles of at most 1024
+// entries. Empty destinations have no tiles. The schedule is independent of
+// coefficient values. Caller owns the exact output extents.
+inline constexpr std::uint32_t indexed_tile_width = 1024;
+
+inline std::size_t indexed_tile_count(std::span<const std::uint32_t> offsets) {
+    if (offsets.empty() || offsets.size()-1>65535 || offsets.front()!=0 ||
+        offsets.back()>65535u*256)
+        throw std::invalid_argument("invalid indexed tile topology");
+    std::size_t tiles=0;
+    for (std::size_t i=1;i<offsets.size();++i) {
+        if (offsets[i]<offsets[i-1]) throw std::invalid_argument("nonmonotone indexed offsets");
+        const auto count=offsets[i]-offsets[i-1];
+        tiles+=(count+indexed_tile_width-1)/indexed_tile_width;
+    }
+    return tiles;
+}
+
+inline void prepare_indexed_tiles(std::span<const std::uint32_t> offsets,
+                                  std::span<std::uint32_t> tile_offsets,
+                                  std::span<std::uint32_t> destination_tiles) {
+    if (tile_offsets.size()!=indexed_tile_count(offsets)+1 ||
+        destination_tiles.size()!=offsets.size())
+        throw std::invalid_argument("invalid indexed tile schedule extent");
+    std::uint32_t tile=0;
+    tile_offsets[0]=0;
+    destination_tiles[0]=0;
+    for (std::size_t i=1;i<offsets.size();++i) {
+        for (auto first=offsets[i-1];first<offsets[i];) {
+            first+=std::min(indexed_tile_width,offsets[i]-first);
+            tile_offsets[++tile]=first;
+        }
+        destination_tiles[i]=tile;
+    }
+}
+
 // Native uint32 accumulation into caller-initialized destinations.
 // Sum is modulo 2^32; min/max use unsigned ordering. Unreferenced
 // destinations remain unchanged. Producer guarantees keys < output.size()
@@ -73,7 +109,8 @@ void indexed_reduce(Device& device, Pipeline& gather, Pipeline& fill, indexed_op
     const auto identity=indexed_identity(op);
     if constexpr (std::is_same_v<T,float>)
         if (op!=indexed_operation::sum) throw std::invalid_argument("FP32 indexed reduction requires sum");
-    if (output.size()>65535 || offsets.size()!=output.size()+1 ||
+    // The tiled schedule can have more groups than the destination count.
+    if (output.size()>65535u*256 || offsets.size()!=output.size()+1 ||
         incidence.size()>65535u*256 || values.size()>65535u*256 ||
         (incidence.size() && (!output.size() || !values.size())))
         throw std::invalid_argument("invalid indexed reduction extent");
@@ -83,8 +120,43 @@ void indexed_reduce(Device& device, Pipeline& gather, Pipeline& fill, indexed_op
         return;
     }
     const buffer_range<Buffer> reads[]{values.bytes(),offsets.bytes(),incidence.bytes()}, writes[]{output.bytes()};
-    device.dispatch(gather,{static_cast<std::uint32_t>(output.size())},reads,writes,
-                    {static_cast<std::uint32_t>(op),0,0,0});
+    const auto count=static_cast<std::uint32_t>(output.size());
+    const groups grid=count<=65535u ? groups{count} : groups{256,(count+255)/256};
+    device.dispatch(gather,grid,reads,writes,
+                    {static_cast<std::uint32_t>(op),count,grid.x,0});
+}
+
+// Two-pass prepared reduction: gather bounded incidence tiles, then reduce
+// contiguous partials by destination. Tile offsets and destination tile
+// offsets are produced together by prepare_indexed_tiles. Scratch is a
+// caller-owned typed view, one element per tile. All writable views are
+// disjoint from inputs. The FP32 order is the fixed tree within each tile
+// followed by the same tree over tile partials.
+template<class Device, class Pipeline, class T, class Buffer>
+    requires (std::is_same_v<T,std::uint32_t> || std::is_same_v<T,float>)
+void indexed_reduce_tiled(Device& device, Pipeline& gather, Pipeline& finish, Pipeline& fill,
+                          indexed_operation op, buffer_view<T, Buffer> values,
+                          buffer_view<std::uint32_t, Buffer> incidence,
+                          buffer_view<std::uint32_t, Buffer> tile_offsets,
+                          buffer_view<std::uint32_t, Buffer> destination_tiles,
+                          buffer_view<T, Buffer> partial, buffer_view<T, Buffer> output) {
+    const auto identity=indexed_identity(op);
+    if constexpr (std::is_same_v<T,float>)
+        if (op!=indexed_operation::sum) throw std::invalid_argument("FP32 indexed reduction requires sum");
+    if (output.size()>65535 || destination_tiles.size()!=output.size()+1 ||
+        tile_offsets.size()!=partial.size()+1 ||
+        (bool(partial.size())!=bool(incidence.size())) ||
+        (partial.size() && !output.size()))
+        throw std::invalid_argument("invalid indexed tile reduction extent");
+    if (!output.size()) return;
+    if (!partial.size()) {
+        fill32(device,fill,output,static_cast<T>(identity));
+        return;
+    }
+    indexed_reduce(device,gather,fill,op,values,tile_offsets,incidence,partial);
+    const auto count=static_cast<std::uint32_t>(output.size());
+    const buffer_range<Buffer> reads[]{partial.bytes(),destination_tiles.bytes()}, writes[]{output.bytes()};
+    device.dispatch(finish,{count},reads,writes,{static_cast<std::uint32_t>(op),count,count,0});
 }
 
 }

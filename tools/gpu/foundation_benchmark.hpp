@@ -424,19 +424,26 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
         auto atomic=device.create_pipeline(gpu::kernel::indexed_atomic_uint,shaders);
         auto gather=device.create_pipeline(gpu::kernel::indexed_gather_uint,shaders);
         auto fp=device.create_pipeline(gpu::kernel::indexed_gather_fp32,shaders);
+        auto finish=device.create_pipeline(gpu::kernel::indexed_finish_uint,shaders);
+        auto fp_finish=device.create_pipeline(gpu::kernel::indexed_finish_fp32,shaders);
         for (unsigned n : {1024u,65536u,1048576u}) for (unsigned destinations : {64u,4096u})
             for (unsigned pattern : {0u,1u,2u}) {
                 const indexed_fixture data(n,destinations,pattern);
                 auto keys=foundation_upload(device,data.keys),values=foundation_upload(device,data.values);
                 auto offsets=foundation_upload(device,data.offsets),incidence=foundation_upload(device,data.incidence);
+                auto tiles=foundation_upload(device,data.tile_offsets),destination_tiles=foundation_upload(device,data.destination_tiles);
+                auto partial=gpu::allocate<std::uint32_t>(device,data.tile_offsets.size()-1,memory::device);
                 auto out=gpu::allocate<std::uint32_t>(device,destinations,memory::device);
                 for (auto operation : {op::sum,op::minimum,op::maximum}) {
                     const auto identity=gpu::indexed_identity(operation);
                     const auto expected=data.expected(operation,identity);
                     const auto name=operation==op::sum?"indexed_sum":operation==op::minimum?"indexed_min":"indexed_max";
-                    for (unsigned variant : {0u,1u,2u})
+                    for (unsigned variant : {0u,1u,2u,3u})
                         foundation_exact(device,fill,name,n,destinations,pattern,variant,out,expected,[&] {
-                            if (variant==1)
+                            if (variant==3)
+                                gpu::indexed_reduce_tiled(device,gather,finish,fill,operation,values.view(),incidence.view(),
+                                                          tiles.view(),destination_tiles.view(),partial.view(),out.view());
+                            else if (variant==1)
                                 gpu::indexed_reduce(device,gather,fill,operation,values.view(),offsets.view(),incidence.view(),out.view());
                             else {
                                 if (!variant) gpu::fill32(device,fill,out.view(),identity);
@@ -452,9 +459,14 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
                 }
                 auto input=foundation_upload(device,fv);
                 auto result=gpu::allocate<float>(device,destinations,memory::device);
-                foundation_exact(device,fill,"indexed_fp32_sum",n,destinations,pattern,1,result,expected,[&] {
-                    gpu::indexed_reduce(device,fp,fill,op::sum,input.view(),offsets.view(),incidence.view(),result.view());
-                });
+                auto fp_partial=gpu::allocate<float>(device,data.tile_offsets.size()-1,memory::device);
+                for (unsigned variant : {1u,3u})
+                    foundation_exact(device,fill,"indexed_fp32_sum",n,destinations,pattern,variant,result,expected,[&] {
+                        if (variant==3)
+                            gpu::indexed_reduce_tiled(device,fp,fp_finish,fill,op::sum,input.view(),incidence.view(),
+                                                      tiles.view(),destination_tiles.view(),fp_partial.view(),result.view());
+                        else gpu::indexed_reduce(device,fp,fill,op::sum,input.view(),offsets.view(),incidence.view(),result.view());
+                    });
             }
     }
 

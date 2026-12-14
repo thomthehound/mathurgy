@@ -302,3 +302,18 @@ At 65535 rows ordinary CG wall time decreases from 513.0 to 251.4 µs on D3D12 a
 Dense residual at 1024 rows takes 10.48 and 10.04 µs. Each independent residual agrees with a double-precision reference, leaves public iteration state and solution unchanged, and permits continued convergence. The scalar CSR schedule retains its fused row residual evaluation; cooperative and dense schedules retain their independent matrix-vector contracts. No new residual kernel is justified by these fixtures.
 
 The 32-row Cholesky panel candidate lost to the 16-row schedule at every previously measured order on both APIs. Remove the wider specialization from the native catalog and active campaign while retaining its historical measurements. The surviving factorization preserves the lower-triangle, partial-factor and status contracts. The cumulative active campaign now contains 253 configurations per API; the original 107 historical comparison cases are unchanged.
+
+### Indexed reductions
+
+The 18:58 UTC focused campaign on 2026-12-14 passed the build and all 3240 timed submissions (180 configurations per API, three processes, three measured submissions). Each timed output was validated; the focused suite did not repeat full numerical/asynchronous qualification. Timings are medians of process medians in microseconds for 1048576 contributions.
+
+| Destinations / distribution | D3D12 sum fill+atomic / gather / atomic | Vulkan sum fill+atomic / gather / atomic |
+|---|---:|---:|
+| 64 concentrated | 368.72 / 2497.48 / 368.56 | 370.28 / 2516.92 / 370.04 |
+| 64 dispersed | 50.40 / 52.04 / 49.88 | 51.00 / 49.56 / 50.48 |
+| 64 skewed | 338.24 / 2188.20 / 337.48 | 338.64 / 2218.04 / 340.96 |
+| 4096 concentrated | 368.72 / 2479.04 / 368.52 | 372.92 / 2517.08 / 372.80 |
+| 4096 dispersed | 54.44 / 103.20 / 53.80 | 106.20 / 125.48 / 105.72 |
+| 4096 skewed | 327.92 / 2159.00 / 327.40 | 332.52 / 2240.92 / 331.84 |
+
+Unsigned extrema exhibit similar timing. FP32 gather at 4096 destinations takes 2340.36 / 103.48 / 2151.16 and 2354.16 / 124.40 / 2082.04 µs for concentrated, dispersed and skewed keys. One workgroup per destination exposes insufficient parallelism when incidence is concentrated. Native atomics distribute input processing but serialize contended publication. A bounded tiled gather with a contiguous second reduction can distribute long lists while retaining independently owned values and reusable topology. Preparation, placement and scratch costs remain outside these intervals.

@@ -94,11 +94,11 @@ INDEXED_CASES = {
     (op, n, destinations, pattern, variant)
     for n in (1024, 65536, 1048576) for destinations in (64, 4096)
     for pattern in (0, 1, 2) for op in ("indexed_sum", "indexed_min", "indexed_max")
-    for variant in (0, 1, 2)
+    for variant in (0, 1, 2, 3)
 } | {
-    ("indexed_fp32_sum", n, destinations, pattern, 1)
+    ("indexed_fp32_sum", n, destinations, pattern, variant)
     for n in (1024, 65536, 1048576) for destinations in (64, 4096)
-    for pattern in (0, 1, 2)
+    for pattern in (0, 1, 2) for variant in (1, 3)
 }
 
 PREPARED_SPARSE_CASES = {

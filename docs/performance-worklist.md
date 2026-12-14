@@ -4,7 +4,7 @@ Complete the native numerical execution foundation before expanding the operator
 
 ## 1. General primitives and sparse ownership
 
-- Measure `indexed-reductions` on both APIs: native integer accumulation with explicit identity initialization versus destination-owned prepared incidence, including FP32 gather sum. Use measured contention and storage costs to justify further scheduling changes.
+- Measure the tiled indexed gather against direct atomic and single-workgroup gather schedules on both APIs. Long destination lists serialize single-workgroup gathers; retain bounded partials only if the measured improvement justifies their explicit storage.
 - Qualify empty populations, repeated indices, unreferenced destinations, highly contended and dispersed keys, and repeated execution. Measure contention, preparation, temporary bytes and resident execution independently.
 - Measure original CSR and sliced topology construction, coefficient preparation, allocation, explicit placement and resident refresh. Preserve separate topology/value ownership and both measured packing schedules. Improve mixed-row scheduling only where measured deficiencies justify a bounded change. No implicit conversion or mandatory compaction.
 - Review existing scans, reductions, radix sorting and subgroup schedules. Investigate distinct timing populations and medium-size vector regressions using matched fixtures; remove redundant or consistently unproductive schedules without discarding independently justified capability paths.
