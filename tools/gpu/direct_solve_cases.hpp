@@ -171,7 +171,8 @@ void qualify_direct_solve(Device& device, const std::filesystem::path& shaders, 
     auto ha=upload(a), hb=upload(b);
     auto da=gpu::allocate<float>(device,a.size(),memory::device),
          db=gpu::allocate<float>(device,b.size(),memory::device),
-         rb=gpu::allocate<float>(device,b.size(),memory::readback);
+         rb=gpu::allocate<float>(device,b.size(),memory::readback),
+         ra=gpu::allocate<float>(device,a.size(),memory::readback);
     auto status=gpu::allocate<std::uint32_t>(device,1,memory::device),
          rs=gpu::allocate<std::uint32_t>(device,1,memory::readback);
     const auto av=da.matrix({n,n}),bv=db.matrix({n,cols});
@@ -180,9 +181,14 @@ void qualify_direct_solve(Device& device, const std::filesystem::path& shaders, 
     gpu::copy(device,ha.view(),da.view()); gpu::copy(device,hb.view(),db.view());
     gpu::cholesky_factor(device,cholesky,av,status.view());
     gpu::cholesky_solve(device,triangular,av,bv,status.view());
-    gpu::copy(device,db.view(),rb.view()); gpu::copy(device,status.view(),rs.view()); device.submit();
+    gpu::copy(device,db.view(),rb.view()); gpu::copy(device,status.view(),rs.view());
+    gpu::copy(device,da.view(),ra.view()); device.submit();
     rs.read(result); rb.read(actual);
-    if (result[0]!=19 || actual!=b) throw std::runtime_error("Cholesky breakdown not preserved");
+    auto partial_factor=a;
+    for (unsigned i=0;i<16;++i) partial_factor[i*n+i]=2.f;
+    std::vector<float> observed_factor(a.size()); ra.read(observed_factor);
+    if (result[0]!=19 || actual!=b || observed_factor!=partial_factor)
+        throw std::runtime_error("Cholesky breakdown or incomplete panel publication");
     a[19*n+19]=-0.f; a[27*n+27]=std::numeric_limits<float>::infinity();
     ha.write(a);
     device.begin();
