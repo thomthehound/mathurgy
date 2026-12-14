@@ -92,7 +92,7 @@ template<class Device, class Pipeline>
 void qualify_exact_fp16_dot(Device& device, gpu::exact_fp16_dot_pipelines<Pipeline>& pipelines, Pipeline& round) {
     using gpu::memory;
     using word = gpu::packed_pair<format::fp16>;
-    for (unsigned n : {0u, 1u, 255u, 256u, 257u, 65537u, 1000003u}) {
+    for (unsigned n : {0u, 1u, 255u, 256u, 257u, 1023u, 1024u, 1025u, 65537u, 262145u, 1000003u}) {
         const auto words = (n + 1) / 2;
         auto ha = gpu::allocate<word>(device, words, memory::upload);
         auto hb = gpu::allocate<word>(device, words, memory::upload);

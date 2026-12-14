@@ -97,6 +97,7 @@ template<class Device>
 class exact_fp16_dot {
     using buffer = decltype(std::declval<Device&>().allocate(4, memory::device));
     using range = buffer_range<buffer>;
+    static constexpr std::uint32_t dot_width = 1024, reduce_width = 256;
     Device& device;
     std::uint32_t count;
     std::vector<buffer> levels;
@@ -105,7 +106,7 @@ public:
     exact_fp16_dot(Device& d, std::uint32_t elements) : device(d), count(elements) {
         if (count > 65535u * 256)
             throw std::invalid_argument("invalid exact dot extent");
-        for (auto n = (count + 255) / 256; n > 1; n = (n + 255) / 256)
+        for (auto n = (count + dot_width - 1) / dot_width; n > 1; n = (n + reduce_width - 1) / reduce_width)
             levels.push_back(device.allocate(std::size_t(n) * sizeof(fp16_dot_accumulator), memory::device));
     }
 
@@ -120,16 +121,16 @@ public:
             detail::fill_words(device, pipelines.fill, total.bytes(), 4, 0);
             return;
         }
-        auto n = (count + 255) / 256;
+        auto n = (count + dot_width - 1) / dot_width;
         auto destination = levels.empty() ? total.bytes() : range(levels.front());
         const range reads[]{a.bytes(), b.bytes()}, writes[]{destination};
-        device.dispatch(pipelines.dot, {n}, reads, writes, {count, 256, 0, 0});
+        device.dispatch(pipelines.dot, {n}, reads, writes, {count, dot_width, 0, 0});
         for (std::size_t i = 0; i < levels.size(); ++i) {
             const auto source = destination;
             destination = i + 1 < levels.size() ? range(levels[i + 1]) : total.bytes();
-            const auto groups = (n + 255) / 256;
+            const auto groups = (n + reduce_width - 1) / reduce_width;
             const range inputs[]{source}, outputs[]{destination};
-            device.dispatch(pipelines.reduce, {groups}, inputs, outputs, {n, 256, 0, 0});
+            device.dispatch(pipelines.reduce, {groups}, inputs, outputs, {n, reduce_width, 0, 0});
             n = groups;
         }
     }

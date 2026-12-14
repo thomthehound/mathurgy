@@ -46,20 +46,19 @@ uint round_bits(uint first)
     {
         uint2 coefficient = uint2(0, 0);
         if (i < band_count) coefficient = input_bands[first + uint(i)];
-        // Compute the carry using the low digit and the separately shifted
-        // operands, so the signed 64-bit addition never needs a 65-bit result.
-        uint low_sum = (coefficient.x & 65535u) + (carry.x & 65535u);
+        // The carry fits in 49 signed bits plus one boundary bit. Adding
+        // the low digit before shifting avoids overflow of the coefficient.
+        uint2 low = carry;
+        low.x += coefficient.x & 65535u;
+        low.y += uint(low.x < carry.x);
         uint2 shifted_coefficient = uint2((coefficient.x >> 16) | (coefficient.y << 16),
                                           asuint(asint(coefficient.y) >> 16));
-        uint2 shifted_carry = uint2((carry.x >> 16) | (carry.y << 16),
-                                    asuint(asint(carry.y) >> 16));
-        carry = shifted_coefficient + shifted_carry;
+        uint2 shifted_low = uint2((low.x >> 16) | (low.y << 16),
+                                  asuint(asint(low.y) >> 16));
+        carry = shifted_coefficient + shifted_low;
         carry.y += uint(carry.x < shifted_coefficient.x);
-        uint prior = carry.x;
-        carry.x += low_sum >> 16;
-        carry.y += uint(carry.x < prior);
 
-        uint digit = low_sum & 65535u;
+        uint digit = low.x & 65535u;
         push_digit(positive, digit, i);
         uint complement = (digit ^ 65535u) + complement_carry;
         complement_carry = complement >> 16;
