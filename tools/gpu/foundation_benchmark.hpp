@@ -354,7 +354,8 @@ void benchmark_real_fourier(Device& device, const std::filesystem::path& shaders
                 if (k<bins) half_spectrum[std::size_t(batch)*bins+k]=v;
             }
         }
-        auto x=foundation_upload(device,signal), h=foundation_upload(device,half_spectrum);
+        auto x=foundation_upload(device,signal);
+        auto h=foundation_upload(device,half_spectrum);
         auto cx=foundation_upload(device,complex_signal), ch=foundation_upload(device,full_spectrum);
         auto y=gpu::allocate<complex32>(device,half_spectrum.size(),memory::device);
         auto z=gpu::allocate<float>(device,signal.size(),memory::device);
