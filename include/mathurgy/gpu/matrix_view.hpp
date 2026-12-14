@@ -62,17 +62,4 @@ void transform_matrix_32(Device& device, Pipeline& pipeline, layout_operation op
                         static_cast<std::uint32_t>(b.row_stride)});
 }
 
-// Ordinary FP32 row sums use the same numerical contract and reduction tree
-// as contiguous FP32 reductions. Nonempty rows and columns are required.
-template<class Device, class Pipeline, class Buffer>
-void sum_matrix_rows(Device& device, Pipeline& pipeline, matrix_view<float, Buffer> source,
-                     buffer_view<float, Buffer> destination) {
-    const auto a = source.layout();
-    if (!a.rows || !a.cols || a.rows > 65535 || destination.size() != a.rows)
-        throw std::invalid_argument("invalid row reduction extent");
-    validate_matrix_indexing(source);
-    const buffer_range<Buffer> reads[]{source.bytes()}, writes[]{destination.bytes()};
-    device.dispatch(pipeline, {static_cast<std::uint32_t>(a.rows)}, reads, writes,
-                    {0, static_cast<std::uint32_t>(a.cols), static_cast<std::uint32_t>(a.row_stride), 0});
-}
 }

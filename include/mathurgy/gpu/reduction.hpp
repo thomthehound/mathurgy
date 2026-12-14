@@ -3,6 +3,7 @@
 #include <mathurgy/core/binary.hpp>
 #include <mathurgy/gpu/fill.hpp>
 #include <mathurgy/gpu/kernels.hpp>
+#include <mathurgy/gpu/vector.hpp>
 #include <filesystem>
 #include <stdexcept>
 #include <span>
@@ -149,6 +150,16 @@ public:
                     buffer_view<float, buffer> b, buffer_view<float, buffer> total,
                     std::span<buffer* const> arguments = {}) {
         dot_ranges(dot, reduce, fill, a.bytes(), b.bytes(), total.bytes(), arguments);
+    }
+
+    // Ordinary Euclidean norm. Squared products and their sum must be
+    // representable under the ordinary FP32 dot contract; this is not a
+    // scaled overflow/underflow-resistant norm.
+    template<class Pipeline>
+    void record_norm2(Pipeline& dot, Pipeline& reduce, Pipeline& fill, Pipeline& root,
+                      buffer_view<float, buffer> input, buffer_view<float, buffer> total) {
+        record_dot(dot, reduce, fill, input, input, total);
+        sqrt_inplace(device, root, total);
     }
 
     // The workspace count is the logical scalar extent, not the packed word count.

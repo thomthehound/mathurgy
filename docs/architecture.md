@@ -110,6 +110,8 @@ The following priorities address its remaining library-level gaps:
 
 Performance work proceeds alongside each priority. Compare representative sizes, distributions and numerical contracts rather than adopting one kernel geometry or algorithm for all devices. Qualify each target independently. An external consumer must be able to use an individual library without qualification fixtures, checkpoint tooling, application-specific model classes or unrelated accelerator SDKs. Do not introduce speculative abstractions solely to accommodate hypothetical future workloads.
 
+The typed FP32 algebra includes dense GEMV and CSR SpMM, elementwise products, immediate scaling, reciprocal and in-place square root, dense and CSR diagonal extraction, in-place row/column diagonal scaling, and row/column sums. Euclidean norm composes the ordinary dot reduction and resident square root without additional scratch; its squared intermediate must satisfy the ordinary FP32 contract. CSR diagonal extraction sums duplicate diagonal entries and produces zero for missing entries. Diagonal inversion requires nonzero representable entries; no implicit regularization is applied. Matrix operations preserve pitched padding and use the shared fill for empty reductions.
+
 ## Native GPU foundation merge gates
 
 The initial GPU foundation includes the following library-level completion gates. The scope is a coherent FP32 scientific computing foundation, not an exhaustive catalogue of numerical algorithms. Each operation is qualified on physical D3D12 and Vulkan devices with explicit placement, ownership and numerical contracts.

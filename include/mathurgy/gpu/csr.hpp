@@ -3,6 +3,7 @@
 #include <mathurgy/gpu/matrix.hpp>
 #include <mathurgy/gpu/fill.hpp>
 #include <span>
+#include <algorithm>
 #include <mathurgy/gpu/matrix_view.hpp>
 
 namespace mathurgy::gpu {
@@ -97,6 +98,25 @@ void spmv(Device& device, Pipeline& pipeline, Pipeline& fill, csr_view<float, st
                                       matrix.values().bytes(), x.bytes()}, writes[]{y.bytes()};
     if (arguments) device.dispatch_indirect(pipeline, *arguments, reads, writes, {rows, 0, 0, 0});
     else device.dispatch(pipeline, {rows}, reads, writes, {rows, 0, 0, 0});
+}
+
+// Missing diagonal entries yield zero; duplicates are summed in CSR order.
+template<class Device, class Pipeline, class Buffer>
+void diagonal(Device& device, Pipeline& pipeline, Pipeline& fill,
+              csr_view<float, std::uint32_t, Buffer> a, buffer_view<float, Buffer> destination) {
+    const auto n = std::min(a.rows(), a.cols());
+    if (destination.size() != n || a.rows() > 65535 || a.cols() > UINT32_MAX ||
+        a.nnz() > 65535u * 256 || (a.nnz() && (!a.rows() || !a.cols())))
+        throw std::invalid_argument("invalid CSR diagonal extent");
+    if (!n) return;
+    if (!a.nnz()) {
+        fill32(device, fill, destination, 0.f);
+        return;
+    }
+    const auto count = static_cast<std::uint32_t>(n);
+    const buffer_range<Buffer> reads[]{a.offsets().bytes(), a.indices().bytes(), a.values().bytes()},
+                               writes[]{destination.bytes()};
+    device.dispatch(pipeline, {(count+255)/256}, reads, writes, {count, 0, 0, 0});
 }
 
 // C = A*B with CSR A and independently pitched dense B and C.

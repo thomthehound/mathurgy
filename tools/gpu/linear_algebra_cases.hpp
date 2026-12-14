@@ -2,9 +2,135 @@
 #include "gemm_cases.hpp"
 #include <mathurgy/gpu/csr.hpp>
 #include <mathurgy/gpu/storage.hpp>
-#include <numeric>
+#include <mathurgy/gpu/matrix_ops.hpp>
+#include <mathurgy/gpu/reduction.hpp>
 
 namespace mathurgy::qualification {
+
+template<class Device, class Pipeline>
+void qualify_diagonal_algebra(Device& device, const std::filesystem::path& shaders,
+                              Pipeline& matrix_sum, Pipeline& fill, Pipeline& dot, Pipeline& reduce) {
+    using gpu::memory;
+    auto multiply = device.create_pipeline(gpu::kernel::vector_multiply_fp32, shaders);
+    auto scale = device.create_pipeline(gpu::kernel::vector_scale_fp32, shaders);
+    auto reciprocal = device.create_pipeline(gpu::kernel::vector_reciprocal_fp32, shaders);
+    auto root = device.create_pipeline(gpu::kernel::vector_sqrt_fp32, shaders);
+    auto dense_diag = device.create_pipeline(gpu::kernel::matrix_diagonal_fp32, shaders);
+    auto sparse_diag = device.create_pipeline(gpu::kernel::csr_diagonal_fp32, shaders);
+    auto diagonal_scale = device.create_pipeline(gpu::kernel::matrix_scale_diagonal_fp32, shaders);
+    const auto start = device.storage_alignment() / sizeof(float);
+    constexpr float guard = -12345.f;
+    const auto upload = [&](const auto& values) {
+        using T = typename std::decay_t<decltype(values)>::value_type;
+        auto storage = gpu::allocate<T>(device, values.size(), memory::upload);
+        storage.write(values);
+        return storage;
+    };
+    for (const unsigned n : {1u, 17u, 257u}) {
+        const row_major_layout layout{n, n, n+3};
+        std::vector<float> a(start + layout.span_size() + 3, guard), v(start+n+3, guard);
+        std::vector<std::uint32_t> offsets(n+1), indices;
+        std::vector<float> values;
+        for (unsigned i = 0; i < n; ++i) {
+            const float d = float(1u << (i%4));
+            for (unsigned j = 0; j < n; ++j)
+                a[start+i*layout.row_stride+j] = i == j ? d : float(int((i+j)%7)-3)/8.f;
+            // Duplicate diagonal contributions, with an unrelated off-diagonal entry.
+            indices.push_back(i); values.push_back(d/2);
+            if (n > 1) { indices.push_back((i+1)%n); values.push_back(-3.f); }
+            indices.push_back(i); values.push_back(d/2);
+            offsets[i+1] = static_cast<std::uint32_t>(indices.size());
+        }
+        auto ha=upload(a), hv=upload(v), ho=upload(offsets), hi=upload(indices), hc=upload(values);
+        auto da=gpu::allocate<float>(device,a.size(),memory::device);
+        auto diag=gpu::allocate<float>(device,v.size(),memory::device),
+             csrdiag=gpu::allocate<float>(device,v.size(),memory::device),
+             inverse=gpu::allocate<float>(device,v.size(),memory::device),
+             unit=gpu::allocate<float>(device,v.size(),memory::device),
+             row=gpu::allocate<float>(device,v.size(),memory::device),
+             col=gpu::allocate<float>(device,v.size(),memory::device);
+        auto doff=gpu::allocate<std::uint32_t>(device,offsets.size(),memory::device),
+             di=gpu::allocate<std::uint32_t>(device,indices.size(),memory::device);
+        auto dv=gpu::allocate<float>(device,values.size(),memory::device);
+        auto norm=gpu::allocate<float>(device,1,memory::device);
+        auto ra=gpu::allocate<float>(device,a.size(),memory::readback),
+             rd=gpu::allocate<float>(device,v.size(),memory::readback),
+             rs=gpu::allocate<float>(device,v.size(),memory::readback),
+             ri=gpu::allocate<float>(device,v.size(),memory::readback),
+             ru=gpu::allocate<float>(device,v.size(),memory::readback),
+             rr=gpu::allocate<float>(device,v.size(),memory::readback),
+             rc=gpu::allocate<float>(device,v.size(),memory::readback),
+             rn=gpu::allocate<float>(device,1,memory::readback);
+        const gpu::csr_view csr(n,doff.view(),di.view(),dv.view());
+        gpu::sum32 norm_workspace(device,n);
+        device.begin();
+        gpu::copy(device,ha.view(),da.view());
+        for (auto* b : {&diag,&csrdiag,&inverse,&unit,&row,&col})
+            gpu::copy(device,hv.view(),b->view());
+        gpu::copy(device,ho.view(),doff.view()); gpu::copy(device,hi.view(),di.view());
+        gpu::copy(device,hc.view(),dv.view());
+        gpu::diagonal(device,dense_diag,da.matrix(layout,start),diag.view(start,n));
+        gpu::diagonal(device,sparse_diag,fill,csr,csrdiag.view(start,n));
+        gpu::reciprocal(device,reciprocal,csrdiag.view(start,n),inverse.view(start,n));
+        gpu::multiply(device,multiply,diag.view(start,n),inverse.view(start,n),unit.view(start,n));
+        gpu::scale(device,scale,-2.f,inverse.view(start,n),row.view(start,n));
+        norm_workspace.record_norm2(dot,reduce,fill,root,row.view(start,n),norm.view());
+        gpu::scale_diagonal(device,diagonal_scale,row.view(start,n),da.matrix(layout,start),gpu::matrix_axis::rows);
+        gpu::scale_diagonal(device,diagonal_scale,diag.view(start,n),da.matrix(layout,start),gpu::matrix_axis::columns);
+        gpu::sum_matrix(device,matrix_sum,fill,da.matrix(layout,start),row.view(start,n),gpu::matrix_axis::rows);
+        gpu::sum_matrix(device,matrix_sum,fill,da.matrix(layout,start),col.view(start,n),gpu::matrix_axis::columns);
+        gpu::copy(device,da.view(),ra.view()); gpu::copy(device,diag.view(),rd.view());
+        gpu::copy(device,csrdiag.view(),rs.view()); gpu::copy(device,inverse.view(),ri.view());
+        gpu::copy(device,unit.view(),ru.view()); gpu::copy(device,row.view(),rr.view());
+        gpu::copy(device,col.view(),rc.view()); gpu::copy(device,norm.view(),rn.view());
+        device.submit();
+        auto expected_diag=v, expected_inverse=v, expected_unit=v, expected_row=v, expected_col=v;
+        for (unsigned i=0;i<n;++i) {
+            expected_diag[start+i]=float(1u<<(i%4));
+            expected_inverse[start+i]=1.f/expected_diag[start+i];
+            expected_unit[start+i]=1;
+            expected_row[start+i]=expected_col[start+i]=0;
+        }
+        for (unsigned i=0;i<n;++i)
+            for (unsigned j=0;j<n;++j) {
+                auto& e=a[start+i*layout.row_stride+j];
+                e*= -2.f*expected_inverse[start+i]*expected_diag[start+j];
+                expected_row[start+i]+=e;
+                expected_col[start+j]+=e;
+            }
+        const auto check = [&](auto& storage, const auto& expected) {
+            std::vector<float> actual(expected.size()); storage.read(actual);
+            if (actual != expected) throw std::runtime_error("diagonal algebra or guard mismatch");
+        };
+        check(ra,a); check(rd,expected_diag); check(rs,expected_diag);
+        check(ri,expected_inverse); check(ru,expected_unit); check(rr,expected_row); check(rc,expected_col);
+        std::array<float,1> observed{}; rn.read(observed);
+        double squared = 0;
+        for (unsigned i=0;i<n;++i) squared += 4.0*expected_inverse[start+i]*expected_inverse[start+i];
+        const double expected_norm=std::sqrt(squared);
+        if (!std::isfinite(observed[0]) || std::abs(observed[0]-expected_norm)>2e-7*expected_norm)
+            throw std::runtime_error("vector norm mismatch");
+
+        auto empty=gpu::allocate<float>(device,0,memory::device);
+        auto empty_indices=gpu::allocate<std::uint32_t>(device,0,memory::device);
+        std::fill(offsets.begin(),offsets.end(),0); ho.write(offsets);
+        const gpu::csr_view zero(n,doff.view(),empty_indices.view(),empty.view());
+        gpu::sum32 empty_norm(device,0);
+        device.begin();
+        gpu::copy(device,ho.view(),doff.view());
+        gpu::diagonal(device,sparse_diag,fill,zero,csrdiag.view(start,n));
+        gpu::sum_matrix(device,matrix_sum,fill,empty.matrix({n,0}),row.view(start,n),gpu::matrix_axis::rows);
+        gpu::sum_matrix(device,matrix_sum,fill,empty.matrix({0,n}),col.view(start,n),gpu::matrix_axis::columns);
+        empty_norm.record_norm2(dot,reduce,fill,root,empty.view(),norm.view());
+        gpu::copy(device,csrdiag.view(),rs.view()); gpu::copy(device,row.view(),rr.view());
+        gpu::copy(device,col.view(),rc.view()); gpu::copy(device,norm.view(),rn.view());
+        device.submit();
+        auto zero_expected=v; std::fill(zero_expected.begin()+start,zero_expected.begin()+start+n,0.f);
+        check(rs,zero_expected); check(rr,zero_expected); check(rc,zero_expected);
+        rn.read(observed); if (observed[0]!=0.f) throw std::runtime_error("empty norm mismatch");
+    }
+    std::cout << "Diagonal algebra: dense/CSR extraction, reciprocal, products, norm, pitched scaling and reductions passed\n";
+}
 
 // Cross-check dense and sparse contractions over the same logical matrix,
 // with repeated entries, empty rows, signed dyadic inputs and guarded pitches.

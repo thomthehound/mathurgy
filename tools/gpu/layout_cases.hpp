@@ -1,12 +1,12 @@
 #pragma once
 #include "gemm_cases.hpp"
-#include <mathurgy/gpu/matrix_view.hpp>
+#include <mathurgy/gpu/matrix_ops.hpp>
 #include <cstring>
 
 namespace mathurgy::qualification {
 
 template<class Device, class Pipeline>
-void qualify_layouts(Device& device, Pipeline& copy, Pipeline& transpose, Pipeline& row_sum) {
+void qualify_layouts(Device& device, Pipeline& copy, Pipeline& transpose, Pipeline& sum, Pipeline& fill) {
     using gpu::memory;
     const auto start = device.storage_alignment() / sizeof(float);
     constexpr float guard = -12345.0f;
@@ -53,7 +53,7 @@ void qualify_layouts(Device& device, Pipeline& copy, Pipeline& transpose, Pipeli
         device.copy(ha, da); device.copy(hb, db); device.copy(ht, dt); device.copy(hs, ds);
         gpu::transform_matrix_32(device, copy, gpu::layout_operation::copy, av, bv);
         gpu::transform_matrix_32(device, transpose, gpu::layout_operation::transpose, bv, tv);
-        gpu::sum_matrix_rows(device, row_sum, bv, sv);
+        gpu::sum_matrix(device, sum, fill, bv, sv, gpu::matrix_axis::rows);
         // A zero-sized view is valid and produces no dispatch.
         gpu::transform_matrix_32(device, copy, gpu::layout_operation::copy,
             gpu::matrix<float>(da, {0, a.cols, a.row_stride}, start),

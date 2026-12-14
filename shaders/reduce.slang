@@ -27,7 +27,7 @@ typealias Value = uint;
 #endif
 [[vk::push_constant]] cbuffer Dimensions
 {
-    uint count, width, row_stride, padding;
+    uint count, width, row_stride, element_stride;
 };
 
 groupshared Value partial[128];
@@ -47,9 +47,9 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     for (uint col = lane.x; col < width;)
     {
 #ifdef MATHURGY_GEMV
-        sum += input_values[first + col * padding] * rhs[col];
+        sum += input_values[first + col * element_stride] * rhs[col];
 #else
-        sum += input_values[first + col];
+        sum += input_values[first + col * element_stride];
 #endif
         if (width - col <= 128) break;
         col += 128;
