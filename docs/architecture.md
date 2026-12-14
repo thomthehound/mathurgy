@@ -49,6 +49,8 @@ Nonempty GPU typed allocations own native buffers and expose element extents, ty
 
 A compact matrix is one layout, not the universal operand contract. Direct pitched and transposed contraction, reductions over logical subranges, and typed sparse operands must remain expressible without mandatory packing or densification. Packing and format conversion are explicit operations whose costs enter implementation selection. A borrowed CSR view carries logical shape and typed offset, index and value ranges, with offset validity established by the producer. SpMV and CG consume that view directly; the current implementation uses uint32 indices and FP32 values, with all-zero and zero-row matrices supported by SpMV. CG requires positive dimensions and a nonempty SPD matrix.
 
+Structured field views borrow existing typed storage with contiguous x coordinates, independent positive row and plane pitches, and logical extents distinct from padding. The FP32 negative Laplacian applies weighted centered second differences directly, with periodic or zero exterior samples selected per axis. Zero exterior samples do not prescribe values at logical boundary nodes. Zero weights omit axes; singleton periodic axes contribute zero. Output is distinct from input and only logical cells are written. No halo materialization, packing or allocation is required.
+
 ## Research and engineering
 
 - Investigate representation transformations, residue and limb arithmetic, block-scaled formats, floating expansions, mixed-precision refinement, accurate reductions and certified elementary functions.
