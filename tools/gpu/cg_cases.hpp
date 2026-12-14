@@ -29,45 +29,47 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline>& kernels, Pipeline& 
             {0, 0x1.fffffep-126f, true, 0.f}, {1, 2.f, true, 0x1p-126f},
             {0, 0x1p-126f, true, 0.f}, {1, 2.f, false, 0.f},
             {0, 0x1.fffffep+127f, true, 0.f}, {1, 0.5f, false, 0.f}};
-        std::vector<decltype(scalar)> uploads, snapshots, states;
-        for (const auto& c : cases) {
-            auto upload = device.allocate(scalar.size(), memory::upload);
-            std::array<float,256> partials{};
-            if (c.value >= 2*std::numeric_limits<float>::min()) {
-                partials[0] = c.value*0.5f;
-                partials[255] = c.value*0.5f;
-            } else partials[255] = c.value;
-            upload.write(std::as_bytes(std::span(partials)));
-            uploads.push_back(std::move(upload));
-            states.push_back(device.allocate(sizeof(iteration_state), memory::readback));
-            for (unsigned i = 0; i < 2; ++i)
-                snapshots.push_back(device.allocate(sizeof(gpu::groups), memory::readback));
-        }
-        device.begin();
-        decltype(scalar)* reads[]{&scalar};
-        decltype(scalar)* writes[]{&state, &rows, &tiles};
-        for (unsigned i = 0; i < std::size(cases); ++i) {
-            device.copy(uploads[i], scalar);
-            device.dispatch(kernels.control, {1}, reads, writes, {cases[i].phase, 0, 65535, 256});
-            device.copy(rows, snapshots[2*i]);
-            device.copy(tiles, snapshots[2*i+1]);
-            device.copy(state, states[i]);
-        }
-        device.submit();
-        for (unsigned i = 0; i < std::size(cases); ++i) {
-            iteration_state observed{};
-            states[i].read(std::as_writable_bytes(std::span(&observed, 1)));
-            if (observed.coefficient != cases[i].coefficient)
-                throw std::runtime_error("CG scalar coefficient mismatch");
-            const std::array<std::uint32_t, 2> full{65535, 256};
-            for (unsigned j = 0; j < full.size(); ++j) {
-                std::array<std::uint32_t, 3> packet{};
-                snapshots[2*i+j].read(std::as_writable_bytes(std::span(packet)));
-                if (packet != std::array<std::uint32_t, 3>{cases[i].running ? full[j] : 0, 1, 1})
-                    throw std::runtime_error("CG dispatch packet mismatch");
+        for (unsigned count : {1u,2u,8u,9u,32u,33u,128u,129u,256u}) {
+            std::vector<decltype(scalar)> uploads, snapshots, states;
+            for (const auto& c : cases) {
+                auto upload = device.allocate(scalar.size(), memory::upload);
+                std::array<float,256> partials{};
+                if (count > 1 && c.value >= 2*std::numeric_limits<float>::min()) {
+                    partials[0] = c.value*0.5f;
+                    partials[count-1] = c.value*0.5f;
+                } else partials[count-1] = c.value;
+                upload.write(std::as_bytes(std::span(partials)));
+                uploads.push_back(std::move(upload));
+                states.push_back(device.allocate(sizeof(iteration_state), memory::readback));
+                for (unsigned i = 0; i < 2; ++i)
+                    snapshots.push_back(device.allocate(sizeof(gpu::groups), memory::readback));
+            }
+            device.begin();
+            decltype(scalar)* reads[]{&scalar};
+            decltype(scalar)* writes[]{&state, &rows, &tiles};
+            for (unsigned i = 0; i < std::size(cases); ++i) {
+                device.copy(uploads[i], scalar);
+                device.dispatch(kernels.control, {1}, reads, writes, {cases[i].phase, 0, 65535, count});
+                device.copy(rows, snapshots[2*i]);
+                device.copy(tiles, snapshots[2*i+1]);
+                device.copy(state, states[i]);
+            }
+            device.submit();
+            for (unsigned i = 0; i < std::size(cases); ++i) {
+                iteration_state observed{};
+                states[i].read(std::as_writable_bytes(std::span(&observed, 1)));
+                if (observed.coefficient != cases[i].coefficient)
+                    throw std::runtime_error("CG scalar coefficient mismatch");
+                const std::array<std::uint32_t, 2> full{65535, count};
+                for (unsigned j = 0; j < full.size(); ++j) {
+                    std::array<std::uint32_t, 3> packet{};
+                    snapshots[2*i+j].read(std::as_writable_bytes(std::span(packet)));
+                    if (packet != std::array<std::uint32_t, 3>{cases[i].running ? full[j] : 0, 1, 1})
+                        throw std::runtime_error("CG dispatch packet mismatch");
+                }
             }
         }
-        std::cout << "CG scalar coefficients and dispatch packets: exact ratios, breakdown, full/zero grids and reinitialization passed\n";
+        std::cout << "CG scalar coefficients and dispatch packets: nine reduction extents, exact ratios, breakdown, full/zero grids and reinitialization passed\n";
     }
     struct fixture { unsigned n; float diagonal; bool exact_initial, limited; };
     for (const auto test : {fixture{1,4,false,false}, fixture{17,4,false,false},

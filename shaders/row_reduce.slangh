@@ -1,5 +1,12 @@
 groupshared ReductionValue partial[128];
 
+// For a contiguous population, omit radix-4 levels containing only
+// zero partners. All lanes must still enter row_reduce uniformly.
+uint populated_row_width(uint count)
+{
+    return count <= 8 ? 8u : count <= 32 ? 32u : 128u;
+}
+
 // Width is uniform across the workgroup: 1, 8, 32 or 128.
 // The row leader consumes the final eight values in registers, retaining
 // the radix-2 grouping without another shared-memory round.

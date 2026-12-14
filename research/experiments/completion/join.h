@@ -54,6 +54,6 @@ bool gather_partial(uint group,uint lane,inout Partial sum)
     sum = (Partial)0;
 #endif
     for (uint i=lane; i<tiles; i+=128) sum += load_partial(i);
-    sum = row_reduce(sum,lane,128);
+    sum = row_reduce(sum,lane,populated_row_width(tiles));
     return true;
 }

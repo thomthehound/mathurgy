@@ -97,12 +97,16 @@ struct buffer::implementation {
             }
             return;
         }
-        // Explicit transitions to read access cover all supported compute
-        // queue read usages. COMMON promotion retains the actual first use.
+        constexpr auto read_states = static_cast<D3D12_RESOURCE_STATES>(
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+            D3D12_RESOURCE_STATE_COPY_SOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+        // Read promotions accumulate until the next write. Explicit read
+        // transitions already include every supported read state.
+        if ((state & read_states) == state && (next & read_states) == next) {
+            state = static_cast<D3D12_RESOURCE_STATES>(state | next);
+            return;
+        }
         if (state != D3D12_RESOURCE_STATE_COMMON) {
-            const auto read_states = static_cast<D3D12_RESOURCE_STATES>(
-                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
-                D3D12_RESOURCE_STATE_COPY_SOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
             if (next & read_states) next = read_states;
             auto& barrier = barriers[count++];
             barrier = {};

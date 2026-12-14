@@ -52,7 +52,7 @@ void main(uint3 lane : SV_GroupThreadID)
     {
         for (uint i = lane.x; i < tiles; i += 128)
             sum += load_partial(i);
-        sum = row_reduce(sum, lane.x, 128);
+        sum = row_reduce(sum, lane.x, populated_row_width(tiles));
         if (lane.x != 0) return;
     }
 #ifdef MATHURGY_PRECONDITIONED

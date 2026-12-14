@@ -23,6 +23,7 @@ void qualify_async(Device& device, const std::filesystem::path& shaders) {
     auto total = device.allocate(sizeof(float), memory::device);
     auto first = device.allocate(dc.size(), memory::readback);
     auto second = device.allocate(dc.size(), memory::readback);
+    auto rewritten = device.allocate(dc.size(), memory::readback);
     auto read_total = device.allocate(sizeof(float), memory::readback);
     const auto prepare = [&](auto& upload, unsigned seed) {
         for (unsigned i = 0; i < a.size(); ++i)
@@ -49,6 +50,11 @@ void qualify_async(Device& device, const std::filesystem::path& shaders) {
         gpu::reduce_blocks_32(device, reduce, d.rows * d.cols, 256, dc, total);
         device.copy(dc, first);
         device.copy(total, read_total);
+        // The product has been read as an SRV and a copy source after
+        // submission decay; rewrite it in this same recording.
+        device.copy(ha_next, da);
+        gpu::gemm(device, gemm, d, da, db, dc);
+        device.copy(dc, rewritten);
         const auto s2 = device.submit_async();
 
         if (!device.try_begin(true)) throw std::runtime_error("third recording context unavailable");
@@ -67,14 +73,17 @@ void qualify_async(Device& device, const std::filesystem::path& shaders) {
         const auto elapsed = device.elapsed_ms();
         if (!std::isfinite(elapsed) || elapsed < 0)
             throw std::runtime_error("invalid asynchronous timestamp interval");
-        std::vector<float> observed_first(expected_first.size()), observed_second(expected_second.size());
+        std::vector<float> observed_first(expected_first.size()), observed_second(expected_second.size()),
+                           observed_rewritten(expected_second.size());
         std::array<float, 1> observed_total{};
         first.read(std::as_writable_bytes(std::span(observed_first)));
         second.read(std::as_writable_bytes(std::span(observed_second)));
+        rewritten.read(std::as_writable_bytes(std::span(observed_rewritten)));
         read_total.read(std::as_writable_bytes(std::span(observed_total)));
         float sum = 0;
         for (auto v : expected_first) sum += v;
-        if (observed_first != expected_first || observed_second != expected_second || observed_total[0] != sum)
+        if (observed_first != expected_first || observed_second != expected_second ||
+            observed_rewritten != expected_second || observed_total[0] != sum)
             throw std::runtime_error("asynchronous numerical composition mismatch");
         previous = s3;
     }
