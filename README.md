@@ -53,7 +53,7 @@ cmake -S . -B build-d3d12 -A x64 -DBUILD_TESTING=OFF -DMATHURGY_D3D12=ON
 cmake --build build-d3d12 --config Release --target mathurgy-d3d12 --parallel
 ```
 
-The D3D12 build does not require the Vulkan SDK. Select `MATHURGY_VK=ON` instead for a Vulkan-only library build (Vulkan 1.4 SDK required). Both options may be enabled. With `MATHURGY_GPU_QUALIFICATION=ON`, the backend options default to ON on a fresh configuration; only selected backends build qualification executables.
+The D3D12 build does not require the Vulkan SDK. The default DXIL profile is Shader Model 6.6. Shader Model 6.4 can be selected with `-DMATHURGY_DXIL_PROFILE=sm_6_4` in a separate build directory for compatibility qualification; it is not yet a qualified minimum. Select `MATHURGY_VK=ON` instead for a Vulkan-only library build (Vulkan 1.4 SDK required; runtime requires Vulkan 1.3 with VK_KHR_push_descriptor or Vulkan 1.4). Both options may be enabled. With `MATHURGY_GPU_QUALIFICATION=ON`, the backend options default to ON on a fresh configuration; only selected backends build qualification executables.
 
 For a source-tree CMake consumer, set the desired options before `add_subdirectory` and link `mathurgy-d3d12` or `mathurgy-vk`. Each library builds its corresponding shader artifacts in its binary directory's `shaders` subdirectory. Deploy the required artifacts alongside the application and supply that directory at pipeline creation:
 

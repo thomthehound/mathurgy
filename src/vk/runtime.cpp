@@ -20,10 +20,14 @@ void check(VkResult status, const char* operation) {
 
 struct instance {
     VkInstance handle{};
+    uint32_t version{};
     instance() {
+        check(vkEnumerateInstanceVersion(&version), "vkEnumerateInstanceVersion");
+        if (version < VK_API_VERSION_1_3) throw std::runtime_error("Vulkan 1.3 loader required");
+        version = std::min(version, VK_API_VERSION_1_4);
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         app.pApplicationName = "Mathurgy";
-        app.apiVersion = VK_API_VERSION_1_4;
+        app.apiVersion = version;
         VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         info.pApplicationInfo = &app;
         check(vkCreateInstance(&info, nullptr, &handle), "vkCreateInstance");
@@ -261,6 +265,7 @@ struct device::implementation {
     instance api;
     VkDevice device{};
     VkQueue queue{};
+    PFN_vkCmdPushDescriptorSetKHR push_descriptors{};
     VkPhysicalDeviceMemoryProperties memory_properties{};
     struct context {
         VkDevice device;
@@ -300,15 +305,20 @@ struct device::implementation {
         cooperative = matrix != matrix_arithmetic::none;
         if (!in_flight) throw std::invalid_argument("invalid recording context count");
         const auto adapter = api.adapters().at(index);
-        VkPhysicalDevicePushDescriptorProperties push_limits{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES};
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(adapter, &props);
+        if (props.apiVersion < VK_API_VERSION_1_3) throw std::runtime_error("Vulkan 1.3 required");
+        const bool core_push = std::min(api.version, props.apiVersion) >= VK_API_VERSION_1_4;
+        if (!core_push && !advertises_extension(adapter, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME))
+            throw std::runtime_error("VK_KHR_push_descriptor required on Vulkan 1.3");
+        VkPhysicalDevicePushDescriptorPropertiesKHR push_limits{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
         VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
         properties.pNext = &push_limits;
         vkGetPhysicalDeviceProperties2(adapter, &properties);
-        const auto& props = properties.properties;
-        if (props.apiVersion < VK_API_VERSION_1_4) throw std::runtime_error("Vulkan 1.4 required");
         if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) throw std::runtime_error("physical adapter required");
         std::cout << "Vulkan adapter: " << props.deviceName << ", vendor " << props.vendorID
-                  << ", device " << props.deviceID << ", driver " << props.driverVersion << '\n';
+                  << ", device " << props.deviceID << ", driver " << props.driverVersion
+                  << ", push descriptors: " << (core_push ? "core" : "KHR") << '\n';
         vkGetPhysicalDeviceMemoryProperties(adapter, &memory_properties);
         storage_limit = props.limits.maxStorageBufferRange;
         parameter_limit = props.limits.maxPushConstantsSize / sizeof(std::uint32_t);
@@ -336,12 +346,13 @@ struct device::implementation {
         info.pQueueCreateInfos = &queue_info;
         VkPhysicalDeviceVulkan14Features enabled14{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
         enabled14.pushDescriptor = VK_TRUE;
-        info.pNext = &enabled14;
+        if (core_push) info.pNext = &enabled14;
+        std::vector<const char*> extensions;
+        if (!core_push) extensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
         VkPhysicalDeviceVulkan11Features enabled11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
         VkPhysicalDeviceVulkan12Features enabled12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
         VkPhysicalDeviceVulkan13Features enabled13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
         VkPhysicalDeviceCooperativeMatrixFeaturesKHR enabled_matrix{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
-        const char* extension = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
         if (cooperative) {
             const bool fp16 = matrix == matrix_arithmetic::fp16;
             if (!advertises_extension(adapter, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME)) throw std::runtime_error("KHR cooperative matrix unavailable");
@@ -393,11 +404,16 @@ struct device::implementation {
             enabled11.pNext = &enabled12;
             enabled12.pNext = &enabled13;
             enabled13.pNext = &enabled_matrix;
-            enabled14.pNext = &enabled11;
-            info.enabledExtensionCount = 1;
-            info.ppEnabledExtensionNames = &extension;
+            if (core_push) enabled14.pNext = &enabled11;
+            else info.pNext = &enabled11;
+            extensions.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
         }
+        info.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+        info.ppEnabledExtensionNames = extensions.data();
         check(vkCreateDevice(adapter, &info, nullptr, &device), "vkCreateDevice");
+        push_descriptors = reinterpret_cast<PFN_vkCmdPushDescriptorSetKHR>(vkGetDeviceProcAddr(device,
+            core_push ? "vkCmdPushDescriptorSet" : "vkCmdPushDescriptorSetKHR"));
+        if (!push_descriptors) throw std::runtime_error("push descriptor command unavailable");
         vkGetDeviceQueue(device, family, 0, &queue);
 
         contexts.reserve(in_flight);
@@ -446,7 +462,7 @@ void report_capabilities(unsigned index) {
     VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
     properties.pNext = &properties13;
     vkGetPhysicalDeviceProperties2(adapter, &properties);
-    if (properties.properties.apiVersion < VK_API_VERSION_1_4) throw std::runtime_error("Vulkan 1.4 required");
+    if (properties.properties.apiVersion < VK_API_VERSION_1_3) throw std::runtime_error("Vulkan 1.3 required");
     if (properties.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) throw std::runtime_error("physical adapter required");
     VkPhysicalDeviceVulkan11Features features11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
     VkPhysicalDeviceVulkan12Features features12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
@@ -456,7 +472,12 @@ void report_capabilities(unsigned index) {
     features11.pNext = &features12;
     features12.pNext = &features13;
     vkGetPhysicalDeviceFeatures2(adapter, &features);
+    const auto version = properties.properties.apiVersion;
     std::cout << "Vulkan capabilities: " << properties.properties.deviceName << '\n'
+              << "Device API: " << VK_API_VERSION_MAJOR(version) << '.' << VK_API_VERSION_MINOR(version)
+              << '.' << VK_API_VERSION_PATCH(version)
+              << ", push descriptors core: " << (std::min(api.version, version) >= VK_API_VERSION_1_4)
+              << ", KHR: " << advertises_extension(adapter, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) << '\n'
               << "FP64: " << features.features.shaderFloat64 << ", int64: " << features.features.shaderInt64
               << ", FP16: " << features12.shaderFloat16 << ", int8: " << features12.shaderInt8
               << ", 16-bit storage: " << features11.storageBuffer16BitAccess << '\n'
@@ -615,7 +636,7 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
         bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     }
     VkDescriptorSetLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layout_info.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT;
+    layout_info.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
     layout_info.bindingCount = count;
     layout_info.pBindings = bindings.data();
     check(vkCreateDescriptorSetLayout(impl->device, &layout_info, nullptr, &result->descriptors), "vkCreateDescriptorSetLayout");
@@ -792,7 +813,7 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
     for (const auto& b : reads) bind(b, VK_ACCESS_SHADER_READ_BIT);
     for (const auto& b : writes) bind(b, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     vkCmdBindPipeline(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.state);
-    vkCmdPushDescriptorSet(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline_layout,
+    impl->push_descriptors(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline_layout,
                            0, static_cast<uint32_t>(p.writes.size()), p.writes.data());
     vkCmdPushConstants(impl->active->commands, p.pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
                        0, static_cast<std::uint32_t>(constants.size() * sizeof(std::uint32_t)), constants.begin());

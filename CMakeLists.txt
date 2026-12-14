@@ -43,6 +43,11 @@ option(MATHURGY_GPU_QUALIFICATION "Build qualification instruments for selected 
 option(MATHURGY_D3D12 "Build the native D3D12 library" ${MATHURGY_GPU_QUALIFICATION})
 option(MATHURGY_VK "Build the native Vulkan library" ${MATHURGY_GPU_QUALIFICATION})
 option(MATHURGY_COOPERATIVE_MATRIX_QUALIFICATION "Build optional Vulkan matrix shaders and qualification controls" OFF)
+set(MATHURGY_DXIL_PROFILE "sm_6_6" CACHE STRING "Shader profile for the common D3D12 kernels")
+set_property(CACHE MATHURGY_DXIL_PROFILE PROPERTY STRINGS sm_6_4 sm_6_6)
+if(MATHURGY_D3D12 AND NOT MATHURGY_DXIL_PROFILE MATCHES "^sm_6_[46]$")
+    message(FATAL_ERROR "Select sm_6_4 or sm_6_6 for MATHURGY_DXIL_PROFILE")
+endif()
 if(MATHURGY_GPU_QUALIFICATION AND NOT (MATHURGY_D3D12 OR MATHURGY_VK))
     message(FATAL_ERROR "GPU qualification requires at least one GPU target")
 endif()
@@ -174,7 +179,7 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
                 OUTPUT "${dxil}"
                 COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
                 COMMAND "${SLANGC_EXECUTABLE}" "${source}" ${dxil_defines} -entry main -stage compute
-                        -target dxil -profile sm_6_6 -o "${dxil}"
+                        -target dxil -profile "${MATHURGY_DXIL_PROFILE}" -o "${dxil}"
                 DEPENDS ${shader_dependencies} "${kernel_catalog}"
                 VERBATIM)
             list(APPEND dxil_outputs "${dxil}")

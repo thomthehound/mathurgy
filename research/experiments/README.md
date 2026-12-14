@@ -26,6 +26,19 @@ The runner builds Release, records backend capabilities, and executes three fres
 
 Identical finite dyadic inputs across FP16, BF16 and FP32 permit an exact independent integer reference. The common inputs use full BF16 significands; concentrated and spread exponents exercise band contention. Error reporting uses a binary64 reference approximation, while exact comparison and rounding use the independent integer reference. Ordinary FP32 accumulation, retained exact accumulation, exact accumulation followed by resident FP32 rounding, and isolated resident rounding are separate measurements. Rounding-only measurements prepare the exact accumulator outside the timed region and do not report contraction throughput. Each process performs one warmup and three measured submissions per case, rotating method order. Per-process summaries retain individual sample ranges; the cross-process summary reports the median and range of process medians, plus the overall sample range. Three process medians are a reproducibility check, not a tail estimate or a confidence interval. GPU timestamps bracket the complete resident operation; wall time includes command recording, submission and completion. Allocation, upload, output poisoning, readback and verification are outside both timings. Each result is checked, including retained exact values converted to binary80 without rounding. Raw output contains adapter identification followed by CSV rows. Compare raw samples, process medians, and input product throughput; do not interpret the latter as hardware floating-point instruction throughput.
 
+## D3D12 shader-profile qualification
+
+Use a separate build directory to qualify a lower shader profile without replacing the development artifacts:
+
+```powershell
+cmake -S . -B build-sm64 -A x64 -DMATHURGY_GPU_QUALIFICATION=ON -DMATHURGY_VK=OFF -DMATHURGY_DXIL_PROFILE=sm_6_4
+cmake --build build-sm64 --config Release --parallel
+& .\build-sm64\Release\mathurgy-qualify-d3d12.exe build-sm64/shaders 0
+python tools/benchmark_gpu.py --experiment wide-matrix --backend d3d12 --build-dir build-sm64
+```
+
+Shader compilation and physical correctness are separate requirements. SM 6.6 remains the default; a successful SM 6.4 build or run on newer hardware alone does not establish support on an SM 6.4-only adapter.
+
 ## Exact matrix arithmetic (H3)
 
 ```powershell

@@ -242,15 +242,16 @@ void report_capabilities(unsigned index) {
               << "UMA: " << architecture.UMA << ", cache-coherent UMA: " << architecture.CacheCoherentUMA
               << ", isolated MMU: " << architecture.IsolatedMMU << '\n';
 
-    // The encoded SM 6.10 query also works with headers predating the enum name.
-    D3D12_FEATURE_DATA_SHADER_MODEL model{static_cast<D3D_SHADER_MODEL>(0x6a)};
-    const HRESULT status = device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof(model));
-    if (status == E_INVALIDARG)
-        std::cout << "SM 6.10 query not recognized by active runtime\n";
-    else {
+    // E_INVALIDARG identifies a query version unknown to the active runtime.
+    // Query only older defined shader models in that case; propagate all other errors.
+    for (unsigned requested = 0x6a; ; --requested) {
+        D3D12_FEATURE_DATA_SHADER_MODEL model{static_cast<D3D_SHADER_MODEL>(requested)};
+        const HRESULT status = device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof(model));
+        if (status == E_INVALIDARG && requested > 0x60) continue;
         check(status, "D3D12_FEATURE_SHADER_MODEL");
         const auto value = static_cast<unsigned>(model.HighestShaderModel);
         std::cout << "Shader model (capped at 6.10): " << (value >> 4) << "." << (value & 15) << '\n';
+        break;
     }
     std::cout << "LinAlg matrix operation support requires a separate operation query; not probed\n";
 }
