@@ -12,6 +12,7 @@ namespace mathurgy::vk {
 
 class device;
 enum class matrix_arithmetic { none, fp16, int8 };
+struct wide_arithmetic { bool int64 = false; bool fp64 = false; };
 
 // The device must outlive its resources; resources must outlive recorded uses.
 class buffer {
@@ -67,7 +68,7 @@ class device {
 public:
     static constexpr unsigned gemm_tile = gpu::specification(gpu::kernel::gemm).spirv_tile;
     explicit device(unsigned adapter, unsigned in_flight = 1,
-                    matrix_arithmetic matrix = matrix_arithmetic::none);
+                    matrix_arithmetic matrix = matrix_arithmetic::none, wide_arithmetic wide = {});
     ~device();
     device(const device&) = delete;
     device& operator=(const device&) = delete;

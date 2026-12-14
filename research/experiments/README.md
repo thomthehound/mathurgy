@@ -66,7 +66,13 @@ python tools/benchmark_gpu.py --experiment significand-matrix-cooperative
 
 These experiments compare direct 32-bit integer arithmetic, sixteen signed-byte contractions and streamed CRT for signed FP32 significands stored as INT32 with magnitudes at most 2^24 - 1. The operand generator includes all significand bits, independent signs, extrema and cancellation. At K <= 16384 the exact result magnitude is below 2^62; the direct kernel accumulates three signed radix-65536 coefficients and reconstructs once. The residue method selects from eight pairwise coprime odd moduli with product exceeding twice the result bound and fitting uint64. Full-width digit decomposition uses four balanced bytes per operand, including the sign/carry digit. The cooperative experiment changes only the byte contraction, not the numerical contract. Results are exact interleaved INT64 words. Exponent handling is not included; this is a significand contraction experiment, not arbitrary FP32 GEMM.
 
-Measure native wide arithmetic against these strategies under the same exact result contract before selecting an implementation. Native FP64 availability is not evidence of useful FP64 throughput.
+Compare native wide arithmetic under the same exact result contract:
+
+```powershell
+python tools/benchmark_gpu.py --experiment significand-matrix-native
+```
+
+This experiment requires INT64 and FP64 shader arithmetic. It adds a native signed INT64 multiply/accumulate kernel and a mixed native FP64/INT64 kernel to the common significand experiment. Both use the same 16x16 tile, operand buffers and exact interleaved output. The FP64 kernel accumulates 16 exact 48-bit products per partial (magnitude below 2^52), converts the partial to INT64 and accumulates the full result exactly. An unrestricted FP64 sum would not satisfy the contract for the full K range. Both have zero explicit global scratch. Vulkan enables the required arithmetic features at device creation; the ordinary experiments do not require them. Timings include wide arithmetic, conversion and tile data movement, rather than measuring isolated instruction throughput.
 
 ## Numerical studies
 

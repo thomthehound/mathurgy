@@ -293,6 +293,7 @@ struct device::implementation {
     unsigned binding_limit{}, parameter_limit{};
     bool recording = false;
     bool cooperative = false;
+    wide_arithmetic wide{};
 
     ~implementation() {
         if (!device) return;
@@ -301,7 +302,8 @@ struct device::implementation {
         vkDestroyDevice(device, nullptr);
     }
 
-    void initialize(unsigned index, unsigned in_flight, matrix_arithmetic matrix) {
+    void initialize(unsigned index, unsigned in_flight, matrix_arithmetic matrix, wide_arithmetic requested) {
+        wide = requested;
         cooperative = matrix != matrix_arithmetic::none;
         if (!in_flight) throw std::invalid_argument("invalid recording context count");
         const auto adapter = api.adapters().at(index);
@@ -344,6 +346,16 @@ struct device::implementation {
         VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
         info.queueCreateInfoCount = 1;
         info.pQueueCreateInfos = &queue_info;
+        VkPhysicalDeviceFeatures enabled{};
+        if (wide.int64 || wide.fp64) {
+            VkPhysicalDeviceFeatures available{};
+            vkGetPhysicalDeviceFeatures(adapter, &available);
+            if ((wide.int64 && !available.shaderInt64) || (wide.fp64 && !available.shaderFloat64))
+                throw std::runtime_error("requested wide shader arithmetic unavailable");
+            enabled.shaderInt64 = wide.int64;
+            enabled.shaderFloat64 = wide.fp64;
+        }
+        info.pEnabledFeatures = &enabled;
         VkPhysicalDeviceVulkan14Features enabled14{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
         enabled14.pushDescriptor = VK_TRUE;
         if (core_push) info.pNext = &enabled14;
@@ -548,9 +560,9 @@ void report_capabilities(unsigned index) {
                   << ", saturating " << c.saturatingAccumulation << '\n';
 }
 
-device::device(unsigned adapter, unsigned in_flight, matrix_arithmetic matrix)
+device::device(unsigned adapter, unsigned in_flight, matrix_arithmetic matrix, wide_arithmetic wide)
     : impl(std::make_unique<implementation>()) {
-    impl->initialize(adapter, in_flight, matrix);
+    impl->initialize(adapter, in_flight, matrix, wide);
 }
 device::~device() = default;
 
@@ -687,6 +699,9 @@ pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& sh
     const auto spec = gpu::specification(id);
     if (spec.family == gpu::kernel_family::dxil)
         throw std::invalid_argument("kernel unavailable on Vulkan");
+    if ((id == gpu::kernel::gemm_significand_int64 && !impl->wide.int64) ||
+        (id == gpu::kernel::gemm_significand_fp64 && (!impl->wide.int64 || !impl->wide.fp64)))
+        throw std::invalid_argument("kernel requires enabled wide shader arithmetic");
     const auto code = gpu::detail::read_shader(shaders / (std::string(spec.name) + ".spv"));
     return create_pipeline(code, spec.layout, spec.subgroup_size);
 }

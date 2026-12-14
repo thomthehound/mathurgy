@@ -10,10 +10,11 @@ namespace mathurgy::qualification {
 
 // H3: equal exact integer contracts with bounded temporary storage.
 // Complete tiles; signed 15-bit operands or signed full-width FP32 significands.
-template<bool Full = false, class Device>
+template<bool Full = false, bool Native = false, class Device>
 void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
                            gpu::kernel byte_kernel, unsigned tile,
                            std::optional<gpu::kernel> direct_packed = std::nullopt) {
+    static_assert(!Native || Full);
     using gpu::memory;
     using clock = std::chrono::steady_clock;
     using buffer = decltype(device.allocate(4, memory::device));
@@ -27,6 +28,11 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
     auto digits = device.create_pipeline(gpu::kernel::matrix_accumulate_digit, shaders);
     auto residues = device.create_pipeline(gpu::kernel::matrix_accumulate_residue, shaders);
     std::optional<decltype(matrix)> packed, packed_blocked, fused, fused_blocked;
+    std::optional<decltype(matrix)> native_int64, native_fp64;
+    if constexpr (Native) {
+        native_int64.emplace(device.create_pipeline(gpu::kernel::gemm_significand_int64, shaders));
+        native_fp64.emplace(device.create_pipeline(gpu::kernel::gemm_significand_fp64, shaders));
+    }
     if (direct_packed) {
         packed.emplace(device.create_pipeline(*direct_packed, shaders));
         packed_blocked.emplace(device.create_pipeline(gpu::kernel::gemm_int15_dot4_blocked, shaders));
@@ -118,10 +124,17 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
             device.dispatch(matrix, {(d.cols+tile-1)/tile, (d.rows+tile-1)/tile}, reads, writes,
                             {d.rows,d.cols,d.inner,0});
         };
-        measure("scalar", 1, 0, [&] {
-            buffer* reads[]{&da,&db}; buffer* writes[]{&output};
-            device.dispatch(scalar, {d.cols/16,d.rows/16}, reads,writes,{d.rows,d.cols,d.inner,0});
-        });
+        const auto direct = [&](const char* name, auto& pipeline) {
+            measure(name, 1, 0, [&] {
+                buffer* reads[]{&da,&db}; buffer* writes[]{&output};
+                device.dispatch(pipeline, {d.cols/16,d.rows/16}, reads,writes,{d.rows,d.cols,d.inner,0});
+            });
+        };
+        direct("scalar", scalar);
+        if constexpr (Native) {
+            direct("native_int64", *native_int64);
+            direct("native_fp64_int64", *native_fp64);
+        }
         if (packed) {
             const auto run_packed = [&](const char* name, auto& pipeline, unsigned width) {
                 measure(name, 4, 0, [&] {
