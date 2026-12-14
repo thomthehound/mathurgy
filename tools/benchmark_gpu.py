@@ -79,7 +79,7 @@ BANDWIDTH_CASES = {
 
 def fourier_blue_case(n, batches):
     m = 1 << (2*n - 2).bit_length()
-    return ("fft_bluestein_local" if m <= 1024 else "fft_bluestein_staged", n, batches, m, 0)
+    return ("fft_bluestein_local" if m <= 1024 else "fft_bluestein_fused", n, batches, m, 0)
 
 
 FOURIER_CASES = {
@@ -120,18 +120,17 @@ FOURIER_CASES = {
     ("fft_radix2_tiled", 1048576, 1, 1024, 0),
     fourier_blue_case(524287, 1)
 } | {
-    ("fft_bluestein_staged", n, batches, 1 << (2*n - 2).bit_length(), 0)
+    ("fft_bluestein_fused", n, batches, 1 << (2*n - 2).bit_length(), 0)
     for n in (32, 60, 125, 243, 256, 512) for batches in (1, 64)
 } | {
-    ("fft_bluestein_staged", n, batches, 1 << (2*n - 2).bit_length(), 0)
+    ("fft_bluestein_fused", n, batches, 1 << (2*n - 2).bit_length(), 0)
     for n in (127, 509) for batches in (1, 8)
 }
 
 FOURIER_CASES |= {
-    (schedule, n, batches, m, variant)
+    ("fft_bluestein_fused_tiled", n, batches, m, variant)
     for op, n, batches, m, variant in FOURIER_CASES
-    if op == "fft_bluestein_staged"
-    for schedule in ("fft_bluestein_fused", "fft_bluestein_fused_tiled")
+    if op == "fft_bluestein_fused"
 }
 
 COMPLEX_CASES = {

@@ -294,7 +294,7 @@ for cases, count in ((INFLIGHT_CASES, 18), (INFLIGHT_PLACEMENT_CASES, 36), (INFL
 print("In-flight execution evidence qualification passed")
 
 fourier_cases = foundation_cases("fourier")
-if len(fourier_cases) != 199 or fourier_cases & foundation_cases("campaign"):
+if len(fourier_cases) != 162 or fourier_cases & foundation_cases("campaign"):
     raise AssertionError("Fourier benchmark matrix mismatch")
 
 complex_cases = foundation_cases("complex")

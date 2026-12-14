@@ -33,7 +33,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Establish and record the initial resident Fourier performance campaign across six schedules.
 - [x] Measure same-length local versus staged radix-2 and tiled staged access.
 - [x] Qualify and measure four-pass fused Bluestein against seven-pass staging.
-- [ ] Evaluate tiled fusion against both existing schedules; retain only justified alternatives. Measure preparation costs.
+- [x] Evaluate tiled fusion and retire the superseded seven-pass Bluestein schedule.
+- [ ] Measure coefficient and convolution-spectrum preparation costs.
 - [ ] Real-to-complex and complex-to-real transforms with explicit Hermitian packing and odd/even lengths. Support batched/pitched operands without compulsory whole-array conversion.
 - [ ] Compose independent axis transforms for 2D and 3D with explicit striding, transpose and workspace decisions. Include rectangular grids and batches. Avoid materializing intermediate permutations when a profitable native schedule can consume the existing layout.
 - [ ] Qualify direct DFT agreement, impulse and frequency fixtures, round trip, Parseval, conjugate symmetry, normalization, nontrivial pitches and repeat invocation. Measure coefficient preparation, transform throughput, global passes and workspace.

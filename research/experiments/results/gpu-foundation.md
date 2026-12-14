@@ -692,3 +692,21 @@ GPU execution (µs), seven-pass / four-pass:
 At 96000 x 8 the four-pass schedule loses in every process on both APIs. D3D12 seven-pass/four-pass process ranges are 2278.88–2408.20 / 2602.68–2935.88 µs; Vulkan ranges are 2085.92–2848.44 / 2361.92–3323.96 µs. Complete submission medians regress from 2444.5 to 3014.7 µs and from 2451.3 to 3484.5 µs respectively. This is a controlled workload-specific regression, not sufficient evidence of a particular hardware mechanism.
 
 The fused endpoints and spectral product couple additional coefficient loads to the strided staged FFT access pattern. Test the existing four-transform tile with fusion before retiring the seven-pass schedule. The tile changes shared-memory consumption and lane ownership, not the convolution arithmetic, coefficient representation, number of global passes or global workspace. The smooth length 96000 is already served by a substantially faster direct mixed-radix transform; include it as an execution diagnostic, not as a recommended convolution workload.
+
+### Tiled Bluestein fusion
+
+The tiled fusion campaign passed all 13 stages, 199 configurations per API and 5970 measured samples. Independent recomputation of the raw process medians agrees with the summaries; all stderr logs are empty. The faster of the two four-pass schedules beats seven-pass staging in all 37 GPU and complete submission comparisons on each API. Median seven-pass/best-four-pass speed ratios are 1.321/1.231 for GPU time and 1.166/1.093 for complete submission (D3D12/Vulkan).
+
+GPU execution (µs), seven-pass / independent four-pass / tiled four-pass:
+
+| Length x batch | D3D12 | Vulkan |
+|---:|---:|---:|
+| 509 x 1 | 8.72 / 6.52 / 6.64 | 7.72 / 6.36 / 6.68 |
+| 2053 x 1 | 13.64 / 9.52 / 9.76 | 14.28 / 12.12 / 11.44 |
+| 65521 x 8 | 1524.44 / 1379.32 / 1226.12 | 1516.92 / 1756.92 / 1452.56 |
+| 96000 x 8 | 2336.04 / 2525.60 / 1753.48 | 2771.48 / 3335.36 / 2291.40 |
+| 524287 x 1 | 1841.60 / 1779.72 / 1444.40 | 2045.76 / 2279.28 / 1565.96 |
+
+Tiled fusion improves 23/37 and 22/37 GPU medians against independent fusion. At 96000 x 8 complete submission falls from 2429.3 to 1939.5 µs on D3D12 and 2967.6 to 2522.8 µs on Vulkan relative to seven-pass staging. The results support improving locality when fusing adjacent operations, without establishing a specific hardware-level cause.
+
+Retain the two fused schedules: independent staging exposes more workgroups and uses 8 KiB shared storage; tiled staging improves access locality at 32 KiB. Local Bluestein remains useful for short batched transforms (512 x 64: 16.16/10.80 µs local versus 41.28/32.48 µs tiled fused). Remove the standalone chirp, spectral-product and truncation kernels and the seven-pass recording path. Preserve their measurements; the resident regression suite contains the 162 remaining configurations. These findings characterize the tested device and workload matrix, not a universal schedule-selection threshold.

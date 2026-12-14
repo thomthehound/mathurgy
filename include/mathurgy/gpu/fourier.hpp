@@ -187,48 +187,10 @@ inline row_major_layout fft_bluestein_workspace(const bluestein_fft_plan& plan, 
     return {batches,convolution.length()};
 }
 
-template<class Device, class Pipeline, class Buffer>
-void fft_bluestein_staged(Device& device, Pipeline& prepare, Pipeline& product, Pipeline& finish,
-                          Pipeline& first, Pipeline& second, const bluestein_fft_plan& plan,
-                          buffer_view<complex32,Buffer> chirp, buffer_view<complex32,Buffer> roots,
-                          buffer_view<complex32,Buffer> spectrum,
-                          matrix_view<complex32,Buffer> input, matrix_view<complex32,Buffer> output,
-                          matrix_view<complex32,Buffer> work, matrix_view<complex32,Buffer> scratch,
-                          fft_direction direction, fft_normalization normalization) {
-    const auto a=input.layout(), b=output.layout();
-    const auto convolution=plan.convolution_plan();
-    const auto n=plan.length(), m=convolution.length();
-    const auto w=work.layout(), t=scratch.layout();
-    if (m<4 || a.cols!=n || b.cols!=n || a.rows!=b.rows || a.rows>65535 ||
-        w.rows!=a.rows || t.rows!=a.rows || w.cols!=m || t.cols!=m ||
-        w.row_stride!=m || t.row_stride!=m || chirp.size()!=n ||
-        roots.size()!=convolution.coefficient_count() || spectrum.size()!=m)
-        throw std::invalid_argument("invalid staged Bluestein extent");
-    if (!a.rows) return;
-    validate_matrix_indexing(input); validate_matrix_indexing(output);
-    validate_matrix_indexing(work); validate_matrix_indexing(scratch);
-    const auto batches=static_cast<std::uint32_t>(a.rows);
-    const auto sign=direction==fft_direction::inverse?0x80000000u:0u;
-    const auto scale=std::bit_cast<std::uint32_t>(plan.scale(normalization));
-    const buffer_range<Buffer> pre_reads[]{input.bytes(),chirp.bytes()}, pre_writes[]{work.bytes()};
-    device.dispatch(prepare,{(m+127)/128,batches},pre_reads,pre_writes,
-                    {n,m,static_cast<std::uint32_t>(a.row_stride),sign,0,0,0,0});
-    fft_staged(device,first,second,convolution,roots,work,work,scratch,
-               fft_direction::forward,fft_normalization::none);
-    const buffer_range<Buffer> product_reads[]{work.bytes(),spectrum.bytes()}, product_writes[]{scratch.bytes()};
-    device.dispatch(product,{(m+127)/128,batches},product_reads,product_writes,
-                    {n,m,0,0,0,0,0,0});
-    fft_staged(device,first,second,convolution,roots,scratch,scratch,work,
-               fft_direction::inverse,fft_normalization::by_length);
-    const buffer_range<Buffer> post_reads[]{scratch.bytes(),chirp.bytes()}, post_writes[]{output.bytes()};
-    device.dispatch(finish,{(n+127)/128,batches},post_reads,post_writes,
-                    {n,m,static_cast<std::uint32_t>(b.row_stride),sign,scale,0,0,0});
-}
-
 // Four-pass Bluestein: fuse the chirp/extension into the forward first
 // pass, spectral multiplication into the forward second pass, and
 // truncation/chirp/normalization into the inverse second pass. The two
-// compact work arrays have the same layout as the unfused schedule.
+// compact work arrays contain convolution_length values per transform.
 // Tile=4 uses the corresponding tiled pipelines for all four passes.
 template<unsigned Tile=1, class Device, class Pipeline, class Buffer>
 void fft_bluestein_fused(Device& device, Pipeline& prepare_first, Pipeline& product_second,
