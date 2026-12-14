@@ -242,7 +242,8 @@ int main(int argc, char** argv) {
         auto spmm = device.create_pipeline(gpu::kernel::csr_spmm, shaders);
         auto column_partials = device.create_pipeline(gpu::kernel::gemv_column_partials, shaders);
         auto adaptive = device.create_pipeline(gpu::kernel::csr_spmv_adaptive, shaders);
-        qualify_linear_algebra(device, gemv, spmm, gemm, spmv, column_partials, matrix_sum, adaptive);
+        auto packed_spmm = device.create_pipeline(gpu::kernel::csr_spmm_packed, shaders);
+        qualify_linear_algebra(device, gemv, spmm, packed_spmm, gemm, spmv, column_partials, matrix_sum, adaptive);
         qualify_diagonal_algebra(device, shaders, matrix_sum, fill, fp32_dot, fp32_reduce);
         qualify_allocation_group(device, contraction, fp32_reduce, fill);
         auto combine = device.create_pipeline(gpu::kernel::vector_combine_fp32, shaders);

@@ -314,6 +314,7 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
     auto gemv=device.create_pipeline(gpu::kernel::gemv_fp32,shaders);
     auto spmv=device.create_pipeline(gpu::kernel::csr_spmv,shaders);
     auto spmm=device.create_pipeline(gpu::kernel::csr_spmm,shaders);
+    auto packed_spmm=device.create_pipeline(gpu::kernel::csr_spmm_packed,shaders);
 
     if (suite == "all" || suite == "vector") for (unsigned n : {1024u,65536u,1048576u,8388608u}) {
         std::vector<float> a(n),b(n),expected(n);
@@ -561,7 +562,10 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
             auto db=foundation_upload(device,b);
             auto dc=gpu::allocate<float>(device,c.size(),memory::device);
             foundation_exact(device,fill,"spmm",n,cols,width,0,dc,c,[&] {
-                gpu::spmm(device,spmm,fill,matrix,db.matrix({n,cols}),dc.matrix({n,cols}));
+                if (cols <= 128)
+                    gpu::spmm<true>(device,packed_spmm,fill,matrix,db.matrix({n,cols}),dc.matrix({n,cols}));
+                else
+                    gpu::spmm(device,spmm,fill,matrix,db.matrix({n,cols}),dc.matrix({n,cols}));
             });
         }
     }

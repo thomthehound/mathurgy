@@ -136,7 +136,7 @@ void qualify_diagonal_algebra(Device& device, const std::filesystem::path& shade
 // Cross-check dense and sparse contractions over the same logical matrix,
 // with repeated entries, empty rows, signed dyadic inputs and guarded pitches.
 template<class Device, class Pipeline>
-void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm,
+void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm, Pipeline& packed_spmm,
                             gpu::gemm_pipelines<Pipeline>& gemm, Pipeline& spmv,
                             Pipeline& column_partials, Pipeline& matrix_sum, Pipeline& adaptive) {
     using gpu::memory;
@@ -152,7 +152,7 @@ void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm,
                              gpu::dimensions{7,257,513}, gpu::dimensions{257,3,17},
                              gpu::dimensions{513,1,1}, gpu::dimensions{19,16,33},
                              gpu::dimensions{19,17,33}, gpu::dimensions{5,64,17},
-                             gpu::dimensions{5,65,17}}) {
+                             gpu::dimensions{5,65,17}, gpu::dimensions{5,128,17}}) {
         const auto m = shape.rows, n = shape.cols, k = shape.inner;
         const row_major_layout al{m,k,k+3}, bl{k,n,n+5}, cl{m,n,n+7};
         std::vector<float> a(start+al.span_size()+3, guard), b(start+bl.span_size()+3, guard),
@@ -236,6 +236,13 @@ void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm,
             if (actual != reference) throw std::runtime_error("dense/sparse algebra or guard mismatch");
         };
         check(rc,expected); check(rs,expected); check(ry,ev); check(rv,ev); check(rt,et);
+        if (n <= 128) {
+            device.begin();
+            gpu::copy(device,hc.view(),ds.view());
+            gpu::spmm<true>(device,packed_spmm,gemm.fill,csr,db.matrix(bl,start),ds.matrix(cl,start));
+            gpu::copy(device,ds.view(),rs.view()); device.submit();
+            check(rs,expected);
+        }
         device.begin();
         gpu::copy(device,ht.view(),dt.view());
         gpu::copy(device,hy.view(),dv.view());
