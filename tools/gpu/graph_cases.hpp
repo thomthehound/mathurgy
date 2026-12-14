@@ -108,7 +108,7 @@ void qualify_graph(Device& device, Pipeline& gemm, Pipeline& norm, Pipeline& act
     };
     const auto transfer = [&](input& value) { device.copy(value.staging, value.resident); };
 
-    const auto fixture = [](unsigned count, unsigned period, unsigned salt, float divisor) {
+    const auto fixture = [](unsigned count, unsigned period, unsigned salt, float divisor) -> std::vector<float> {
         std::vector<float> values(count);
         for (unsigned i = 0; i < count; ++i)
             values[i] = float(int((i * 37 + i / 7 + salt) % period) - int(period / 2)) / divisor;
@@ -144,7 +144,7 @@ void qualify_graph(Device& device, Pipeline& gemm, Pipeline& norm, Pipeline& act
         }
     }
 
-    const auto x = fixture(rows * width, 31, 1, 16);
+    const std::vector<float> x = fixture(rows * width, 31, 1, 16);
     auto gamma1 = fixture(width, 11, 3, 32);
     auto gamma2 = fixture(width, 13, 7, 32);
     for (auto& v : gamma1) v += 1;

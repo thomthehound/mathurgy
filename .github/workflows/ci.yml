@@ -72,7 +72,11 @@ jobs:
       - name: Configure GPU libraries and qualification targets
         shell: pwsh
         run: |
-          cmake -S . -B build-gpu -A x64 -DCMAKE_SYSTEM_VERSION=10.0.26100.0 -DBUILD_TESTING=OFF -DMATHURGY_GPU_QUALIFICATION=ON -DMATHURGY_COOPERATIVE_MATRIX_QUALIFICATION=ON -DMATHURGY_COMPLETION_QUALIFICATION=ON -DMATHURGY_WORK_GRAPH_QUALIFICATION=ON
+          cmake -S . -B build-gpu -A x64 '-DCMAKE_SYSTEM_VERSION=10.0.26100.0' -DBUILD_TESTING=OFF -DMATHURGY_GPU_QUALIFICATION=ON -DMATHURGY_COOPERATIVE_MATRIX_QUALIFICATION=ON -DMATHURGY_COMPLETION_QUALIFICATION=ON -DMATHURGY_WORK_GRAPH_QUALIFICATION=ON 2>&1 | Tee-Object -FilePath gpu-configure.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Select-String -Path gpu-configure.log -Pattern '\bCMake Warning\b') {
+              throw "GPU configuration produced warnings"
+          }
       - name: Compile GPU targets without warnings
         shell: pwsh
         run: |
