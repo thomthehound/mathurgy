@@ -531,6 +531,13 @@ INFLIGHT_PLACEMENT_CASES = INFLIGHT_CASES | {
 }
 
 
+INFLIGHT_FUSION_CASES = {
+    ("vector_chain" + suffix, n, 1, 8, capacity)
+    for n in (65536, 1048576, 8388608) for capacity in (1, 2, 4)
+    for suffix in ("_direct", "_fused_direct")
+}
+
+
 def read_inflight(stdout, cases=INFLIGHT_CASES):
     lines = stdout.read_text(encoding="utf-8").splitlines()
     header = ",".join(INFLIGHT_FIELDS)
@@ -546,6 +553,7 @@ def read_inflight(stdout, cases=INFLIGHT_CASES):
         sizes = tuple(int(row[f]) for f in INFLIGHT_FIELDS[6:9])
         placement = row["host_result_placement"]
         direct = key[0].endswith("_direct")
+        slots = 1 if key[0].endswith("_fused_direct") else 2
         if placement.startswith("vk:"):
             if not 0 <= int(placement[3:]) < 32:
                 raise ValueError("invalid Vulkan memory type")
@@ -554,7 +562,7 @@ def read_inflight(stdout, cases=INFLIGHT_CASES):
         times = tuple(float(row[f]) for f in INFLIGHT_FIELDS[10:])
         size = key[1]*key[2]*4
         if (key not in cases or not 0 <= sample < SAMPLES
-                or sizes != ((3+2*key[4])*size, 8*size, 0 if direct else 8*size)
+                or sizes != ((3+slots*key[4])*size, 8*size, 0 if direct else 8*size)
                 or not all(math.isfinite(v) and v >= 0 for v in times)
                 or times[3] <= 0 or sum(times[:3]) > times[3]+1e-8):
             raise ValueError("invalid in-flight sample")
@@ -580,7 +588,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-gpu")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "provisioned-execution", "inflight-execution", "inflight-placement", "dot", "wide-matrix", "wide-matrix-cooperative",
+    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "provisioned-execution", "inflight-execution", "inflight-placement", "inflight-fusion", "dot", "wide-matrix", "wide-matrix-cooperative",
                                                 "significand-matrix", "significand-matrix-cooperative",
                                                 "significand-matrix-native", "significand-matrix-native-cooperative",
                                                 "significand53-matrix", "significand53-matrix-cooperative",
@@ -601,8 +609,11 @@ def main():
     selected_cases = foundation_cases(args.suite) if foundation else set()
     lifecycle = args.experiment == "sparse-lifecycle"
     provisioned = args.experiment == "provisioned-execution"
-    inflight = args.experiment in ("inflight-execution", "inflight-placement")
-    inflight_cases = INFLIGHT_PLACEMENT_CASES if args.experiment == "inflight-placement" else INFLIGHT_CASES
+    inflight_studies = {"inflight-execution": INFLIGHT_CASES,
+                        "inflight-placement": INFLIGHT_PLACEMENT_CASES,
+                        "inflight-fusion": INFLIGHT_FUSION_CASES}
+    inflight = args.experiment in inflight_studies
+    inflight_cases = inflight_studies.get(args.experiment)
     matrix = not (foundation or lifecycle or provisioned or inflight or args.experiment == "dot")
     cooperative = args.experiment.endswith("-cooperative")
     full = args.experiment.startswith("significand-")

@@ -6,7 +6,7 @@
 namespace mathurgy::qualification {
 
 template<class Device, class Pipeline>
-void qualify_vector(Device& device, Pipeline& combine, Pipeline& update,
+void qualify_vector(Device& device, Pipeline& combine, Pipeline& update, Pipeline& fused,
                     Pipeline& resident_combine, Pipeline& resident_update,
                     Pipeline& dot, Pipeline& reduce, Pipeline& fill) {
     using gpu::memory;
@@ -41,6 +41,7 @@ void qualify_vector(Device& device, Pipeline& combine, Pipeline& update,
         auto r_initial_y = device.allocate(hx.size(), memory::readback);
         auto r_initial_z = device.allocate(hx.size(), memory::readback);
         auto r_rebound_z = device.allocate(hx.size(), memory::readback);
+        auto r_fused = device.allocate(hx.size(), memory::readback);
         const auto xv = gpu::view<float>(dx, start, n);
         const auto yv = gpu::view<float>(dy, start, n);
         const auto zv = gpu::view<float>(dz, start, n);
@@ -63,6 +64,10 @@ void qualify_vector(Device& device, Pipeline& combine, Pipeline& update,
             device.copy(dz, r_initial_z);
             gpu::axpby(device, combine, -a, yv, b, xv, zv);
             device.copy(dz, r_rebound_z);
+            gpu::axpby_add(device, fused, a, xv, b, yv, xv, zv);
+            gpu::axpby_add(device, fused, a, xv.subview(n, 0), b, yv.subview(n, 0),
+                           xv.subview(n, 0), zv.subview(n, 0));
+            device.copy(dz, r_fused);
             gpu::axpby_inplace(device, update, b, xv, a, yv);
             device.copy(dy, r_initial_y);
             gpu::axpby(device, resident_combine, av, xv, bv, yv, zv);
@@ -90,6 +95,9 @@ void qualify_vector(Device& device, Pipeline& combine, Pipeline& update,
                         if (operation == 0) {
                             expected = double(a) * xx + double(b) * yy;
                             magnitude = std::abs(double(a) * xx) + std::abs(double(b) * yy);
+                        } else if (operation == 4) {
+                            expected = double(a) * xx + double(b) * yy + xx;
+                            magnitude = std::abs(double(a) * xx) + std::abs(double(b) * yy) + std::abs(xx);
                         } else if (operation == 3) {
                             expected = -double(a) * yy + double(b) * xx;
                             magnitude = std::abs(double(a) * yy) + std::abs(double(b) * xx);
@@ -108,6 +116,7 @@ void qualify_vector(Device& device, Pipeline& combine, Pipeline& update,
             };
             verify(r_initial_z, 0);
             verify(r_rebound_z, 3);
+            verify(r_fused, 4);
             verify(r_initial_y, 1);
             verify(r_z, 2);
             verify(r_y, 2);

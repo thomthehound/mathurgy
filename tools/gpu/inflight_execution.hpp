@@ -9,15 +9,18 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace mathurgy::qualification {
 
+enum class inflight_study { execution, placement, fusion };
+
 // One ordered queue, eight recording contexts, two submissions per job.
 // A workspace survives both submissions and is retired at the final consumer.
 template<class Device>
-void benchmark_inflight(Device& device, const std::filesystem::path& shaders, bool compare_placement = false) {
+void benchmark_inflight(Device& device, const std::filesystem::path& shaders, inflight_study study) {
     using gpu::memory;
     using clock=std::chrono::steady_clock;
     using Buffer=decltype(device.allocate(std::size_t{},memory::device));
@@ -25,12 +28,16 @@ void benchmark_inflight(Device& device, const std::filesystem::path& shaders, bo
     constexpr unsigned jobs=8;
     auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
     auto combine=device.create_pipeline(gpu::kernel::vector_combine_fp32,shaders);
+    std::optional<decltype(combine)> fused;
+    if (study==inflight_study::fusion)
+        fused.emplace(device.create_pipeline(gpu::kernel::vector_combine_add_fp32,shaders));
     auto gemm=gpu::make_gemm_pipelines(device,shaders,fill);
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
               << "operation,rows,cols,inner,variant,sample,device_bytes,host_result_bytes,copy_bytes,host_result_placement,record_ms,submit_ms,wait_ms,wall_ms,host_read_ms\n";
 
     for (bool matrix : {false,true}) for (unsigned rows : matrix ? std::array{128u,512u,1024u} :
                                                                   std::array{65536u,1048576u,8388608u}) {
+        if (matrix && study==inflight_study::fusion) continue;
         const unsigned cols=matrix?rows:1u;
         const std::size_t n=std::size_t(rows)*cols, bytes=n*sizeof(float);
         const row_major_layout layout{rows,cols};
@@ -55,8 +62,10 @@ void benchmark_inflight(Device& device, const std::filesystem::path& shaders, bo
         const auto view=[&](Buffer& storage) {return gpu::view<float>(storage,0,n);};
         const auto mat=[&](Buffer& storage) {return gpu::matrix<float>(storage,layout);};
         std::vector<float> actual(n);
-        for (unsigned placement=0;placement<(compare_placement?2u:1u);++placement) {
-            const bool direct=placement==1;
+        const unsigned first=study==inflight_study::fusion?1u:0u;
+        const unsigned end=study==inflight_study::execution?1u:study==inflight_study::placement?2u:3u;
+        for (unsigned schedule=first;schedule<end;++schedule) {
+            const bool direct=schedule!=0, fuse=schedule==2;
             std::vector<Buffer> results;
             results.reserve(jobs);
             for (unsigned j=0;j<jobs;++j)
@@ -68,7 +77,9 @@ void benchmark_inflight(Device& device, const std::filesystem::path& shaders, bo
             }();
             for (unsigned capacity : {1u,2u,4u}) {
                 const std::array scratch_sizes{bytes,bytes};
-                gpu::workspace_pool pool(device,capacity,[&] {return device.allocate_group(scratch_sizes);});
+                gpu::workspace_pool pool(device,capacity,[&] {
+                    return device.allocate_group(std::span(scratch_sizes).first(fuse?1u:2u));
+                });
                 for (unsigned sample=0;sample<4;++sample) {
                     std::array<std::uint64_t,jobs> completions{};
                     clock::duration recording{}, submitting{}, waiting{};
@@ -86,16 +97,21 @@ void benchmark_inflight(Device& device, const std::filesystem::path& shaders, bo
                         auto* workspace=pool.try_acquire();
                         if (!workspace) throw std::runtime_error("completed workspace unavailable");
                         auto& s0=(*workspace)[0];
-                        auto& s1=(*workspace)[1];
                         const float beta=float(1+sample*jobs+j);
                         auto phase=clock::now();
                         device.begin();
-                        if (matrix) {
-                            gpu::gemm(device,gemm,mat(resident[0]),mat(resident[1]),mat(s0));
-                            gpu::axpby(device,combine,1.f,view(s0),beta,view(resident[2]),view(s1));
+                        if (fuse) {
+                            gpu::axpby_add(device,*fused,1.f,view(resident[0]),beta,view(resident[1]),
+                                           view(resident[2]),view(s0));
                         } else {
-                            gpu::axpby(device,combine,1.f,view(resident[0]),beta,view(resident[1]),view(s0));
-                            gpu::axpby(device,combine,1.f,view(s0),1.f,view(resident[2]),view(s1));
+                            auto& s1=(*workspace)[1];
+                            if (matrix) {
+                                gpu::gemm(device,gemm,mat(resident[0]),mat(resident[1]),mat(s0));
+                                gpu::axpby(device,combine,1.f,view(s0),beta,view(resident[2]),view(s1));
+                            } else {
+                                gpu::axpby(device,combine,1.f,view(resident[0]),beta,view(resident[1]),view(s0));
+                                gpu::axpby(device,combine,1.f,view(s0),1.f,view(resident[2]),view(s1));
+                            }
                         }
                         auto recorded=clock::now();
                         device.submit_async();
@@ -105,12 +121,19 @@ void benchmark_inflight(Device& device, const std::filesystem::path& shaders, bo
 
                         phase=clock::now();
                         device.begin();
-                        if (matrix) gpu::gemm(device,gemm,mat(s1),mat(resident[1]),mat(s0));
-                        else gpu::axpby(device,combine,1.f,view(s1),1.f,view(resident[1]),view(s0));
-                        auto& output=direct?results[j]:s1;
-                        gpu::axpby(device,combine,1.f,view(s0),1.f,view(resident[2]),view(output));
-                        if (direct) device.publish_host(output);
-                        else device.copy(output,results[j]);
+                        if (fuse) {
+                            gpu::axpby_add(device,*fused,1.f,view(s0),1.f,view(resident[1]),
+                                           view(resident[2]),view(results[j]));
+                            device.publish_host(results[j]);
+                        } else {
+                            auto& s1=(*workspace)[1];
+                            if (matrix) gpu::gemm(device,gemm,mat(s1),mat(resident[1]),mat(s0));
+                            else gpu::axpby(device,combine,1.f,view(s1),1.f,view(resident[1]),view(s0));
+                            auto& output=direct?results[j]:s1;
+                            gpu::axpby(device,combine,1.f,view(s0),1.f,view(resident[2]),view(output));
+                            if (direct) device.publish_host(output);
+                            else device.copy(output,results[j]);
+                        }
                         recorded=clock::now();
                         completions[j]=device.submit_async();
                         submitted=clock::now();
@@ -143,9 +166,9 @@ void benchmark_inflight(Device& device, const std::filesystem::path& shaders, bo
                         }
                     }
                     if (sample)
-                        std::cout << (matrix?"matrix_chain":"vector_chain") << (direct?"_direct":"")
+                        std::cout << (matrix?"matrix_chain":"vector_chain") << (fuse?"_fused_direct":direct?"_direct":"")
                                   << ',' << rows << ',' << cols << ',' << jobs << ',' << capacity << ',' << sample-1
-                                  << ',' << (3+2*capacity)*bytes << ',' << jobs*bytes << ',' << (direct?0:jobs*bytes)
+                                  << ',' << (3+(fuse?1u:2u)*capacity)*bytes << ',' << jobs*bytes << ',' << (direct?0:jobs*bytes)
                                   << ',' << native_placement
                                   << ',' << ms(recording) << ',' << ms(submitting) << ',' << ms(waiting)
                                   << ',' << ms(completed-start) << ',' << ms(host_read) << '\n';

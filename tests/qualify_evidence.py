@@ -10,7 +10,7 @@ from qualify_hardware import run_stage
 from benchmark_gpu import FOUNDATION_FIELDS, CAMPAIGN_SUITES, RETIRED_FACTOR_CASES, RETIRED_SUBGROUP_CASES, SEGMENTED_SCHEDULE_CASES, foundation_cases, read_foundation, compare_foundation
 from benchmark_gpu import LIFECYCLE_FIELDS, LIFECYCLE_CASES, read_lifecycle, summarize_lifecycle_runs
 from benchmark_gpu import PROVISION_FIELDS, PROVISION_CASES, read_provisioned, summarize_phase_runs
-from benchmark_gpu import INFLIGHT_FIELDS, INFLIGHT_CASES, INFLIGHT_PLACEMENT_CASES, read_inflight
+from benchmark_gpu import INFLIGHT_FIELDS, INFLIGHT_CASES, INFLIGHT_PLACEMENT_CASES, INFLIGHT_FUSION_CASES, read_inflight
 
 with TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -266,7 +266,7 @@ with TemporaryDirectory() as tmp:
         raise AssertionError("incomplete provisioned evidence accepted")
 print("Provisioned execution evidence qualification passed")
 
-for cases, count in ((INFLIGHT_CASES, 18), (INFLIGHT_PLACEMENT_CASES, 36)):
+for cases, count in ((INFLIGHT_CASES, 18), (INFLIGHT_PLACEMENT_CASES, 36), (INFLIGHT_FUSION_CASES, 18)):
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         raw = root / "inflight.csv"
@@ -278,7 +278,8 @@ for cases, count in ((INFLIGHT_CASES, 18), (INFLIGHT_PLACEMENT_CASES, 36)):
             for key in sorted(cases):
                 size = key[1]*key[2]*4
                 for sample in range(3):
-                    writer.writerow((*key, sample, (3+2*key[4])*size, 8*size,
+                    slots = 1 if key[0].endswith("_fused_direct") else 2
+                    writer.writerow((*key, sample, (3+slots*key[4])*size, 8*size,
                                      0 if key[0].endswith("_direct") else 8*size,
                                      "vk:3", 0.01, 0.02, 0.03, 0.07, 0.04))
         groups, data = read_inflight(raw, cases)

@@ -136,9 +136,12 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (argc == 4 && (std::string_view(argv[1]) == "--bench-inflight-execution" ||
-                          std::string_view(argv[1]) == "--bench-inflight-placement")) {
+                          std::string_view(argv[1]) == "--bench-inflight-placement" ||
+                          std::string_view(argv[1]) == "--bench-inflight-fusion")) {
             d3d12::device device(adapter_index(argv[3]),8);
-            benchmark_inflight(device,argv[2],std::string_view(argv[1]) == "--bench-inflight-placement");
+            const auto mode=std::string_view(argv[1]);
+            benchmark_inflight(device,argv[2],mode=="--bench-inflight-fusion"?inflight_study::fusion:
+                mode=="--bench-inflight-placement"?inflight_study::placement:inflight_study::execution);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-provisioned-execution") {
@@ -276,7 +279,8 @@ int main(int argc, char** argv) {
         auto update = device.create_pipeline(gpu::kernel::vector_update_fp32, shaders);
         auto resident_combine = device.create_pipeline(gpu::kernel::vector_combine_resident_fp32, shaders);
         auto resident_update = device.create_pipeline(gpu::kernel::vector_update_resident_fp32, shaders);
-        qualify_vector(device, combine, update, resident_combine, resident_update, fp32_dot, fp32_reduce, fill);
+        auto fused_vector = device.create_pipeline(gpu::kernel::vector_combine_add_fp32, shaders);
+        qualify_vector(device, combine, update, fused_vector, resident_combine, resident_update, fp32_dot, fp32_reduce, fill);
         qualify_binding_reuse(device, shaders, combine, update);
         auto scalar_cg = device.create_pipeline(gpu::kernel::csr_cg_scalar, shaders);
         qualify_cg(device, cg, spmv, gemv, scalar_cg);

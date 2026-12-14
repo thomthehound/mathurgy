@@ -474,3 +474,18 @@ The 19:58 UTC campaign on 2026-12-14 passed all 21 stages and 1944 measured batc
 For vector 8388608, D3D12 staged/direct queue medians are 18.9274/16.1997 ms and host reads 9.7021/9.7407 ms. Vulkan queue medians are 19.3379/17.4791 ms and host reads 9.7281/1280.5826 ms. Direct publication eliminates 256 MiB of explicit copy payload per batch, but does not guarantee faster host access.
 
 The Vulkan capability report exposes uncached coherent host-visible types (1, 2 and equivalent variants) and cached coherent host-visible types (3 and equivalent variants). The measured revision preferred cached memory for readback, but selected the first compatible type for unspecified host-visible shader storage. Native indices were not recorded per sample, so the exact selected type is unverified. The large host-read penalty is consistent with uncached placement rather than numerical execution. Align unspecified host-visible storage with the existing cached readback preference, preserve explicit index selection, and record actual result placement in subsequent runs. Compare the same workload before attributing the measured penalty to caching definitively.
+
+### Cached direct publication
+
+The 20:06 UTC campaign on 2026-12-14 passed all 13 stages and 1080 measured batches (36 configurations per API, five processes, three samples). All error logs were empty and numerical results passed. The sum of stage durations was 49.86 s; median D3D12/Vulkan benchmark process durations were 3.76/3.96 s. All Vulkan staged and direct results report memory type 3 (host-visible, coherent and cached). Two-workspace delivery times, medians of process medians of the sample-wise sum of queue completion and CPU consumption, milliseconds:
+
+| Workload | D3D12 staged / direct | Vulkan staged / direct |
+|---|---:|---:|
+| Vector 65536 | 0.3340 / 0.3296 | 0.4191 / 0.3862 |
+| Vector 1048576 | 2.6836 / 2.6185 | 2.9791 / 2.6760 |
+| Vector 8388608 | 28.5760 / 26.1273 | 28.7875 / 26.6781 |
+| Matrix 128 square | 0.3490 / 0.3367 | 0.4478 / 0.4544 |
+| Matrix 512 square | 2.5058 / 2.4889 | 3.3153 / 3.3086 |
+| Matrix 1024 square | 9.6978 / 9.6569 | 15.6456 / 15.4494 |
+
+Largest direct vector queue medians are 16.3535/16.8788 ms and CPU consumption 9.7645/9.6983 ms. Vulkan direct delivery improves from 1298.0035 to 26.6781 ms. Host read payload throughput is approximately 27.5/27.7 GB/s; direct delivery payload throughput is 10.3/10.1 GB/s. The four-dispatch vector chain has 3 GiB of logical numerical operand reads and writes for 256 MiB of useful output, giving effective logical operand throughput of 197/191 GB/s over the queue completion interval. These are not DRAM-controller measurements. CPU consumption includes a host memcpy to the reference comparison array and is not a pure read-only bandwidth test. Eliminate unnecessary intermediate materializations before interpreting useful result throughput as a hardware bandwidth limit.
