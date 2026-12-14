@@ -722,14 +722,15 @@ void device::copy(buffer& source, buffer& destination) {
 
 void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> destination) {
     impl->require_recording();
+    if (source.size() != destination.size()) throw std::invalid_argument("copy size mismatch");
+    if (!source.size()) return;
     auto& s = *source.allocation().impl;
     auto& d = *destination.allocation().impl;
     if (s.storage.device != impl->device || d.storage.device != s.storage.device || &s == &d ||
-        source.size() != destination.size() || source.offset() % 4 || destination.offset() % 4 ||
+        source.offset() % 4 || destination.offset() % 4 ||
         source.size() % 4 || s.kind == gpu::memory::readback || d.kind == gpu::memory::upload ||
         s.host_mapped || d.host_mapped)
         throw std::invalid_argument("invalid copy");
-    if (!source.size()) return;
     s.use(impl->active->commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     d.use(impl->active->commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     const VkBufferCopy region{source.offset(), destination.offset(), source.size()};
@@ -748,7 +749,7 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
         throw std::invalid_argument("pipeline binding mismatch");
     const auto allocation = [](const Binding& b) -> buffer* {
         if constexpr (std::is_same_v<Binding, buffer*>) return b;
-        else return &b.allocation();
+        else return b.allocation_ptr();
     };
     const auto range_offset = [](const Binding& b) -> std::size_t {
         if constexpr (std::is_same_v<Binding, buffer*>) return 0;
@@ -817,7 +818,7 @@ void device::dispatch_indirect_impl(pipeline& kernel, buffer& arguments, std::sp
                                     std::span<const Binding> writes, gpu::constants constants) {
     const auto aliases = [&](const Binding& b) {
         if constexpr (std::is_same_v<Binding, buffer*>) return b == &arguments;
-        else return &b.allocation() == &arguments;
+        else return b.allocation_ptr() == &arguments;
     };
     auto& packet = *arguments.impl;
     if (packet.storage.device != impl->device || packet.usage != gpu::buffer_usage::indirect ||

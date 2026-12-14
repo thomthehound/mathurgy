@@ -9,10 +9,12 @@ namespace mathurgy::gpu {
 // unmoved through completion of every recorded use. No allocation or copy.
 template<class Buffer>
 class buffer_range {
-    Buffer* owner;
-    std::size_t start, length;
+    Buffer* owner = nullptr;
+    std::size_t start = 0, length = 0;
 
 public:
+    buffer_range() = default;
+
     explicit buffer_range(Buffer& allocation)
         : owner(&allocation), start(0), length(allocation.size()) {}
 
@@ -22,7 +24,11 @@ public:
             throw std::out_of_range("buffer range exceeds allocation");
     }
 
-    Buffer& allocation() const noexcept { return *owner; }
+    Buffer* allocation_ptr() const noexcept { return owner; }
+    Buffer& allocation() const {
+        if (!owner) throw std::invalid_argument("empty range has no allocation");
+        return *owner;
+    }
     std::size_t offset() const noexcept { return start; }
     std::size_t size() const noexcept { return length; }
 };
@@ -45,6 +51,8 @@ class buffer_view {
 public:
     using value_type = T;
 
+    buffer_view() = default;
+
     buffer_view(Buffer& allocation, std::size_t first, std::size_t count)
         : storage(make_range(allocation, first, count)) {}
 
@@ -54,6 +62,7 @@ public:
     buffer_view subview(std::size_t first, std::size_t count) const {
         if (first > size() || count > size() - first)
             throw std::out_of_range("typed subview exceeds view");
+        if (!size()) return *this;
         return {storage.allocation(), storage.offset() / sizeof(T) + first, count};
     }
 };

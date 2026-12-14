@@ -1,4 +1,5 @@
 #pragma once
+#include <mathurgy/gpu/storage.hpp>
 #include "gemm_cases.hpp"
 #include <mathurgy/gpu/view.hpp>
 #include <mathurgy/gpu/reduction.hpp>
@@ -186,19 +187,19 @@ void qualify_empty_matrices(Device& device, gpu::gemm_pipelines<Pipeline>& kerne
     ho.write(std::as_bytes(std::span(offsets)));
     auto o = device.allocate(ho.size(), memory::device);
     auto matrix = gpu::matrix<float>(storage, layout, start);
-    auto empty = gpu::view<float>(storage, 0, 0);
-    auto indices = gpu::view<std::uint32_t>(o, 0, 0);
+    auto empty = gpu::allocate<float>(device, 0, memory::device);
+    auto indices = gpu::allocate<std::uint32_t>(device, 0, memory::device);
     device.begin();
     device.copy(seed, storage);
     device.copy(ho, o);
-    gpu::gemm(device, kernels, gpu::matrix<float>(storage, {layout.rows, 0}),
-              gpu::matrix<float>(storage, {0, layout.cols}), matrix);
+    gpu::gemm(device, kernels, empty.matrix({layout.rows, 0}),
+              empty.matrix({0, layout.cols}), matrix);
     // These empty outputs must not bind any storage or modify the result.
-    gpu::gemm(device, kernels, gpu::matrix<float>(storage, {0, 3}),
-              gpu::matrix<float>(storage, {3, 0}), gpu::matrix<float>(storage, {0, 0}));
+    gpu::gemm(device, kernels, empty.matrix({0, 3}),
+              empty.matrix({3, 0}), empty.matrix({0, 0}));
     gpu::spmv(device, spmv, kernels.fill,
-              gpu::csr_view(3, gpu::view<std::uint32_t>(o, 0, 1), indices, empty),
-              gpu::view<float>(storage, 0, 3), empty);
+              gpu::csr_view(3, gpu::view<std::uint32_t>(o, 0, 1), indices.view(), empty.view()),
+              gpu::view<float>(storage, 0, 3), empty.view());
     device.copy(storage, readback);
     device.submit();
     auto expected = values;
@@ -211,7 +212,7 @@ void qualify_empty_matrices(Device& device, gpu::gemm_pipelines<Pipeline>& kerne
     device.copy(seed, storage);
     auto y = gpu::view<float>(storage, start, layout.rows);
     gpu::spmv(device, spmv, kernels.fill,
-              gpu::csr_view(0, gpu::view<std::uint32_t>(o, 0, offsets.size()), indices, empty), empty, y);
+              gpu::csr_view(0, gpu::view<std::uint32_t>(o, 0, offsets.size()), indices.view(), empty.view()), empty.view(), y);
     device.copy(storage, readback);
     device.submit();
     std::fill(expected.begin(), expected.end(), guard);

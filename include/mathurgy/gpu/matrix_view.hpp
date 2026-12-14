@@ -13,6 +13,10 @@ class matrix_view {
     row_major_layout shape;
 
 public:
+    explicit matrix_view(row_major_layout layout) : shape(layout) {
+        if (layout.span_size()) throw std::invalid_argument("nonempty matrix requires storage");
+    }
+
     matrix_view(Buffer& allocation, row_major_layout layout, std::size_t first = 0)
         : storage(allocation, first, layout.span_size()), shape(layout) {}
 

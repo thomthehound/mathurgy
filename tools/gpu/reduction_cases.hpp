@@ -165,7 +165,7 @@ void qualify_empty_reductions(Device& device, Pipeline& uint_sum, Pipeline& fp32
     auto zero_upload = device.allocate(sizeof(gpu::groups), memory::upload);
     full_upload.write(std::as_bytes(std::span(full)));
     zero_upload.write(std::as_bytes(std::span(disabled)));
-    auto empty = gpu::view<float>(data, 0, 0);
+    const gpu::buffer_view<float, decltype(data)> empty;
     gpu::sum32 sum(device, 0);
     device.begin();
     device.copy(seed, data);

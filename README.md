@@ -108,7 +108,7 @@ mathurgy::gpu::copy(device, upload.view(), resident.view());
 device.submit();
 ```
 
-A typed allocation owns one native buffer. `view(first, count)` and `matrix(layout, first)` borrow it without allocating or copying. Native allocation and copy alignment requirements still apply, and upload/readback spans cover the complete allocation. Use `native()` for native operations such as host publication. Empty logical views can borrow nonempty storage; zero-byte native allocations are not supported.
+A nonempty typed allocation owns one native buffer. `view(first, count)` and `matrix(layout, first)` borrow it without allocating or copying. Native allocation and copy alignment requirements still apply, and upload/readback spans cover the complete allocation. Use `native()` for native operations such as host publication. Zero-element typed allocations and empty typed views need no native storage; native placement applies only to nonempty allocations. `native()` requires backing storage. Empty copies record no commands; empty views cannot be bound to kernels. Native byte allocations remain nonempty.
 
 FP32 GEMM derives contraction dimensions from matrix views. Row-major layouts default to compact storage; explicit row pitches, element offsets and input transposition are supported directly. The pipeline collection selects the compact specialization when applicable.
 

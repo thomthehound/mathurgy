@@ -1,6 +1,7 @@
 #pragma once
 #include <mathurgy/gpu/matrix_view.hpp>
 #include <limits>
+#include <optional>
 #include <span>
 #include <utility>
 
@@ -11,7 +12,7 @@ namespace mathurgy::gpu {
 template<class T, class Buffer>
 class typed_buffer {
     static_assert(std::is_trivially_copyable_v<T> && !std::is_const_v<T> && !std::is_volatile_v<T>);
-    Buffer storage;
+    std::optional<Buffer> storage;
 
     static std::size_t byte_count(std::size_t count) {
         if (count > (std::numeric_limits<std::size_t>::max)() / sizeof(T))
@@ -21,23 +22,34 @@ class typed_buffer {
 
 public:
     template<class Device, class... Args>
-    explicit typed_buffer(Device& device, std::size_t count, memory kind, Args&&... args)
-        : storage(device.allocate(byte_count(count), kind, std::forward<Args>(args)...)) {}
+    explicit typed_buffer(Device& device, std::size_t count, memory kind, Args&&... args) {
+        if (count) storage.emplace(device.allocate(byte_count(count), kind, std::forward<Args>(args)...));
+    }
 
-    std::size_t size() const noexcept { return storage.size() / sizeof(T); }
-    Buffer& native() noexcept { return storage; }
+    std::size_t size() const noexcept { return storage ? storage->size() / sizeof(T) : 0; }
+    Buffer& native() { return storage.value(); }
 
     buffer_view<T, Buffer> view(std::size_t first, std::size_t count) {
-        return {storage, first, count};
+        if (storage) return {*storage, first, count};
+        if (first || count) throw std::out_of_range("typed view exceeds allocation");
+        return {};
     }
     buffer_view<T, Buffer> view() { return view(0, size()); }
 
     matrix_view<T, Buffer> matrix(row_major_layout layout, std::size_t first = 0) {
-        return {storage, layout, first};
+        if (storage) return {*storage, layout, first};
+        if (first) throw std::out_of_range("matrix offset exceeds allocation");
+        return matrix_view<T, Buffer>(layout);
     }
 
-    void write(std::span<const T> values) { storage.write(std::as_bytes(values)); }
-    void read(std::span<T> values) const { storage.read(std::as_writable_bytes(values)); }
+    void write(std::span<const T> values) {
+        if (storage) storage->write(std::as_bytes(values));
+        else if (!values.empty()) throw std::invalid_argument("upload size mismatch");
+    }
+    void read(std::span<T> values) const {
+        if (storage) storage->read(std::as_writable_bytes(values));
+        else if (!values.empty()) throw std::invalid_argument("readback size mismatch");
+    }
 };
 
 template<class T, class Device, class... Args>

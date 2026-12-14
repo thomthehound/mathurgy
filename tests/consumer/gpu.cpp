@@ -96,17 +96,25 @@ int main(int argc, char** argv) {
 
         // The empty domain overwrites a nonzero resident scalar with the sum identity.
         const std::array<std::uint32_t, 2> empty_offsets{0, 0};
+        auto empty_upload = gpu::allocate<float>(device, 0, memory::upload);
+        auto empty = gpu::allocate<float>(device, 0, memory::device);
+        auto empty_readback = gpu::allocate<float>(device, 0, memory::readback);
+        empty_upload.write({});
+        if (empty.size() || empty.view().size()) throw std::runtime_error("nonempty zero allocation");
         auto he = upload(empty_offsets);
         auto de = gpu::allocate<std::uint32_t>(device, he.size(), memory::device);
         auto read_seed = gpu::allocate<float>(device, 1, memory::readback);
         device.begin();
         gpu::copy(device, he.view(), de.view());
+        gpu::copy(device, empty_upload.view(), empty.view());
+        gpu::copy(device, empty.view(), empty_readback.view());
         gpu::fill32(device, segmented.fill, total.view(), 12345.f);
         gpu::copy(device, total.view(), read_seed.view());
-        gpu::segmented_sum(device, segmented, dc.view(0, 0),
+        gpu::segmented_sum(device, segmented, empty.view(),
             de.view(), total.view());
         gpu::copy(device, total.view(), read_total.view());
         device.submit();
+        empty_readback.read({});
         read_total.read(observed);
         std::array<float, 1> seed{};
         read_seed.read(seed);
@@ -116,7 +124,7 @@ int main(int argc, char** argv) {
         gpu::sum32 empty_sum(device, 0);
         device.begin();
         gpu::fill32(device, fill, total.view(), 12345.f);
-        empty_sum.record(cg.reduce, fill, dc.view(0, 0), total.view());
+        empty_sum.record(cg.reduce, fill, empty.view().subview(0, 0), total.view());
         gpu::copy(device, total.view(), read_total.view());
         device.submit();
         read_total.read(observed);

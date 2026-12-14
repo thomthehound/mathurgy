@@ -435,14 +435,15 @@ void device::copy(buffer& source, buffer& destination) {
 
 void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> destination) {
     impl->require_recording();
+    if (source.size() != destination.size()) throw std::invalid_argument("copy size mismatch");
+    if (!source.size()) return;
     auto& s = *source.allocation().impl;
     auto& d = *destination.allocation().impl;
     if (s.owner != impl->device.Get() || d.owner != s.owner || &s == &d ||
-        source.size() != destination.size() || source.offset() % 4 || destination.offset() % 4 ||
+        source.offset() % 4 || destination.offset() % 4 ||
         source.size() % 4 || s.kind == gpu::memory::readback || d.kind == gpu::memory::upload ||
         s.host_mapped || d.host_mapped)
         throw std::invalid_argument("invalid copy");
-    if (!source.size()) return;
     if (s.kind != gpu::memory::upload) s.transition(impl->active->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_SOURCE);
     if (d.kind != gpu::memory::readback) d.transition(impl->active->commands.Get(), impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_DEST);
     impl->active->commands->CopyBufferRegion(d.resource.Get(), destination.offset(), s.resource.Get(), source.offset(), source.size());
@@ -458,7 +459,7 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
         throw std::invalid_argument("pipeline binding mismatch");
     const auto allocation = [](const Binding& b) -> buffer* {
         if constexpr (std::is_same_v<Binding, buffer*>) return b;
-        else return &b.allocation();
+        else return b.allocation_ptr();
     };
     const auto range_offset = [](const Binding& b) -> std::size_t {
         if constexpr (std::is_same_v<Binding, buffer*>) return 0;
@@ -529,7 +530,7 @@ void device::dispatch_indirect_impl(pipeline& kernel, buffer& arguments, std::sp
                                     std::span<const Binding> writes, gpu::constants constants) {
     const auto aliases = [&](const Binding& b) {
         if constexpr (std::is_same_v<Binding, buffer*>) return b == &arguments;
-        else return &b.allocation() == &arguments;
+        else return b.allocation_ptr() == &arguments;
     };
     auto& packet = *arguments.impl;
     if (packet.owner != impl->device.Get() || packet.usage != gpu::buffer_usage::indirect ||
