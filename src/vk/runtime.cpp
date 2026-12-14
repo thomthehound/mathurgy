@@ -245,17 +245,12 @@ unsigned buffer::memory_type_index() const noexcept { return impl->storage.memor
 struct pipeline::implementation {
     VkDevice owner{};
     gpu::bindings layout{};
-    VkDescriptorSetLayout descriptors{};
     VkPipelineLayout pipeline_layout{};
     VkShaderModule module{};
     VkPipeline state{};
-    std::vector<VkDescriptorBufferInfo> buffers;
-    std::vector<VkWriteDescriptorSet> writes;
     ~implementation() {
         if (state) vkDestroyPipeline(owner, state, nullptr);
         if (module) vkDestroyShaderModule(owner, module, nullptr);
-        if (pipeline_layout) vkDestroyPipelineLayout(owner, pipeline_layout, nullptr);
-        if (descriptors) vkDestroyDescriptorSetLayout(owner, descriptors, nullptr);
     }
 };
 pipeline::pipeline(std::unique_ptr<implementation> value) : impl(std::move(value)) {}
@@ -304,17 +299,38 @@ struct device::implementation {
         barriers.clear();
     }
     bool recording = false;
+    struct native_layout {
+        VkDevice owner;
+        unsigned count, words;
+        VkDescriptorSetLayout descriptors{};
+        VkPipelineLayout layout{};
+        native_layout(VkDevice device, unsigned bindings, unsigned parameters)
+            : owner(device), count(bindings), words(parameters) {}
+        ~native_layout() {
+            if (layout) vkDestroyPipelineLayout(owner, layout, nullptr);
+            if (descriptors) vkDestroyDescriptorSetLayout(owner, descriptors, nullptr);
+        }
+    };
+    std::vector<std::unique_ptr<native_layout>> layouts;
+    VkPipeline bound_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout bound_layout = VK_NULL_HANDLE;
+    std::vector<VkDescriptorBufferInfo> bound_buffers;
+    std::vector<VkWriteDescriptorSet> changed_bindings;
     bool cooperative = false;
+    bool subgroup_arithmetic = false;
+    unsigned subgroup_min = 0, subgroup_max = 0;
     wide_arithmetic wide{};
 
     ~implementation() {
         if (!device) return;
         if (submitted > completed) vkDeviceWaitIdle(device);
         contexts.clear();
+        layouts.clear();
         vkDestroyDevice(device, nullptr);
     }
 
-    void initialize(unsigned index, unsigned in_flight, matrix_arithmetic matrix, wide_arithmetic requested) {
+    void initialize(unsigned index, unsigned in_flight, matrix_arithmetic matrix, wide_arithmetic requested,
+                    shader_memory memory_model) {
         wide = requested;
         cooperative = matrix != matrix_arithmetic::none;
         if (!in_flight) throw std::invalid_argument("invalid recording context count");
@@ -327,8 +343,15 @@ struct device::implementation {
             throw std::runtime_error("VK_KHR_push_descriptor required on Vulkan 1.3");
         VkPhysicalDevicePushDescriptorPropertiesKHR push_limits{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
         VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+        VkPhysicalDeviceVulkan13Properties limits13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
+        subgroup.pNext = &limits13;
+        push_limits.pNext = &subgroup;
         properties.pNext = &push_limits;
         vkGetPhysicalDeviceProperties2(adapter, &properties);
+        constexpr auto subgroup_ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+        subgroup_arithmetic = (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
+                              (subgroup.supportedOperations & subgroup_ops) == subgroup_ops;
         if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) throw std::runtime_error("physical adapter required");
         std::cout << "Vulkan adapter: " << props.deviceName << ", vendor " << props.vendorID
                   << ", device " << props.deviceID << ", driver " << props.driverVersion
@@ -341,6 +364,8 @@ struct device::implementation {
                                   props.limits.maxDescriptorSetStorageBuffers,
                                   props.limits.maxPerStageResources, push_limits.maxPushDescriptors});
         barriers.reserve(std::max<std::size_t>(2, std::size_t(binding_limit) + 1));
+        bound_buffers.resize(binding_limit);
+        changed_bindings.reserve(binding_limit);
         uint32_t count{};
         vkGetPhysicalDeviceQueueFamilyProperties(adapter, &count, nullptr);
         std::vector<VkQueueFamilyProperties> families(count);
@@ -377,8 +402,32 @@ struct device::implementation {
         VkPhysicalDeviceVulkan12Features enabled12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
         VkPhysicalDeviceVulkan13Features enabled13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
         enabled13.synchronization2 = VK_TRUE;
-        info.pNext = core_push ? static_cast<const void*>(&enabled14) : &enabled13;
-        if (core_push) enabled14.pNext = &enabled13;
+        VkPhysicalDeviceVulkan13Features subgroup_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        VkPhysicalDeviceFeatures2 available_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        available_features.pNext = &subgroup_features;
+        vkGetPhysicalDeviceFeatures2(adapter, &available_features);
+        if (subgroup_features.subgroupSizeControl && subgroup_features.computeFullSubgroups &&
+            (limits13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT)) {
+            enabled13.subgroupSizeControl = VK_TRUE;
+            enabled13.computeFullSubgroups = VK_TRUE;
+            subgroup_min = limits13.minSubgroupSize;
+            subgroup_max = limits13.maxSubgroupSize;
+        }
+        if (memory_model == shader_memory::device_scope) {
+            VkPhysicalDeviceVulkan12Features available12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+            VkPhysicalDeviceFeatures2 available{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            available.pNext = &available12;
+            vkGetPhysicalDeviceFeatures2(adapter, &available);
+            if (!available12.vulkanMemoryModel || !available12.vulkanMemoryModelDeviceScope)
+                throw std::runtime_error("device-scope shader memory model unavailable");
+            enabled12.vulkanMemoryModel = VK_TRUE;
+            enabled12.vulkanMemoryModelDeviceScope = VK_TRUE;
+        }
+        enabled12.pNext = &enabled13;
+        void* shader_features = memory_model == shader_memory::device_scope ?
+            static_cast<void*>(&enabled12) : &enabled13;
+        info.pNext = core_push ? static_cast<const void*>(&enabled14) : shader_features;
+        if (core_push) enabled14.pNext = shader_features;
         VkPhysicalDeviceCooperativeMatrixFeaturesKHR enabled_matrix{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
         if (cooperative) {
             const bool fp16 = matrix == matrix_arithmetic::fp16;
@@ -393,19 +442,15 @@ struct device::implementation {
             available12.pNext = &available13;
             available13.pNext = &available_matrix;
             vkGetPhysicalDeviceFeatures2(adapter, &available);
-            VkPhysicalDeviceVulkan13Properties limits13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
             VkPhysicalDeviceCooperativeMatrixPropertiesKHR matrix_limits{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR};
             VkPhysicalDeviceProperties2 limits{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-            limits.pNext = &limits13;
-            limits13.pNext = &matrix_limits;
+            limits.pNext = &matrix_limits;
             vkGetPhysicalDeviceProperties2(adapter, &limits);
             if ((fp16 ? (!available11.storageBuffer16BitAccess || !available12.shaderFloat16)
                       : (!available12.storageBuffer8BitAccess || !available12.shaderInt8)) ||
-                !available12.vulkanMemoryModel || !available13.subgroupSizeControl ||
-                !available13.computeFullSubgroups || !available_matrix.cooperativeMatrix ||
-                !(limits13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) ||
+                !available12.vulkanMemoryModel || !available_matrix.cooperativeMatrix ||
                 !(matrix_limits.cooperativeMatrixSupportedStages & VK_SHADER_STAGE_COMPUTE_BIT) ||
-                limits13.minSubgroupSize > 32 || limits13.maxSubgroupSize < 32)
+                subgroup_min > 32 || subgroup_max < 32)
                 throw std::runtime_error("cooperative matrix execution prerequisites unavailable");
             const auto configurations = matrix_configurations(api.handle, adapter);
             const auto operand = fp16 ? VK_COMPONENT_TYPE_FLOAT16_KHR : VK_COMPONENT_TYPE_SINT8_KHR;
@@ -425,8 +470,6 @@ struct device::implementation {
                 enabled12.shaderInt8 = VK_TRUE;
             }
             enabled12.vulkanMemoryModel = VK_TRUE;
-            enabled13.subgroupSizeControl = VK_TRUE;
-            enabled13.computeFullSubgroups = VK_TRUE;
             enabled_matrix.cooperativeMatrix = VK_TRUE;
             enabled11.pNext = &enabled12;
             enabled12.pNext = &enabled13;
@@ -460,9 +503,7 @@ struct device::implementation {
         }
     }
     context& pending(std::uint64_t submission) const {
-        for (const auto& ctx : contexts)
-            if (ctx->submission == submission) return *ctx;
-        throw std::logic_error("submission context unavailable");
+        return *contexts[(submission - 1) % contexts.size()];
     }
     void require_recording() const {
         if (!recording) throw std::logic_error("no active recording");
@@ -575,9 +616,10 @@ void report_capabilities(unsigned index) {
                   << ", saturating " << c.saturatingAccumulation << '\n';
 }
 
-device::device(unsigned adapter, unsigned in_flight, matrix_arithmetic matrix, wide_arithmetic wide)
+device::device(unsigned adapter, unsigned in_flight, matrix_arithmetic matrix, wide_arithmetic wide,
+               shader_memory memory_model)
     : impl(std::make_unique<implementation>()) {
-    impl->initialize(adapter, in_flight, matrix, wide);
+    impl->initialize(adapter, in_flight, matrix, wide, memory_model);
 }
 device::~device() = default;
 
@@ -599,7 +641,7 @@ buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage p
         flags = staging_flags;
     }
     if (purpose == gpu::buffer_usage::indirect) usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
-    const VkMemoryPropertyFlags preferred = kind == gpu::memory::readback ?
+    const VkMemoryPropertyFlags preferred = kind == gpu::memory::readback || kind == gpu::memory::host_visible ?
         VK_MEMORY_PROPERTY_HOST_CACHED_BIT : 0;
     result->storage.allocate(impl->memory_properties, bytes, usage, flags, memory_type, preferred);
     return buffer(std::move(result));
@@ -644,8 +686,8 @@ std::vector<buffer> device::allocate_group(std::span<const std::size_t> sizes,
 }
 
 pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings layout, unsigned subgroup_size) {
-    if (subgroup_size && (!impl->cooperative || subgroup_size != 32))
-        throw std::invalid_argument("requested subgroup size not enabled");
+    if (subgroup_size && !supports_subgroup_size(subgroup_size))
+        throw std::invalid_argument("requested full subgroup size not enabled");
     if (!layout.parameter_words || layout.parameter_words > impl->parameter_limit)
         throw std::invalid_argument("invalid push constant count");
     if (!layout.writes || layout.reads > impl->binding_limit ||
@@ -655,25 +697,33 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
     result->owner = impl->device;
     result->layout = layout;
     const unsigned count = layout.reads + layout.writes;
-    std::vector<VkDescriptorSetLayoutBinding> bindings(count);
-    for (unsigned i = 0; i < count; ++i) {
-        bindings[i].binding = i;
-        bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        bindings[i].descriptorCount = 1;
-        bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-    }
-    VkDescriptorSetLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layout_info.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-    layout_info.bindingCount = count;
-    layout_info.pBindings = bindings.data();
-    check(vkCreateDescriptorSetLayout(impl->device, &layout_info, nullptr, &result->descriptors), "vkCreateDescriptorSetLayout");
-    VkPipelineLayoutCreateInfo pipeline_layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pipeline_layout_info.setLayoutCount = 1;
-    pipeline_layout_info.pSetLayouts = &result->descriptors;
-    const VkPushConstantRange parameters{VK_SHADER_STAGE_COMPUTE_BIT, 0, layout.parameter_words * static_cast<std::uint32_t>(sizeof(std::uint32_t))};
-    pipeline_layout_info.pushConstantRangeCount = 1;
-    pipeline_layout_info.pPushConstantRanges = &parameters;
-    check(vkCreatePipelineLayout(impl->device, &pipeline_layout_info, nullptr, &result->pipeline_layout), "vkCreatePipelineLayout");
+    auto found = std::find_if(impl->layouts.begin(),impl->layouts.end(),[&](const auto& entry) {
+        return entry->count == count && entry->words == layout.parameter_words;
+    });
+    if (found == impl->layouts.end()) {
+        auto entry = std::make_unique<implementation::native_layout>(impl->device, count, layout.parameter_words);
+        std::vector<VkDescriptorSetLayoutBinding> bindings(count);
+        for (unsigned i = 0; i < count; ++i) {
+            bindings[i].binding = i;
+            bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            bindings[i].descriptorCount = 1;
+            bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        }
+        VkDescriptorSetLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        layout_info.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+        layout_info.bindingCount = count;
+        layout_info.pBindings = bindings.data();
+        check(vkCreateDescriptorSetLayout(impl->device, &layout_info, nullptr, &entry->descriptors), "vkCreateDescriptorSetLayout");
+        VkPipelineLayoutCreateInfo pipeline_layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pipeline_layout_info.setLayoutCount = 1;
+        pipeline_layout_info.pSetLayouts = &entry->descriptors;
+        const VkPushConstantRange parameters{VK_SHADER_STAGE_COMPUTE_BIT, 0, layout.parameter_words * static_cast<std::uint32_t>(sizeof(std::uint32_t))};
+        pipeline_layout_info.pushConstantRangeCount = 1;
+        pipeline_layout_info.pPushConstantRanges = &parameters;
+        check(vkCreatePipelineLayout(impl->device, &pipeline_layout_info, nullptr, &entry->layout), "vkCreatePipelineLayout");
+        result->pipeline_layout = entry->layout;
+        impl->layouts.push_back(std::move(entry));
+    } else result->pipeline_layout = (*found)->layout;
     if (shader.empty() || shader.size() % sizeof(uint32_t) != 0) throw std::runtime_error("invalid SPIR-V size");
     std::vector<uint32_t> words(shader.size() / sizeof(uint32_t));
     std::memcpy(words.data(), shader.data(), shader.size());
@@ -697,21 +747,13 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
           "vkCreateComputePipelines");
     vkDestroyShaderModule(impl->device, result->module, nullptr);
     result->module = VK_NULL_HANDLE;
-    result->buffers.resize(count);
-    result->writes.resize(count);
-    for (unsigned i = 0; i < count; ++i) {
-        auto& write = result->writes[i];
-        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstBinding = i;
-        write.descriptorCount = 1;
-        write.descriptorType = bindings[i].descriptorType;
-        write.pBufferInfo = &result->buffers[i];
-    }
     return pipeline(std::move(result));
 }
 
 pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& shaders) {
     const auto spec = gpu::specification(id);
+    if (spec.family == gpu::kernel_family::subgroup && !supports_subgroup_arithmetic())
+        throw std::invalid_argument("kernel requires subgroup arithmetic");
     if (spec.family == gpu::kernel_family::dxil)
         throw std::invalid_argument("kernel unavailable on Vulkan");
     if (((id == gpu::kernel::gemm_significand_int64 || id == gpu::kernel::gemm_significand_int64_blocked ||
@@ -724,11 +766,10 @@ pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& sh
 
 bool device::try_begin(bool timed) {
     if (impl->recording) throw std::logic_error("recording already active");
-    // Queue completion is ordered; only the oldest context needs a fence query.
-    auto it = std::min_element(impl->contexts.begin(), impl->contexts.end(),
-        [](const auto& a, const auto& b) { return a->submission < b->submission; });
-    if ((*it)->submission && !ready((*it)->submission)) return false;
-    impl->active = it->get();
+    // Submission order assigns contexts cyclically; the next context is the oldest.
+    auto& ctx = *impl->contexts[impl->submitted % impl->contexts.size()];
+    if (ctx.submission && !ready(ctx.submission)) return false;
+    impl->active = &ctx;
     if (timed && !impl->active->timestamps) {
         if (!impl->timestamp_bits || !(impl->timestamp_period > 0))
             throw std::runtime_error("queue timestamps unavailable");
@@ -741,6 +782,8 @@ bool device::try_begin(bool timed) {
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     check(vkBeginCommandBuffer(impl->active->commands, &begin), "vkBeginCommandBuffer");
+    impl->bound_pipeline = VK_NULL_HANDLE;
+    impl->bound_layout = VK_NULL_HANDLE;
     impl->recording = true;
     impl->active->timed = timed;
     if (timed) {
@@ -764,6 +807,11 @@ double device::elapsed_ms() const {
     if (impl->timestamp_bits < 64)
         ticks &= (uint64_t{1} << impl->timestamp_bits) - 1;
     return double(ticks) * impl->timestamp_period / 1e6;
+}
+
+bool device::supports_subgroup_arithmetic() const noexcept { return impl->subgroup_arithmetic; }
+bool device::supports_subgroup_size(unsigned size) const noexcept {
+    return size && !(size & (size - 1)) && size >= impl->subgroup_min && size <= impl->subgroup_max;
 }
 
 std::size_t device::storage_alignment() const noexcept {
@@ -834,6 +882,8 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
             throw std::invalid_argument("aliased writable allocation");
     }
     auto& p = *kernel.impl;
+    const bool new_layout = impl->bound_layout != p.pipeline_layout;
+    impl->changed_bindings.clear();
     unsigned slot = 0;
     const auto bind = [&](const Binding& b, VkAccessFlags2 access) {
         auto& x = *allocation(b)->impl;
@@ -842,15 +892,33 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
             else return b.size();
         }();
         x.use(impl->barriers, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, access);
-        p.buffers[slot++] = {x.storage.handle, range_offset(b), bytes};
+        auto& previous = impl->bound_buffers[slot];
+        const auto offset = range_offset(b);
+        if (new_layout || previous.buffer != x.storage.handle ||
+            previous.offset != offset || previous.range != bytes) {
+            previous = {x.storage.handle, offset, bytes};
+            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            write.dstBinding = slot;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            write.pBufferInfo = &previous;
+            impl->changed_bindings.push_back(write);
+        }
+        ++slot;
     };
     for (const auto& b : reads) bind(b, VK_ACCESS_2_SHADER_READ_BIT);
     for (const auto& b : writes) bind(b, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
     if (arguments) arguments->impl->use(impl->barriers, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
     impl->flush_barriers();
-    vkCmdBindPipeline(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.state);
-    impl->push_descriptors(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline_layout,
-                           0, static_cast<uint32_t>(p.writes.size()), p.writes.data());
+    if (impl->bound_pipeline != p.state) {
+        vkCmdBindPipeline(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.state);
+        impl->bound_pipeline = p.state;
+    }
+    if (!impl->changed_bindings.empty()) {
+        impl->push_descriptors(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline_layout, 0,
+                               static_cast<uint32_t>(impl->changed_bindings.size()), impl->changed_bindings.data());
+        impl->bound_layout = p.pipeline_layout;
+    }
     vkCmdPushConstants(impl->active->commands, p.pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
                        0, static_cast<std::uint32_t>(constants.size() * sizeof(std::uint32_t)), constants.begin());
 }

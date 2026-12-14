@@ -1,0 +1,35 @@
+#version 460
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_GOOGLE_include_directive : require
+#pragma use_vulkan_memory_model
+#define MATHURGY_GLSL
+#define asuint floatBitsToUint
+#define asfloat uintBitsToFloat
+#define groupshared shared
+#define GroupMemoryBarrierWithGroupSync() barrier()
+layout(local_size_x=128) in;
+layout(set=0,binding=0,std430) readonly buffer Direction { float direction[]; };
+#ifdef MATHURGY_PRECONDITIONED
+layout(set=0,binding=1,std430) readonly buffer Inverse { float inverse_diagonal[]; };
+layout(set=0,binding=2,std430) buffer Solution { float solution[]; };
+layout(set=0,binding=3,std430) buffer Residual { float residual[]; };
+layout(set=0,binding=4,std430) buffer Product { float product[]; };
+layout(set=0,binding=5,std430) devicecoherent buffer Partials { float residual_partials[]; };
+layout(set=0,binding=6,std430) devicecoherent buffer State { uint state[]; };
+layout(set=0,binding=7,std430) writeonly buffer UpdateArgs { uint update_args[]; };
+layout(set=0,binding=8,std430) devicecoherent buffer Arrivals { uint arrivals[]; };
+#else
+layout(set=0,binding=1,std430) readonly buffer Product { float product[]; };
+layout(set=0,binding=2,std430) buffer Solution { float solution[]; };
+layout(set=0,binding=3,std430) buffer Residual { float residual[]; };
+layout(set=0,binding=4,std430) devicecoherent buffer Partials { float residual_partials[]; };
+layout(set=0,binding=5,std430) devicecoherent buffer State { uint state[]; };
+layout(set=0,binding=6,std430) writeonly buffer UpdateArgs { uint update_args[]; };
+layout(set=0,binding=7,std430) devicecoherent buffer Arrivals { uint arrivals[]; };
+#endif
+layout(push_constant) uniform Parameters { uint count, tiles; float tolerance_squared; uint padding; };
+#include "residual_shared.h"
+void main()
+{
+    residual_step(gl_WorkGroupID.x,gl_LocalInvocationIndex);
+}

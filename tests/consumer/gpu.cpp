@@ -9,6 +9,8 @@
 #include <mathurgy/gpu/conjugate_gradient.hpp>
 #include <mathurgy/gpu/direct_solve.hpp>
 #include <mathurgy/gpu/reduction.hpp>
+#include <mathurgy/gpu/sliced_csr.hpp>
+#include <mathurgy/gpu/indexed.hpp>
 #include <array>
 #include <charconv>
 #include <iostream>
@@ -227,6 +229,56 @@ int main(int argc, char** argv) {
             state[0].iterations != 1 || state[0].residual_squared != 0 || observed[0] != 0)
             throw std::runtime_error("installed GPU CG mismatch");
         std::cout << "Installed GPU consumer: exact resident CG with guarded CSR and solution views passed\n";
+
+        // Compose prepared sparse multiplication, a fused vector expression
+        // and destination-owned aggregation over the solved resident vector.
+        const gpu::sliced_csr_topology topology(n,n,offsets,columns);
+        gpu::sliced_csr_storage staged_topology(device,topology,memory::upload);
+        gpu::sliced_csr_storage resident_topology(device,topology,memory::device);
+        auto packed = gpu::allocate<float>(device,topology.packed_slots(),memory::device);
+        auto product = gpu::allocate<float>(device,n,memory::device);
+        auto contribution = gpu::allocate<float>(device,n,memory::device);
+        auto pack_values = device.create_pipeline(gpu::kernel::csr_pack_sliced_tiled,argv[1]);
+        auto sliced_spmv = device.create_pipeline(gpu::kernel::csr_spmv_sliced,argv[1]);
+        auto fused = device.create_pipeline(gpu::kernel::vector_combine_add_fp32,argv[1]);
+        auto gather = device.create_pipeline(gpu::kernel::indexed_gather_fp32,argv[1]);
+        auto finish = device.create_pipeline(gpu::kernel::indexed_finish_fp32,argv[1]);
+
+        constexpr unsigned destinations = 6;
+        std::vector<std::uint32_t> keys(n), incidence(n), boundaries(destinations+1);
+        std::array<float,destinations> aggregate_reference{}, aggregate_observed{};
+        for (unsigned i=0;i<n;++i) {
+            keys[i]=i%5;
+            aggregate_reference[keys[i]]+=3.f*solution[i];
+        }
+        gpu::prepare_indexed(keys,boundaries,incidence);
+        std::vector<std::uint32_t> tiles(gpu::indexed_tile_count(boundaries)+1),
+                                   destination_tiles(boundaries.size());
+        gpu::prepare_indexed_tiles(boundaries,tiles,destination_tiles);
+        auto ht=upload(tiles), hi=upload(incidence), hdt=upload(destination_tiles);
+        auto tile_offsets=gpu::allocate<std::uint32_t>(device,ht.size(),memory::device);
+        auto incidence_storage=gpu::allocate<std::uint32_t>(device,hi.size(),memory::device);
+        auto destination_tile_storage=gpu::allocate<std::uint32_t>(device,hdt.size(),memory::device);
+        auto partial=gpu::allocate<float>(device,tiles.size()-1,memory::device);
+        auto aggregate=gpu::allocate<float>(device,destinations,memory::device);
+        auto read_aggregate=gpu::allocate<float>(device,destinations,memory::readback);
+        device.begin();
+        resident_topology.record_copy_from(device,staged_topology);
+        resident_topology.record_pack_values<true>(device,pack_values,matrix.offsets(),matrix.values(),packed.view());
+        resident_topology.record_spmv(device,sliced_spmv,fill,packed.view(),dx.view(start,n),product.view());
+        gpu::axpby_add(device,fused,2.f,product.view(),-1.f,rhs_view,dx.view(start,n),contribution.view());
+        gpu::copy(device,ht.view(),tile_offsets.view());
+        gpu::copy(device,hi.view(),incidence_storage.view());
+        gpu::copy(device,hdt.view(),destination_tile_storage.view());
+        gpu::indexed_reduce_tiled(device,gather,finish,fill,gpu::indexed_operation::sum,
+            contribution.view(),incidence_storage.view(),tile_offsets.view(),destination_tile_storage.view(),
+            partial.view(),aggregate.view());
+        gpu::copy(device,aggregate.view(),read_aggregate.view());
+        device.submit();
+        read_aggregate.read(aggregate_observed);
+        if (aggregate_observed!=aggregate_reference)
+            throw std::runtime_error("installed sparse composition mismatch");
+        std::cout << "Installed GPU consumer: prepared sparse/fused/indexed composition passed\n";
 
         // A lower-triangle SPD input and two independently pitched RHS columns.
         const std::array<float,5> spd{4.f,12345.f,12345.f,2.f,5.f};

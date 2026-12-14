@@ -5,16 +5,27 @@
 [[vk::binding(4, 0)]] RWStructuredBuffer<float> output_values : register(u0);
 [[vk::push_constant]] cbuffer Dimensions
 {
-    uint cols, rhs_pitch, output_pitch, padding;
+    uint cols, rhs_pitch, output_pitch, rows;
+#ifdef MATHURGY_SPMM_PACKED
+    uint row_shift, padding0, padding1, padding2;
+#endif
 };
 
 [shader("compute")]
 [numthreads(128, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
+#ifdef MATHURGY_SPMM_PACKED
+    // The host selects the power-of-two row width; no dynamic division.
+    uint row = id.y * (128u >> row_shift) + (id.x >> row_shift);
+    uint col = id.x & ((1u << row_shift) - 1);
+    if (row >= rows || col >= cols) return;
+    uint other = col + (1u << row_shift);
+#else
     uint col = id.x / 128 * 256 + id.x % 128, row = id.y;
     if (col >= cols) return;
     uint other = col + 128;
+#endif
     float sum = 0, second = 0;
     uint first = offsets[row], last = offsets[row + 1];
     for (uint i = first; i < last; ++i)

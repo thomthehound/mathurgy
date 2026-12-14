@@ -22,12 +22,17 @@
 #include "banded_dot_cases.hpp"
 #include "dot_benchmark.hpp"
 #include "foundation_benchmark.hpp"
+#include "sparse_lifecycle.hpp"
+#include "provisioned_execution.hpp"
+#include "inflight_execution.hpp"
 #include "sort_cases.hpp"
 #include "sparse_cases.hpp"
 #include "csr_transpose_cases.hpp"
 #include "run_cases.hpp"
 #include "indirect_cases.hpp"
+#include "completion_cases.hpp"
 #include "reduce_by_key_cases.hpp"
+#include "indexed_cases.hpp"
 #include "energy_cases.hpp"
 #include "matrix_cases.hpp"
 #include "integer_matrix_cases.hpp"
@@ -38,6 +43,49 @@ int main(int argc, char** argv) {
     using namespace mathurgy;
     using namespace mathurgy::qualification;
     try {
+        if (argc == 4 && (std::string_view(argv[1]) == "--curvature" ||
+                          std::string_view(argv[1]) == "--bench-curvature" ||
+                          std::string_view(argv[1]) == "--bench-curvature-closeout")) {
+            vk::device device(adapter_index(argv[3]), 1, vk::matrix_arithmetic::none, {}, vk::shader_memory::device_scope);
+            const std::filesystem::path shaders(argv[2]);
+            auto cg_curvature=device.create_pipeline(read_shader(shaders / "cg_curvature.spv"),{4,5});
+            auto pcg_curvature=device.create_pipeline(read_shader(shaders / "pcg_curvature.spv"),{4,5});
+            auto cg_residual=device.create_pipeline(read_shader(shaders / "cg_residual.spv"),{2,6});
+            auto pcg_residual=device.create_pipeline(read_shader(shaders / "pcg_residual.spv"),{2,7});
+            auto direction=device.create_pipeline(read_shader(shaders / "cg_completion_direction.spv"),{2,2});
+            using Completion = gpu::cg_completion_pipelines<decltype(cg_curvature)>;
+            const Completion cg_partial{cg_curvature,std::nullopt}, pcg_partial{pcg_curvature,std::nullopt};
+            const Completion cg_completion{cg_curvature,gpu::cg_residual_completion{cg_residual,direction}};
+            const Completion pcg_completion{pcg_curvature,gpu::cg_residual_completion{pcg_residual,direction}};
+            auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
+            if (std::string_view(argv[1]) == "--curvature") {
+                auto kernels=gpu::make_cg_pipelines(device,shaders,fill);
+                auto scalar=device.create_pipeline(gpu::kernel::csr_cg_scalar,shaders);
+                qualify_csr_cg_schedules(device,shaders,kernels,scalar,&cg_partial,&pcg_partial);
+                qualify_csr_cg_schedules(device,shaders,kernels,scalar,&cg_completion,&pcg_completion);
+            } else {
+                auto spmv=device.create_pipeline(gpu::kernel::csr_spmv,shaders);
+                auto gemv=device.create_pipeline(gpu::kernel::gemv_fp32,shaders);
+                std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
+                          << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
+                if (std::string_view(argv[1]) == "--bench-curvature-closeout")
+                    benchmark_solvers(device,shaders,fill,spmv,gemv,"solver-closeout",&cg_partial,&pcg_partial,
+                                      &cg_completion,&pcg_completion);
+                else for (auto suite : {"iterative","iterative-phases"})
+                    benchmark_solvers(device,shaders,fill,spmv,gemv,suite,&cg_partial,&pcg_partial,
+                                      &cg_completion,&pcg_completion);
+            }
+            return 0;
+        }
+        if (argc == 4 && (std::string_view(argv[1]) == "--completion" ||
+                          std::string_view(argv[1]) == "--bench-completion")) {
+            vk::device device(adapter_index(argv[3]), 1, vk::matrix_arithmetic::none, {}, vk::shader_memory::device_scope);
+            auto probe = device.create_pipeline(read_shader(std::filesystem::path(argv[2]) / "completion_probe.spv"), {1,1});
+            if (std::string_view(argv[1]) == "--bench-completion")
+                benchmark_completion(device, probe, argv[2]);
+            else qualify_completion(device, probe);
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--list") {
             vk::list_adapters();
             return 0;
@@ -127,6 +175,25 @@ int main(int argc, char** argv) {
             qualify_workspace(device, argv[2]);
             return 0;
         }
+        if (argc == 4 && (std::string_view(argv[1]) == "--bench-inflight-execution" ||
+                          std::string_view(argv[1]) == "--bench-inflight-placement" ||
+                          std::string_view(argv[1]) == "--bench-inflight-fusion")) {
+            vk::device device(adapter_index(argv[3]),8);
+            const auto mode=std::string_view(argv[1]);
+            benchmark_inflight(device,argv[2],mode=="--bench-inflight-fusion"?inflight_study::fusion:
+                mode=="--bench-inflight-placement"?inflight_study::placement:inflight_study::execution);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--bench-provisioned-execution") {
+            vk::device device(adapter_index(argv[3]));
+            benchmark_provisioned(device,argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--bench-sparse-lifecycle") {
+            vk::device device(adapter_index(argv[3]));
+            benchmark_sparse_lifecycle(device);
+            return 0;
+        }
         if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--bench-foundation") {
             vk::device device(adapter_index(argv[3]));
             benchmark_foundation(device, argv[2], argc == 5 ? argv[4] : "all");
@@ -163,7 +230,8 @@ int main(int argc, char** argv) {
         auto fill = device.create_pipeline(gpu::kernel::fill32, shaders);
         auto segmented = gpu::make_segmented_sum_pipelines(device, shaders, fill);
         auto histogram = device.create_pipeline(gpu::kernel::histogram_uint, shaders);
-        qualify_reduction(device, reduce, segmented, histogram, scan, scan_add);
+        auto packed_segments = gpu::make_segmented_sum_pipelines<true>(device,shaders,fill);
+        qualify_reduction(device, reduce, segmented, histogram, scan, scan_add, packed_segments);
         auto network = device.create_pipeline(gpu::kernel::sort_network_uint, shaders);
         auto rank = device.create_pipeline(gpu::kernel::radix_rank_uint, shaders);
         auto scatter = device.create_pipeline(gpu::kernel::radix_scatter_uint, shaders);
@@ -174,6 +242,7 @@ int main(int argc, char** argv) {
         auto cg = gpu::make_cg_pipelines(device, shaders, fill);
         auto spmv = device.create_pipeline(gpu::kernel::csr_spmv, shaders);
         qualify_sparse(device, iota, network, rank, scan, scan_add, scatter, offsets_kernel, gather, spmv, fill);
+        qualify_sliced_csr(device, shaders, fill);
         auto transpose_rows = device.create_pipeline(gpu::kernel::csr_transpose_rows, shaders);
         qualify_csr_transpose(device,iota,network,rank,scan,scan_add,scatter,offsets_kernel,transpose_rows,gather,spmv,fill);
         auto segmented_scan = device.create_pipeline(gpu::kernel::segmented_scan_uint, shaders);
@@ -189,7 +258,7 @@ int main(int argc, char** argv) {
         auto& fp32_reduce = cg.reduce;
         auto& fp32_dot = cg.dot;
         auto fp32_dynamic = device.create_pipeline(gpu::kernel::dynamic_segmented_sum_fp32, shaders);
-        qualify_fp32_reduction(device, fp32_reduce, fp32_dot, segmented);
+        qualify_fp32_reduction(device, fp32_reduce, fp32_dot, segmented, packed_segments);
         auto fp16_dot = gpu::make_narrow_dot_pipelines<format::fp16>(device, shaders, fp32_reduce, fill);
         auto bf16_dot = gpu::make_narrow_dot_pipelines<format::bf16>(device, shaders, fp32_reduce, fill);
         qualify_packed_dot(device, fp16_dot);
@@ -209,6 +278,8 @@ int main(int argc, char** argv) {
         qualify_exact_banded_dot(device, fp32_banded_dot, round_fp32_bands);
         qualify_segmented_views<std::uint32_t>(device, segmented);
         qualify_segmented_views<float>(device, segmented);
+        qualify_segmented_views<std::uint32_t>(device,packed_segments);
+        qualify_segmented_views<float>(device,packed_segments);
         qualify_empty_reductions(device, reduce, fp32_reduce, fp32_dot, fill);
         qualify_reduce_by_key(device, network, rank, scan, scan_add, scatter, run_heads, run_encode,
                               groups, fp32_dynamic, true);
@@ -226,26 +297,38 @@ int main(int argc, char** argv) {
         qualify_device(device, contraction, norm);
         qualify_views(device, gemm, fp32_reduce, fp32_dot);
         qualify_strided_gemm(device, gemm);
+        auto blocked_gemm = gpu::make_gemm_pipelines<64>(device, shaders, fill);
+        qualify_views(device, blocked_gemm, fp32_reduce, fp32_dot);
+        qualify_strided_gemm(device, blocked_gemm);
         qualify_empty_matrices(device, gemm, spmv);
         qualify_large_fill(device, fill);
         auto matrix_copy = device.create_pipeline(gpu::kernel::matrix_copy_32, shaders);
         auto matrix_transpose = device.create_pipeline(gpu::kernel::matrix_transpose_32, shaders);
         auto matrix_sum = device.create_pipeline(gpu::kernel::matrix_sum_fp32, shaders);
-        qualify_layouts(device, matrix_copy, matrix_transpose, matrix_sum, fill);
+        auto matrix_column_partials = device.create_pipeline(gpu::kernel::matrix_column_partials, shaders);
+        qualify_layouts(device, matrix_copy, matrix_transpose, matrix_sum, fill, matrix_column_partials);
         auto gemv = device.create_pipeline(gpu::kernel::gemv_fp32, shaders);
         auto spmm = device.create_pipeline(gpu::kernel::csr_spmm, shaders);
-        qualify_linear_algebra(device, gemv, spmm, gemm, spmv);
+        auto column_partials = device.create_pipeline(gpu::kernel::gemv_column_partials, shaders);
+        auto adaptive = device.create_pipeline(gpu::kernel::csr_spmv_adaptive, shaders);
+        auto packed_spmm = device.create_pipeline(gpu::kernel::csr_spmm_packed, shaders);
+        qualify_linear_algebra(device, gemv, spmm, packed_spmm, gemm, spmv, column_partials, matrix_sum, adaptive);
         qualify_diagonal_algebra(device, shaders, matrix_sum, fill, fp32_dot, fp32_reduce);
         qualify_allocation_group(device, contraction, fp32_reduce, fill);
         auto combine = device.create_pipeline(gpu::kernel::vector_combine_fp32, shaders);
-        auto& update = cg.combine_inplace;
+        auto update = device.create_pipeline(gpu::kernel::vector_update_fp32, shaders);
         auto resident_combine = device.create_pipeline(gpu::kernel::vector_combine_resident_fp32, shaders);
         auto resident_update = device.create_pipeline(gpu::kernel::vector_update_resident_fp32, shaders);
-        qualify_vector(device, combine, update, resident_combine, resident_update, fp32_dot, fp32_reduce, fill);
+        auto fused_vector = device.create_pipeline(gpu::kernel::vector_combine_add_fp32, shaders);
+        qualify_vector(device, combine, update, fused_vector, resident_combine, resident_update, fp32_dot, fp32_reduce, fill);
+        qualify_binding_reuse(device, shaders, combine, update);
         auto scalar_cg = device.create_pipeline(gpu::kernel::csr_cg_scalar, shaders);
         qualify_cg(device, cg, spmv, gemv, scalar_cg);
         qualify_pcg(device, shaders, cg, spmv, gemv, scalar_cg);
+        qualify_csr_cg_schedules(device, shaders, cg, scalar_cg);
+        qualify_csr_cg_batch(device,shaders);
         qualify_direct_solve(device, shaders, fill);
+        qualify_indexed(device,shaders,fill);
         qualify_graph(device, contraction, affine, activation, residual, mean);
         auto rms = device.create_pipeline(gpu::kernel::masked_rms, shaders);
         auto rms_final = device.create_pipeline(gpu::kernel::masked_rms_final, shaders);

@@ -5,30 +5,67 @@
     uint n, pitch, first, width;
 };
 
-float panel_value(uint row, uint j)
-{
-    return j < width ? matrix_values[row*pitch + first+j] : 0.0f;
-}
+static const uint panel_extent = 16;
+
+// Cooperative contiguous loads stage the panel column and the common
+// triangular factor. Each lane then owns one independent row solve.
+groupshared float rhs_tile[64][panel_extent+1];
+groupshared float factor_tile[panel_extent][panel_extent+1];
 
 [shader("compute")]
-[numthreads(128, 1, 1)]
-void main(uint3 id : SV_DispatchThreadID)
+[numthreads(64, 1, 1)]
+void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 {
-    uint row = first + width + id.x;
-    if (row >= n || status[0] != 0xffffffffu) return;
-    float solved[16] = {
-        panel_value(row, 0), panel_value(row, 1), panel_value(row, 2), panel_value(row, 3),
-        panel_value(row, 4), panel_value(row, 5), panel_value(row, 6), panel_value(row, 7),
-        panel_value(row, 8), panel_value(row, 9), panel_value(row, 10), panel_value(row, 11),
-        panel_value(row, 12), panel_value(row, 13), panel_value(row, 14), panel_value(row, 15)
-    };
-    for (uint k = 0; k < width; ++k)
+    if (status[0] != 0xffffffffu) return;
+    uint base = first + width + group.x*64;
+    const uint load_rows = 64/panel_extent;
+    uint col = lane.x % panel_extent;
+    uint local = lane.x / panel_extent;
+    [unroll]
+    for (uint i = 0; i < panel_extent/load_rows; ++i)
     {
-        float value = solved[k];
-        for (uint j = 0; j < k; ++j)
-            value -= solved[j] * matrix_values[(first+k)*pitch + first+j];
-        solved[k] = value / matrix_values[(first+k)*pitch + first+k];
+        uint r = local + load_rows*i;
+        if (r < width && col <= r)
+            factor_tile[r][col] = matrix_values[(first+r)*pitch + first+col];
     }
-    for (uint k = 0; k < width; ++k)
-        matrix_values[row*pitch + first+k] = solved[k];
+    [unroll]
+    for (uint i = 0; i < 64/load_rows; ++i)
+    {
+        uint r = local + load_rows*i;
+        rhs_tile[r][col] = base+r < n && col < width ?
+            matrix_values[(base+r)*pitch + first+col] : 0.0f;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    if (base+lane.x < n)
+    {
+        float solved[panel_extent];
+        [unroll]
+        for (uint k = 0; k < panel_extent; ++k)
+            solved[k] = rhs_tile[lane.x][k];
+        [unroll]
+        for (uint k = 0; k < panel_extent; ++k)
+        {
+            if (k < width)
+            {
+                float value = solved[k];
+                [unroll]
+                for (uint j = 0; j < k; ++j)
+                    value -= solved[j] * factor_tile[k][j];
+                solved[k] = value / factor_tile[k][k];
+            }
+        }
+        [unroll]
+        for (uint k = 0; k < panel_extent; ++k)
+            rhs_tile[lane.x][k] = solved[k];
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    [unroll]
+    for (uint i = 0; i < 64/load_rows; ++i)
+    {
+        uint r = local + load_rows*i;
+        if (base+r < n && col < width)
+            matrix_values[(base+r)*pitch + first+col] = rhs_tile[r][col];
+    }
 }

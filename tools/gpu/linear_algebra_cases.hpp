@@ -136,8 +136,9 @@ void qualify_diagonal_algebra(Device& device, const std::filesystem::path& shade
 // Cross-check dense and sparse contractions over the same logical matrix,
 // with repeated entries, empty rows, signed dyadic inputs and guarded pitches.
 template<class Device, class Pipeline>
-void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm,
-                            gpu::gemm_pipelines<Pipeline>& gemm, Pipeline& spmv) {
+void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm, Pipeline& packed_spmm,
+                            gpu::gemm_pipelines<Pipeline>& gemm, Pipeline& spmv,
+                            Pipeline& column_partials, Pipeline& matrix_sum, Pipeline& adaptive) {
     using gpu::memory;
     const auto start = device.storage_alignment() / sizeof(float);
     constexpr float guard = -12345.f;
@@ -149,7 +150,9 @@ void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm,
     };
     for (const auto shape : {gpu::dimensions{1,1,1}, gpu::dimensions{17,129,33},
                              gpu::dimensions{7,257,513}, gpu::dimensions{257,3,17},
-                             gpu::dimensions{513,1,1}}) {
+                             gpu::dimensions{513,1,1}, gpu::dimensions{513,1,33}, gpu::dimensions{19,16,33},
+                             gpu::dimensions{19,17,33}, gpu::dimensions{5,64,17},
+                             gpu::dimensions{5,65,17}, gpu::dimensions{5,128,17}, gpu::dimensions{129,1,33}}) {
         const auto m = shape.rows, n = shape.cols, k = shape.inner;
         const row_major_layout al{m,k,k+3}, bl{k,n,n+5}, cl{m,n,n+7};
         std::vector<float> a(start+al.span_size()+3, guard), b(start+bl.span_size()+3, guard),
@@ -159,13 +162,23 @@ void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm,
         std::vector<float> values;
         for (unsigned row=0; row<m; ++row) {
             for (unsigned col=0; col<k; ++col) a[start+row*al.row_stride+col]=0;
-            if (row%3 != 1)
-                for (unsigned j=0; j<k+2; ++j) {
-                    const unsigned col=(j*17u+row)%k;
-                    const float v=float(int(j%7)-3)/8;
-                    columns.push_back(col); values.push_back(v);
-                    a[start+row*al.row_stride+col]+=v;
-                }
+            unsigned width = row%3 == 1 ? 0 :
+                m==257 && row%5!=0 ? row%7 : m==129 && row%41!=0 ? row%7 : k+2;
+            if (m==513 && k==33) {
+                // Long-row populations 128, 32, 4, 5 and 1, including
+                // empty lists, uneven lists and the final partial group.
+                const unsigned local=row%128, group=row/128;
+                const bool long_row=group==0 || (group==1 && local>=64 && local<96) ||
+                    (group==2 && local%32==31) || (group==3 && (local<4 || local==127)) ||
+                    group==4;
+                width=long_row ? 129 : row%9;
+            }
+            for (unsigned j=0; j<width; ++j) {
+                const unsigned col=(j*17u+row)%k;
+                const float v=float(int(j%7)-3)/8;
+                columns.push_back(col); values.push_back(v);
+                a[start+row*al.row_stride+col]+=v;
+            }
             offsets[row+1]=static_cast<std::uint32_t>(columns.size());
             z[start+row]=float(int(row%9)-4)/4;
         }
@@ -208,6 +221,8 @@ void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm,
              ry=gpu::allocate<float>(device,y.size(),memory::readback),
              rv=gpu::allocate<float>(device,y.size(),memory::readback),
              rt=gpu::allocate<float>(device,yt.size(),memory::readback);
+        const auto partial_layout = gpu::column_partials_layout(al);
+        auto partials = gpu::allocate<float>(device,partial_layout.span_size(),memory::device);
         const gpu::csr_view csr(k,doff.view(),di.view(),dval.view());
         device.begin();
         gpu::copy(device,ha.view(),da.view()); gpu::copy(device,hb.view(),db.view());
@@ -231,6 +246,22 @@ void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm,
             if (actual != reference) throw std::runtime_error("dense/sparse algebra or guard mismatch");
         };
         check(rc,expected); check(rs,expected); check(ry,ev); check(rv,ev); check(rt,et);
+        if (n <= 128) {
+            device.begin();
+            gpu::copy(device,hc.view(),ds.view());
+            gpu::spmm<true>(device,packed_spmm,gemm.fill,csr,db.matrix(bl,start),ds.matrix(cl,start));
+            gpu::copy(device,ds.view(),rs.view()); device.submit();
+            check(rs,expected);
+        }
+        device.begin();
+        gpu::copy(device,ht.view(),dt.view());
+        gpu::copy(device,hy.view(),dv.view());
+        gpu::spmv_adaptive(device,adaptive,gemm.fill,csr,dx.view(start,k),dv.view(start,m));
+        gpu::copy(device,dv.view(),rv.view());
+        gpu::gemv_transpose_split(device,column_partials,matrix_sum,gemm.fill,da.matrix(al,start),
+                                  dz.view(start,m),dt.view(start,k),partials.matrix(partial_layout));
+        gpu::copy(device,dt.view(),rt.view()); device.submit();
+        check(rt,et); check(rv,ev);
 
         // An empty sparse domain and empty dense inner dimension overwrite
         // logical elements only, including the pitched output's guards.
@@ -252,6 +283,12 @@ void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm,
         }
         std::fill(et.begin()+start,et.begin()+start+k,0.f);
         check(rs,expected); check(ry,ev); check(rt,et);
+        device.begin();
+        gpu::copy(device,ht.view(),dt.view());
+        gpu::gemv_transpose_split(device,column_partials,matrix_sum,gemm.fill,empty_values.matrix({0,k}),
+                                  empty_values.view(),dt.view(start,k),empty_values.matrix({0,k}));
+        gpu::copy(device,dt.view(),rt.view()); device.submit();
+        check(rt,et);
 
         if (m == 257) {
             for (unsigned r=0;r<m;++r) {
@@ -260,27 +297,34 @@ void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm,
                     a[start+r*al.row_stride+i] = float(int((r*13+i*7)%29)-14)/11.f;
             }
             ha.write(a); hz.write(z);
-            device.begin();
-            gpu::copy(device,ha.view(),da.view()); gpu::copy(device,hz.view(),dz.view());
-            gpu::gemv(device,gemv,gemm.fill,da.matrix(al,start),dz.view(start,m),dt.view(start,k),
-                      gpu::matrix_op::transpose);
-            gpu::copy(device,dt.view(),rt.view()); device.submit();
-            std::vector<float> actual(et.size()); rt.read(actual);
-            const double u=std::numeric_limits<float>::epsilon()/2.0, gamma=2*m*u/(1-2*m*u);
-            for (std::size_t i=0;i<actual.size();++i) {
-                if (i<start || i>=start+k) {
-                    if (actual[i]!=et[i]) throw std::runtime_error("column GEMV guard mismatch");
-                    continue;
+            for (bool split : {false,true}) {
+                device.begin();
+                gpu::copy(device,ha.view(),da.view()); gpu::copy(device,hz.view(),dz.view());
+                gpu::copy(device,ht.view(),dt.view());
+                if (split)
+                    gpu::gemv_transpose_split(device,column_partials,matrix_sum,gemm.fill,da.matrix(al,start),
+                                              dz.view(start,m),dt.view(start,k),partials.matrix(partial_layout));
+                else
+                    gpu::gemv(device,gemv,gemm.fill,da.matrix(al,start),dz.view(start,m),dt.view(start,k),
+                              gpu::matrix_op::transpose);
+                gpu::copy(device,dt.view(),rt.view()); device.submit();
+                std::vector<float> actual(et.size()); rt.read(actual);
+                const double u=std::numeric_limits<float>::epsilon()/2.0, gamma=2*m*u/(1-2*m*u);
+                for (std::size_t i=0;i<actual.size();++i) {
+                    if (i<start || i>=start+k) {
+                        if (actual[i]!=et[i]) throw std::runtime_error("column GEMV guard mismatch");
+                        continue;
+                    }
+                    double reference=0, magnitude=0;
+                    for (unsigned r=0;r<m;++r) {
+                        const double p=double(a[start+r*al.row_stride+i-start])*z[start+r];
+                        reference+=p; magnitude+=std::abs(p);
+                    }
+                    if (!std::isfinite(actual[i]) || std::abs(double(actual[i])-reference)>gamma*magnitude)
+                        throw std::runtime_error("column GEMV bounded-error mismatch");
                 }
-                double reference=0, magnitude=0;
-                for (unsigned r=0;r<m;++r) {
-                    const double p=double(a[start+r*al.row_stride+i-start])*z[start+r];
-                    reference+=p; magnitude+=std::abs(p);
-                }
-                if (!std::isfinite(actual[i]) || std::abs(double(actual[i])-reference)>gamma*magnitude)
-                    throw std::runtime_error("column GEMV bounded-error mismatch");
             }
-            std::cout << "Column GEMV: long pitched reduction, bounded and guarded\n";
+            std::cout << "Column GEMV: direct and split long pitched reductions, bounded and guarded\n";
         }
         std::cout << "Dense GEMV / CSR SpMM: " << m << 'x' << k << 'x' << n
                   << ", exact cross-check, pitched guards and empty domains\n";

@@ -1,0 +1,31 @@
+#ifdef MATHURGY_CG_INIT
+#include "cg_initialize_residual.slangh"
+#endif
+
+// A*p is dead after the residual update; its slot becomes z for PCG.
+Partial update_tile(uint group,uint lane,float alpha)
+{
+#ifdef MATHURGY_PRECONDITIONED
+    Partial sum = float2(0.0f,0.0f);
+#else
+    Partial sum = 0.0f;
+#endif
+    for (uint i = group * 256 + lane; i < min(group * 256 + 256, count); i += 128)
+    {
+#ifdef MATHURGY_CG_INIT
+        sum += initialize_residual(i,rhs[i]-product[i]);
+#else
+        solution[i] += alpha * direction[i];
+        float r = residual[i] - alpha * product[i];
+        residual[i] = r;
+#ifdef MATHURGY_PRECONDITIONED
+        float z = inverse_diagonal[i] * r;
+        product[i] = z;
+        sum += float2(r*r, r*z);
+#else
+        sum += r*r;
+#endif
+#endif
+    }
+    return sum;
+}

@@ -7,7 +7,8 @@ namespace mathurgy::qualification {
 
 template<class Device, class Pipeline>
 void qualify_reduction(Device& device, Pipeline& reduce, gpu::segmented_sum_pipelines<Pipeline>& segmented,
-                       Pipeline& histogram, Pipeline& scan, Pipeline& add) {
+                       Pipeline& histogram, Pipeline& scan, Pipeline& add,
+                       gpu::segmented_sum_pipelines<Pipeline,true>& packed) {
     using gpu::memory;
     const auto stage = [&](const auto& values) {
         auto bytes = std::as_bytes(std::span(values));
@@ -58,6 +59,20 @@ void qualify_reduction(Device& device, Pipeline& reduce, gpu::segmented_sum_pipe
             if (actual[s] != expected) throw std::runtime_error("segmented uint reduction mismatch");
         }
 
+        {
+            device.begin();
+            device.copy(seed, results);
+            gpu::segmented_sum(device, packed, gpu::view<std::uint32_t>(input, 0, n),
+                gpu::view<std::uint32_t>(ranges, 0, segments + 1), gpu::view<std::uint32_t>(results, 0, segments));
+            device.copy(results, read_results); device.submit();
+            read_results.read(std::as_writable_bytes(std::span(actual)));
+            for (unsigned s = 0; s < segments; ++s) {
+                std::uint32_t expected = 0;
+                for (unsigned i = offsets[s]; i < offsets[s + 1]; ++i) expected += values[i];
+                if (actual[s] != expected) throw std::runtime_error("packed segmented uint reduction mismatch");
+            }
+        }
+
         // Histogram -> exclusive scan, with device-resident bin offsets and total.
         // Reuse the histogram storage for a changed input to detect stale counts.
         const unsigned bins = n == 1 ? 1 : n == 257 ? 17 : 256;
@@ -102,8 +117,8 @@ void qualify_reduction(Device& device, Pipeline& reduce, gpu::segmented_sum_pipe
     }
 }
 
-template<class T, class Device, class Pipeline>
-void qualify_segmented_views(Device& device, gpu::segmented_sum_pipelines<Pipeline>& pipelines) {
+template<class T, class Device, class Pipeline, bool Packed>
+void qualify_segmented_views(Device& device, gpu::segmented_sum_pipelines<Pipeline,Packed>& pipelines) {
     using gpu::memory;
     const auto start = device.storage_alignment() / sizeof(T);
     constexpr T guard = T{12345};
@@ -113,26 +128,27 @@ void qualify_segmented_views(Device& device, gpu::segmented_sum_pipelines<Pipeli
         result.write(bytes);
         return result;
     };
-    for (const unsigned count : {7u, 0u}) {
-        std::vector<T> input(start + 8, guard), output(start + 5, guard);
-        std::vector<std::uint32_t> offsets(start + 5, 0xffffffffu);
+    for (const unsigned count : {7u, 257u, 0u}) {
+        std::vector<T> input(start + count + 1, guard), output(start + 6, guard);
+        std::vector<std::uint32_t> offsets(start + 6, 0xffffffffu);
         for (unsigned i = 0; i < count; ++i) input[start + i] = T(i + 1);
-        const std::uint32_t boundaries[]{0, 0, count ? 2u : 0u, count, count};
+        const std::uint32_t boundaries[]{0, 0, count ? 2u : 0u, count ? count-1 : 0u, count ? count-1 : 0u, count};
         std::copy(std::begin(boundaries), std::end(boundaries), offsets.begin() + start);
         // Retain a guard after the logical offsets as well.
         offsets.push_back(0xffffffffu);
         auto expected = output;
         expected[start] = expected[start + 3] = T{0};
+        expected[start + 4] = T(count);
         expected[start + 1] = count ? T{3} : T{0};
-        expected[start + 2] = count ? T{25} : T{0};
+        expected[start + 2] = count ? T(count*(count-1)/2-3) : T{0};
         auto hi = stage(input), ho = stage(offsets), hy = stage(output);
         auto di = device.allocate(hi.size(), memory::device);
         auto ds = device.allocate(ho.size(), memory::device);
         auto dy = device.allocate(hy.size(), memory::device);
         auto ry = device.allocate(hy.size(), memory::readback);
         const auto values = gpu::view<T>(di, start, count);
-        const auto ranges = gpu::view<std::uint32_t>(ds, start, 5);
-        const auto sums = gpu::view<T>(dy, start, 4);
+        const auto ranges = gpu::view<std::uint32_t>(ds, start, 6);
+        const auto sums = gpu::view<T>(dy, start, 5);
         device.begin();
         device.copy(hi, di); device.copy(ho, ds); device.copy(hy, dy);
         gpu::segmented_sum(device, pipelines, values, ranges, sums);

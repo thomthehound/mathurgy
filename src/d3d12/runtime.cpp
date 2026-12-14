@@ -6,6 +6,7 @@
 #include <wrl/client.h>
 #include <cstring>
 #include <algorithm>
+#include <array>
 #include <vector>
 #include <iostream>
 #include <stdexcept>
@@ -78,6 +79,7 @@ struct buffer::implementation {
     gpu::memory kind;
     gpu::buffer_usage usage;
     D3D12_RESOURCE_STATES state;
+    const D3D12_GPU_VIRTUAL_ADDRESS address = resource->GetGPUVirtualAddress();
     UINT64 epoch = 0;
     bool host_mapped = false;
 
@@ -87,7 +89,7 @@ struct buffer::implementation {
             state = D3D12_RESOURCE_STATE_COMMON;
             epoch = recording_epoch;
         }
-        if (state == next) {
+        if ((state & next) == next) {
             if (next == D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
                 auto& barrier = barriers[count++];
                 barrier = {};
@@ -96,9 +98,17 @@ struct buffer::implementation {
             }
             return;
         }
-        // Buffers promote implicitly from COMMON. Within the command list,
-        // retain explicit transitions between incompatible access states.
+        constexpr auto read_states = static_cast<D3D12_RESOURCE_STATES>(
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+            D3D12_RESOURCE_STATE_COPY_SOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+        // Read promotions accumulate until the next write. Explicit read
+        // transitions already include every supported read state.
+        if ((state & read_states) == state && (next & read_states) == next) {
+            state = static_cast<D3D12_RESOURCE_STATES>(state | next);
+            return;
+        }
         if (state != D3D12_RESOURCE_STATE_COMMON) {
+            if (next & read_states) next = read_states;
             auto& barrier = barriers[count++];
             barrier = {};
             barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -152,7 +162,7 @@ std::size_t buffer::size() const noexcept { return impl->bytes; }
 struct pipeline::implementation {
     ID3D12Device* owner;
     gpu::bindings layout;
-    ComPtr<ID3D12RootSignature> root;
+    ID3D12RootSignature* root;
     ComPtr<ID3D12PipelineState> state;
 };
 pipeline::pipeline(std::unique_ptr<implementation> value) : impl(std::move(value)) {}
@@ -179,10 +189,34 @@ struct device::implementation {
     mutable UINT64 completed = 0;
     UINT64 fence_value = 0;
     bool recording = false;
+    bool subgroup_arithmetic = false;
+    unsigned subgroup_min = 0, subgroup_max = 0;
+    struct root_layout {
+        gpu::bindings shape;
+        ComPtr<ID3D12RootSignature> root;
+    };
+    std::vector<root_layout> layouts;
+    ID3D12PipelineState* bound_pipeline = nullptr;
+    ID3D12RootSignature* bound_root = nullptr;
+    std::array<D3D12_GPU_VIRTUAL_ADDRESS,31> bound_addresses{};
 
     implementation(IDXGIAdapter1* adapter, unsigned in_flight) : contexts(in_flight) {
         if (!in_flight) throw std::invalid_argument("zero recording contexts");
         check(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)), "D3D12CreateDevice");
+        D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves{};
+        check(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves)), "Wave capabilities");
+        subgroup_arithmetic = waves.WaveOps != FALSE;
+        if (subgroup_arithmetic) {
+            D3D12_FEATURE_DATA_SHADER_MODEL model{D3D_SHADER_MODEL_6_6};
+            const HRESULT status = device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof(model));
+            if (status != E_INVALIDARG) {
+                check(status, "Shader model capabilities");
+                if (model.HighestShaderModel >= D3D_SHADER_MODEL_6_6) {
+                    subgroup_min = waves.WaveLaneCountMin;
+                    subgroup_max = waves.WaveLaneCountMax;
+                }
+            }
+        }
         D3D12_COMMAND_QUEUE_DESC queue_desc{};
         queue_desc.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
         check(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)), "CreateCommandQueue");
@@ -359,28 +393,37 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
     auto result = std::make_unique<pipeline::implementation>();
     result->owner = impl->device.Get();
     result->layout = layout;
-    std::vector<D3D12_ROOT_PARAMETER> parameters(layout.reads + layout.writes + 1);
-    for (unsigned i = 0; i < layout.reads; ++i) {
-        parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-        parameters[i].Descriptor.ShaderRegister = i;
-    }
-    for (unsigned i = 0; i < layout.writes; ++i) {
-        auto& parameter = parameters[layout.reads + i];
-        parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-        parameter.Descriptor.ShaderRegister = i;
-    }
-    parameters.back().ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    parameters.back().Constants.Num32BitValues = layout.parameter_words;
-    D3D12_ROOT_SIGNATURE_DESC root_desc{};
-    root_desc.NumParameters = static_cast<UINT>(parameters.size());
-    root_desc.pParameters = parameters.data();
-    ComPtr<ID3DBlob> serialized, errors;
-    check(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1,
-                                      &serialized, &errors), "D3D12SerializeRootSignature");
-    check(impl->device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
-                                          IID_PPV_ARGS(&result->root)), "CreateRootSignature");
+    auto found = std::find_if(impl->layouts.begin(),impl->layouts.end(),[&](const auto& entry) {
+        return entry.shape.reads == layout.reads && entry.shape.writes == layout.writes &&
+               entry.shape.parameter_words == layout.parameter_words;
+    });
+    if (found == impl->layouts.end()) {
+        implementation::root_layout entry{layout, {}};
+        std::vector<D3D12_ROOT_PARAMETER> parameters(layout.reads + layout.writes + 1);
+        for (unsigned i = 0; i < layout.reads; ++i) {
+            parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+            parameters[i].Descriptor.ShaderRegister = i;
+        }
+        for (unsigned i = 0; i < layout.writes; ++i) {
+            auto& parameter = parameters[layout.reads + i];
+            parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+            parameter.Descriptor.ShaderRegister = i;
+        }
+        parameters.back().ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        parameters.back().Constants.Num32BitValues = layout.parameter_words;
+        D3D12_ROOT_SIGNATURE_DESC root_desc{};
+        root_desc.NumParameters = static_cast<UINT>(parameters.size());
+        root_desc.pParameters = parameters.data();
+        ComPtr<ID3DBlob> serialized, errors;
+        check(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1,
+                                          &serialized, &errors), "D3D12SerializeRootSignature");
+        check(impl->device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
+                                              IID_PPV_ARGS(&entry.root)), "CreateRootSignature");
+        impl->layouts.push_back(std::move(entry));
+        result->root = impl->layouts.back().root.Get();
+    } else result->root = found->root.Get();
     D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
-    desc.pRootSignature = result->root.Get();
+    desc.pRootSignature = result->root;
     desc.CS = {shader.data(), shader.size()};
     check(impl->device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&result->state)),
           "CreateComputePipelineState");
@@ -389,6 +432,9 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
 
 pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& shaders) {
     const auto spec = gpu::specification(id);
+    if (spec.family == gpu::kernel_family::subgroup &&
+        (!supports_subgroup_arithmetic() || (spec.subgroup_size && !supports_subgroup_size(spec.subgroup_size))))
+        throw std::invalid_argument("kernel requires unsupported subgroup arithmetic or size");
     if (spec.family == gpu::kernel_family::matrix)
         throw std::invalid_argument("kernel unavailable on D3D12");
     const auto code = gpu::detail::read_shader(shaders / (std::string(spec.name) + ".dxil"));
@@ -397,11 +443,10 @@ pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& sh
 
 bool device::try_begin(bool timed) {
     if (impl->recording) throw std::logic_error("recording already active");
-    // Queue completion is ordered; only the oldest context needs a fence query.
-    auto it = std::min_element(impl->contexts.begin(), impl->contexts.end(),
-        [](const auto& a, const auto& b) { return a.submission < b.submission; });
-    if ((*it).submission && !ready((*it).submission)) return false;
-    impl->active = &*it;
+    // Submission order assigns contexts cyclically; the next context is the oldest.
+    auto& ctx = impl->contexts[impl->fence_value % impl->contexts.size()];
+    if (ctx.submission && !ready(ctx.submission)) return false;
+    impl->active = &ctx;
     if (timed && !impl->active->timestamps) {
         if (!impl->timestamp_frequency) {
             check(impl->queue->GetTimestampFrequency(&impl->timestamp_frequency), "GetTimestampFrequency");
@@ -416,6 +461,8 @@ bool device::try_begin(bool timed) {
     }
     check(impl->active->allocator->Reset(), "Reset command allocator");
     check(impl->active->commands->Reset(impl->active->allocator.Get(), nullptr), "Reset command list");
+    impl->bound_pipeline = nullptr;
+    impl->bound_root = nullptr;
     impl->recording = true;
     impl->active->timed = timed;
     if (timed) impl->active->commands->EndQuery(impl->active->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
@@ -436,6 +483,11 @@ double device::elapsed_ms() const {
     std::memcpy(values, mapped, sizeof(values));
     impl->active->timestamp_readback->Unmap(0, &empty);
     return double(values[1] - values[0]) * 1000.0 / double(impl->timestamp_frequency);
+}
+
+bool device::supports_subgroup_arithmetic() const noexcept { return impl->subgroup_arithmetic; }
+bool device::supports_subgroup_size(unsigned size) const noexcept {
+    return size && !(size & (size - 1)) && size >= impl->subgroup_min && size <= impl->subgroup_max;
 }
 
 std::size_t device::storage_alignment() const noexcept {
@@ -502,20 +554,38 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
             throw std::invalid_argument("aliased writable allocation");
     }
     auto* cmd = impl->active->commands.Get();
-    cmd->SetPipelineState(kernel.impl->state.Get());
-    cmd->SetComputeRootSignature(kernel.impl->root.Get());
+    auto& p = *kernel.impl;
+    if (impl->bound_pipeline != p.state.Get()) {
+        cmd->SetPipelineState(p.state.Get());
+        impl->bound_pipeline = p.state.Get();
+    }
+    const bool new_root = impl->bound_root != p.root;
+    if (new_root) {
+        cmd->SetComputeRootSignature(p.root);
+        impl->bound_root = p.root;
+    }
     // At most 31 root buffer bindings and one indirect argument resource.
     D3D12_RESOURCE_BARRIER barriers[32];
     unsigned count = 0, slot = 0;
     for (const auto& b : reads) {
         auto& x = *allocation(b)->impl;
         x.transition(barriers, count, impl->fence_value + 1, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        cmd->SetComputeRootShaderResourceView(slot++, x.resource->GetGPUVirtualAddress() + range_offset(b));
+        const auto address = x.address + range_offset(b);
+        if (new_root || impl->bound_addresses[slot] != address) {
+            cmd->SetComputeRootShaderResourceView(slot, address);
+            impl->bound_addresses[slot] = address;
+        }
+        ++slot;
     }
     for (const auto& b : writes) {
         auto& x = *allocation(b)->impl;
         x.transition(barriers, count, impl->fence_value + 1, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        cmd->SetComputeRootUnorderedAccessView(slot++, x.resource->GetGPUVirtualAddress() + range_offset(b));
+        const auto address = x.address + range_offset(b);
+        if (new_root || impl->bound_addresses[slot] != address) {
+            cmd->SetComputeRootUnorderedAccessView(slot, address);
+            impl->bound_addresses[slot] = address;
+        }
+        ++slot;
     }
     if (arguments) arguments->impl->transition(barriers, count, impl->fence_value + 1, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
     if (count) cmd->ResourceBarrier(count, barriers);

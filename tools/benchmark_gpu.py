@@ -48,6 +48,120 @@ FOUNDATION_CASES |= {
     ("cholesky_solve", n, cols, 0, 0) for n in (64, 256, 1024) for cols in (1, 32, 128)
 }
 
+ITERATIVE_PHASE_CASES = {
+    (f"{op}_{phase}", rows, cols, budget, variant)
+    for op, rows, cols, _, variant in FOUNDATION_CASES if op in ("cg", "pcg")
+    for phase, budget in (("init", 0), ("step", 1), ("terminal", 32))
+}
+
+IRREGULAR_CASES = {
+    ("spmv_irregular", n, n, pattern, lanes) for n in (32768, 65535)
+    for pattern in (0, 1, 2) for lanes in (0, 1, 8, 32, 128)
+}
+
+SEGMENTED_SCHEDULE_CASES = {
+    (op, 1048576, 1048576 // width, width, variant)
+    for op in ("segmented_uint_sum", "segmented_fp32_sum", "segmented_scan")
+    for width in (32, 256, 4096) for variant in ((0,) if op == "segmented_scan" else (0, 2))
+}
+
+# Prior campaigns included these now-retired subgroup schedules.
+RETIRED_SUBGROUP_CASES = {
+    (op, 1048576, 1048576 // width, width, 1)
+    for op in ("segmented_uint_sum", "segmented_fp32_sum", "segmented_scan")
+    for width in (32, 256, 4096)
+}
+BANDWIDTH_CASES = {
+    (f"bandwidth_{op}", n, 1, 0, 0)
+    for op in ("copy", "fill", "scale", "axpby", "fused", "sum", "dot")
+    for n in (65536, 1048576, 8388608, 65535*256)
+}
+
+RADIX_DIAGNOSTIC_CASES = {
+    ("radix_repeat", 65536, 1, rotation, bits)
+    for rotation in range(3) for bits in (8, 16, 32)
+} | {
+    ("radix_pass", 65536, 1, shift, 16) for shift in (0, 4, 8, 12)
+}
+
+CONTRACTION_SCHEDULE_CASES = {
+    ("gemm_schedule", m, n, k, tile) for op, m, n, k, _ in FOUNDATION_CASES
+    if op == "gemm" for tile in (32, 64)
+} | {
+    (op, m, n, 0, variant) for op in ("gemv_column_schedule", "matrix_column_schedule")
+    for operation, m, n, _, orientation in FOUNDATION_CASES
+    if operation == "gemv" and orientation == 1
+    for variant in (0, 1)
+}
+
+# Retired comparison cases retained only to read earlier campaign evidence.
+RETIRED_FACTOR_CASES = {
+    ("cholesky_schedule", n, n, 0, width) for n in (64, 256, 1024) for width in (16, 32)
+}
+
+RESIDENT_SOLVER_CASES = {
+    (op, n, n, 32, variant) for op in ("cg_resident", "pcg_resident")
+    for n in (64, 129, 256) for variant in (0, 1)
+}
+
+BATCHED_SOLVER_CASES = {
+    (op, n, count, 32, 0) for op in ("cg_batch", "pcg_batch")
+    for n in (64, 129, 256) for count in (1, 32, 256)
+}
+
+INDEXED_CASES = {
+    (op, n, destinations, pattern, variant)
+    for n in (1024, 65536, 1048576) for destinations in (64, 4096)
+    for pattern in (0, 1, 2) for op in ("indexed_sum", "indexed_min", "indexed_max")
+    for variant in (0, 1, 2, 3, 4, 5)
+} | {
+    ("indexed_fp32_sum", n, destinations, pattern, variant)
+    for n in (1024, 65536, 1048576) for destinations in (64, 4096)
+    for pattern in (0, 1, 2) for variant in (1, 3)
+}
+
+PREPARED_SPARSE_CASES = {
+    ("spmv_prepared", n, n, pattern, variant)
+    for n in (1024, 32768, 65535) for pattern in range(4)
+    for variant in (0, 1, 8, 32, 128, 256)
+} | {
+    (op, n, n, pattern, variant)
+    for op in ("sliced_pack", "spmv_pack_sliced")
+    for n in (1024, 32768, 65535) for pattern in range(4)
+    for variant in (0, 1)
+}
+
+# Completion experiments use explicit device-scope publication and their
+# own case matrices; ordinary foundation comparisons remain unchanged.
+COMPLETION_CASES = {
+    "solver-completion": {
+        (op, n, n, budget, variant)
+        for n in (1024, 32768, 65535) for solver in ("cg", "pcg")
+        for op, budget in ((solver, 32), (solver + "_init", 0),
+                           (solver + "_step", 1), (solver + "_terminal", 32))
+        for variant in (1, 2, 3)
+    },
+    "solver-closeout": {
+        (op, n, n, budget, variant)
+        for op in ("cg_budget", "pcg_budget") for n in (1024, 32768, 65535)
+        for budget in (16, 32, 64) for variant in (1, 3)
+    } | {
+        ("cg_residual", n, n, 0, variant)
+        for n in (1024, 32768, 65535) for variant in (1, 8, 128)
+    } | {("cg_residual", 1024, 1024, 0, 0)},
+    "reduction-completion": {
+        ("completion_sum", n, (n + 255) // 256, 0, variant)
+        for n in (1, 257, 1024, 65535, 1048579, 8388608)
+        for variant in (0, 1, 2)
+    },
+}
+
+COMPLETION_MODES = {
+    "solver-completion": ("curvature", "curvature"),
+    "solver-closeout": ("curvature", "curvature-closeout"),
+    "reduction-completion": ("completion", "completion"),
+}
+
 FOUNDATION_SUITES = {
     "all": {case[0] for case in FOUNDATION_CASES},
     "vector": {"axpby", "dot"},
@@ -55,13 +169,31 @@ FOUNDATION_SUITES = {
     "gemm": {"gemm"},
     "gemv": {"gemv"},
     "sparse": {"spmv", "spmm"},
+    "sparse-irregular": {"spmv_irregular"},
+    "prepared-sparse": {"spmv_prepared", "sliced_pack", "spmv_pack_sliced"},
+    "segmented-schedules": {case[0] for case in SEGMENTED_SCHEDULE_CASES},
+    "radix-diagnostic": {case[0] for case in RADIX_DIAGNOSTIC_CASES},
+    "bandwidth": {case[0] for case in BANDWIDTH_CASES},
+    "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
+    "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
     "direct": {"cholesky", "cholesky_solve"},
+    "resident-solvers": {"cg_resident", "pcg_resident"},
+    "batched-solvers": {"cg_batch", "pcg_batch"},
+    "indexed-reductions": {case[0] for case in INDEXED_CASES},
 }
 
 
+CAMPAIGN_SUITES = ("all", "iterative-phases", "sparse-irregular", "segmented-schedules", "contraction-schedules", "resident-solvers")
+FOUNDATION_SUITES["campaign"] = set.union(*(FOUNDATION_SUITES[suite] for suite in CAMPAIGN_SUITES))
+FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in COMPLETION_CASES.items()})
+
+
 def foundation_cases(suite):
-    return {case for case in FOUNDATION_CASES if case[0] in FOUNDATION_SUITES[suite]}
+    if suite in COMPLETION_CASES:
+        return COMPLETION_CASES[suite]
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES
+    return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 
 MATRIX_FIELDS = "operation,rows,cols,inner,pattern,method,channels,scratch_bytes,sample,gpu_ms,wall_ms".split(",")
@@ -187,9 +319,13 @@ def read_foundation(stdout, cases):
         timings = tuple(float(row[f]) for f in FOUNDATION_FIELDS[6:10])
         iterations = int(row["iterations"])
         gpu, record, submit, wall = timings
+        expected_iterations = (
+            1 <= iterations <= key[3] if key[0] in ("cg", "pcg", "cg_resident", "pcg_resident", "cg_budget", "pcg_budget")
+            else key[2] <= iterations <= key[2] * key[3] if key[0] in ("cg_batch", "pcg_batch")
+            else iterations == (1 if key[0] in ("cg_step", "pcg_step") else 0))
         if (key not in cases or not 0 <= sample < SAMPLES
                 or not all(map(math.isfinite, timings))
-                or (not 1 <= iterations <= key[3] if key[0] in ("cg", "pcg") else iterations != 0)
+                or not expected_iterations
                 or gpu <= 0 or record < 0 or submit <= 0 or wall <= 0
                 or not math.isclose(record + submit, wall, rel_tol=1e-9, abs_tol=1e-9)):
             raise ValueError("invalid foundation sample")
@@ -237,9 +373,16 @@ def compare_foundation(directory, baseline, backend, manifest, runs):
     capabilities = backend + "-capabilities.stdout.log"
     if (baseline / capabilities).read_text(encoding="utf-8") != (directory / capabilities).read_text(encoding="utf-8"):
         raise ValueError("baseline capability report differs: " + backend)
-    cases = foundation_cases(previous.get("suite", "all"))
-    keys = set(runs[0])
-    if not keys <= cases:
+    if "cases" in previous:
+        cases = {tuple(case) for case in previous["cases"]}
+    elif previous.get("suite") == "campaign":
+        cases = {case for case in foundation_cases("campaign")
+                 if not (case in SEGMENTED_SCHEDULE_CASES and case[4] == 2)}
+        cases |= RETIRED_FACTOR_CASES | RETIRED_SUBGROUP_CASES
+    else:
+        cases = foundation_cases(previous.get("suite", "all"))
+    keys = FOUNDATION_CASES if manifest.get("suite") == "campaign" else set(runs[0])
+    if not keys <= cases or not keys <= set(runs[0]):
         raise ValueError("baseline does not cover requested cases")
     old_runs = [read_foundation(baseline / f"{backend}-run-{i+1}.csv", cases)[0]
                 for i in range(previous["runs"])]
@@ -264,11 +407,195 @@ def compare_foundation(directory, baseline, backend, manifest, runs):
                              min(iterations), max(iterations)))
 
 
+LIFECYCLE_FIELDS = "operation,rows,cols,pattern,variant,sample,bytes,scratch_bytes,prepare_ms,device_alloc_ms,upload_alloc_ms,staging_write_ms,copy_gpu_ms,copy_record_ms,copy_submit_wait_ms".split(",")
+LIFECYCLE_CASES = {
+    ("indexed_topology", n, d, pattern, variant)
+    for n in (1024, 65536, 1048576) for d in (64, 4096)
+    for pattern in range(3) for variant in (0, 1, 3)
+} | {
+    (op, n, n, pattern, variant)
+    for op in ("csr_topology", "csr_coefficients")
+    for n in (1024, 32768, 65535) for pattern in range(4) for variant in (0, 1)
+}
+
+
+def read_lifecycle(stdout):
+    lines = stdout.read_text(encoding="utf-8").splitlines()
+    header = ",".join(LIFECYCLE_FIELDS)
+    if lines.count(header) != 1:
+        raise ValueError("missing or duplicate lifecycle header")
+    data = lines[lines.index(header):]
+    groups = {}
+    for row in csv.DictReader(data):
+        if None in row or None in row.values():
+            raise ValueError("malformed lifecycle sample")
+        key = (row["operation"], *(int(row[f]) for f in LIFECYCLE_FIELDS[1:5]))
+        sample = int(row["sample"])
+        sizes = tuple(int(row[f]) for f in LIFECYCLE_FIELDS[6:8])
+        times = tuple(float(row[f]) for f in LIFECYCLE_FIELDS[8:])
+        tiled = key[0] == "indexed_topology" and key[4] == 3
+        if (key not in LIFECYCLE_CASES or not 0 <= sample < SAMPLES
+                or sizes[0] <= 0 or sizes[0] % 4 or sizes[1] < 0 or sizes[1] % 4
+                or bool(sizes[1]) != tiled or not all(math.isfinite(v) and v >= 0 for v in times)
+                or times[4] <= 0 or times[6] <= 0):
+            raise ValueError("invalid lifecycle sample")
+        samples = groups.setdefault(key, {})
+        if sample in samples or any(v[:2] != sizes for v in samples.values()):
+            raise ValueError("duplicate sample or inconsistent lifecycle storage")
+        samples[sample] = (*sizes, *times)
+    if set(groups) != LIFECYCLE_CASES or any(len(s) != SAMPLES for s in groups.values()):
+        raise ValueError("incomplete lifecycle matrix")
+    return groups, data
+
+
+def summarize_phase_runs(directory, name, runs, fields, size_count):
+    with (directory / (name + ".summary.csv")).open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        first_time = 6 + size_count
+        writer.writerow((*fields[:5], "runs", "samples", *fields[6:first_time],
+                         *(f"{field}_{stat}" for field in fields[first_time:]
+                           for stat in ("median", "run_median_min", "run_median_max"))))
+        for key in sorted(runs[0]):
+            groups = [list(run[key].values()) for run in runs]
+            sizes = groups[0][0][:size_count]
+            if any(v[:size_count] != sizes for group in groups for v in group):
+                raise ValueError("inconsistent storage across processes")
+            medians = [[statistics.median(v[i] for v in group) for group in groups]
+                       for i in range(size_count, len(fields)-6)]
+            writer.writerow((*key, len(runs), sum(map(len, groups)), *sizes,
+                             *(x for values in medians for x in
+                               (statistics.median(values), min(values), max(values)))))
+
+
+def summarize_lifecycle_runs(directory, name, runs):
+    summarize_phase_runs(directory, name, runs, LIFECYCLE_FIELDS, 2)
+
+
+def summarize_lifecycle(stdout, directory, name):
+    groups, data = read_lifecycle(stdout)
+    (directory / (name + ".csv")).write_text("\n".join(data) + "\n", encoding="utf-8")
+    summarize_lifecycle_runs(directory, name, [groups])
+    return groups
+
+
+PROVISION_FIELDS = "operation,rows,cols,inner,variant,sample,device_bytes,upload_bytes,readback_bytes,live_bytes,device_alloc_ms,host_alloc_ms,staging_write_ms,placement_ms,gpu_ms,record_ms,submit_wait_ms,wall_ms".split(",")
+PROVISION_CASES = {
+    (op, n, n if op == "matrix_chain" else 1, batches, variant)
+    for op, extents in (("vector_chain", (65536, 1048576, 8388608)),
+                        ("matrix_chain", (128, 512, 1024)))
+    for n in extents for batches in (1, 8, 32) for variant in (0, 1, 2)
+}
+
+
+def read_provisioned(stdout):
+    lines = stdout.read_text(encoding="utf-8").splitlines()
+    header = ",".join(PROVISION_FIELDS)
+    if lines.count(header) != 1:
+        raise ValueError("missing or duplicate provisioned header")
+    data = lines[lines.index(header):]
+    groups = {}
+    for row in csv.DictReader(data):
+        if None in row or None in row.values():
+            raise ValueError("malformed provisioned sample")
+        key = (row["operation"], *(int(row[f]) for f in PROVISION_FIELDS[1:5]))
+        sample = int(row["sample"])
+        sizes = tuple(int(row[f]) for f in PROVISION_FIELDS[6:10])
+        times = tuple(float(row[f]) for f in PROVISION_FIELDS[10:])
+        size = key[1]*key[2]*4
+        if (key not in PROVISION_CASES or not 0 <= sample < SAMPLES
+                or sizes != ((5 if key[4] == 2 else 7)*size, 3*size, size, 5*size)
+                or not all(math.isfinite(v) and v >= 0 for v in times)
+                or times[4] <= 0 or times[6] <= 0 or times[7] <= 0
+                or not math.isclose(times[7], times[5]+times[6], rel_tol=1e-6, abs_tol=1e-8)):
+            raise ValueError("invalid provisioned sample")
+        samples = groups.setdefault(key, {})
+        if sample in samples:
+            raise ValueError("duplicate provisioned sample")
+        samples[sample] = (*sizes, *times)
+    if set(groups) != PROVISION_CASES or any(len(s) != SAMPLES for s in groups.values()):
+        raise ValueError("incomplete provisioned matrix")
+    return groups, data
+
+
+def summarize_provisioned(stdout, directory, name):
+    groups, data = read_provisioned(stdout)
+    (directory / (name + ".csv")).write_text("\n".join(data) + "\n", encoding="utf-8")
+    summarize_phase_runs(directory, name, [groups], PROVISION_FIELDS, 4)
+    return groups
+
+
+INFLIGHT_FIELDS = "operation,rows,cols,inner,variant,sample,device_bytes,host_result_bytes,copy_bytes,host_result_placement,record_ms,submit_ms,wait_ms,wall_ms,host_read_ms".split(",")
+INFLIGHT_CASES = {
+    (op, n, n if op == "matrix_chain" else 1, 8, capacity)
+    for op, extents in (("vector_chain", (65536, 1048576, 8388608)),
+                        ("matrix_chain", (128, 512, 1024)))
+    for n in extents for capacity in (1, 2, 4)
+}
+
+
+INFLIGHT_PLACEMENT_CASES = INFLIGHT_CASES | {
+    (op + "_direct", *shape) for op, *shape in INFLIGHT_CASES
+}
+
+
+INFLIGHT_FUSION_CASES = {
+    ("vector_chain" + suffix, n, 1, 8, capacity)
+    for n in (65536, 1048576, 8388608) for capacity in (1, 2, 4)
+    for suffix in ("_direct", "_fused_direct")
+}
+
+
+def read_inflight(stdout, cases=INFLIGHT_CASES):
+    lines = stdout.read_text(encoding="utf-8").splitlines()
+    header = ",".join(INFLIGHT_FIELDS)
+    if lines.count(header) != 1:
+        raise ValueError("missing or duplicate in-flight header")
+    data = lines[lines.index(header):]
+    groups = {}
+    for row in csv.DictReader(data):
+        if None in row or None in row.values():
+            raise ValueError("malformed in-flight sample")
+        key = (row["operation"], *(int(row[f]) for f in INFLIGHT_FIELDS[1:5]))
+        sample = int(row["sample"])
+        sizes = tuple(int(row[f]) for f in INFLIGHT_FIELDS[6:9])
+        placement = row["host_result_placement"]
+        direct = key[0].endswith("_direct")
+        slots = 1 if key[0].endswith("_fused_direct") else 2
+        if placement.startswith("vk:"):
+            if not 0 <= int(placement[3:]) < 32:
+                raise ValueError("invalid Vulkan memory type")
+        elif placement != ("d3d12:write_back" if direct else "d3d12:readback"):
+            raise ValueError("invalid host result placement")
+        times = tuple(float(row[f]) for f in INFLIGHT_FIELDS[10:])
+        size = key[1]*key[2]*4
+        if (key not in cases or not 0 <= sample < SAMPLES
+                or sizes != ((3+slots*key[4])*size, 8*size, 0 if direct else 8*size)
+                or not all(math.isfinite(v) and v >= 0 for v in times)
+                or times[3] <= 0 or sum(times[:3]) > times[3]+1e-8):
+            raise ValueError("invalid in-flight sample")
+        samples = groups.setdefault(key, {})
+        if sample in samples:
+            raise ValueError("duplicate in-flight sample")
+        if any(v[3] != placement for v in samples.values()):
+            raise ValueError("inconsistent in-flight placement")
+        samples[sample] = (*sizes, placement, *times)
+    if set(groups) != cases or any(len(s) != SAMPLES for s in groups.values()):
+        raise ValueError("incomplete in-flight matrix")
+    return groups, data
+
+
+def summarize_inflight(stdout, directory, name, cases):
+    groups, data = read_inflight(stdout, cases)
+    (directory / (name + ".csv")).write_text("\n".join(data) + "\n", encoding="utf-8")
+    summarize_phase_runs(directory, name, [groups], INFLIGHT_FIELDS, 4)
+    return groups
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-gpu")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--experiment", choices=("foundation", "dot", "wide-matrix", "wide-matrix-cooperative",
+    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "provisioned-execution", "inflight-execution", "inflight-placement", "inflight-fusion", "dot", "wide-matrix", "wide-matrix-cooperative",
                                                 "significand-matrix", "significand-matrix-cooperative",
                                                 "significand-matrix-native", "significand-matrix-native-cooperative",
                                                 "significand53-matrix", "significand53-matrix-cooperative",
@@ -276,7 +603,7 @@ def main():
     parser.add_argument("--backend", choices=("d3d12", "vk", "both"))
     parser.add_argument("--adapter", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=1800)
-    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--suite", choices=FOUNDATION_SUITES, default="all", help="foundation workload group")
     parser.add_argument("--baseline", type=Path, help="successful foundation evidence directory to compare")
     args = parser.parse_args()
@@ -285,8 +612,16 @@ def main():
     foundation = args.experiment == "foundation"
     if not foundation and (args.suite != "all" or args.baseline):
         parser.error("--suite and --baseline require the foundation experiment")
+    completion, completion_benchmark = COMPLETION_MODES.get(args.suite, (None, None)) if foundation else (None, None)
     selected_cases = foundation_cases(args.suite) if foundation else set()
-    matrix = args.experiment not in ("dot", "foundation")
+    lifecycle = args.experiment == "sparse-lifecycle"
+    provisioned = args.experiment == "provisioned-execution"
+    inflight_studies = {"inflight-execution": INFLIGHT_CASES,
+                        "inflight-placement": INFLIGHT_PLACEMENT_CASES,
+                        "inflight-fusion": INFLIGHT_FUSION_CASES}
+    inflight = args.experiment in inflight_studies
+    inflight_cases = inflight_studies.get(args.experiment)
+    matrix = not (foundation or lifecycle or provisioned or inflight or args.experiment == "dot")
     cooperative = args.experiment.endswith("-cooperative")
     full = args.experiment.startswith("significand-")
     wide = args.experiment.startswith("significand53-")
@@ -309,8 +644,15 @@ def main():
                 "stages": [], "complete": False}
     if foundation:
         manifest["suite"] = args.suite
+        manifest["cases"] = sorted(selected_cases)
         if args.baseline:
             manifest["baseline"] = str(args.baseline.resolve())
+    if lifecycle:
+        manifest["cases"] = sorted(LIFECYCLE_CASES)
+    if provisioned:
+        manifest["cases"] = sorted(PROVISION_CASES)
+    if inflight:
+        manifest["cases"] = sorted(inflight_cases)
     manifest_path = directory / "manifest.json"
     write_json(manifest_path, manifest)
     print("Evidence:", directory, flush=True)
@@ -321,6 +663,9 @@ def main():
         if benchmark and result["passed"]:
             try:
                 groups = (summarize_foundation(directory / result["stdout"], directory, name, selected_cases) if foundation else
+                          summarize_lifecycle(directory / result["stdout"], directory, name) if lifecycle else
+                          summarize_provisioned(directory / result["stdout"], directory, name) if provisioned else
+                          summarize_inflight(directory / result["stdout"], directory, name, inflight_cases) if inflight else
                           summarize(directory / result["stdout"], directory, name, matrix, matrix_cases))
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"
@@ -332,8 +677,10 @@ def main():
         print(name + (": PASS" if result["passed"] else ": FAIL (see logs)"), flush=True)
         return result["passed"], groups
 
-    configured = not cooperative or stage("configure", ["cmake", "-S", str(ROOT), "-B", str(build),
-        "-DMATHURGY_COOPERATIVE_MATRIX_QUALIFICATION=ON"])[0]
+    configured = True
+    if cooperative or completion:
+        option = "MATHURGY_COMPLETION_QUALIFICATION" if completion else "MATHURGY_COOPERATIVE_MATRIX_QUALIFICATION"
+        configured = stage("configure", ["cmake", "-S", str(ROOT), "-B", str(build), f"-D{option}=ON"])[0]
     if configured and stage("build", ["cmake", "--build", str(build), "--config", "Release", "--parallel"])[0]:
         backends = ("d3d12", "vk") if args.backend == "both" else (args.backend,)
         executables = {b: str(build / "Release" / ("mathurgy-qualify-" + b + ".exe"))
@@ -341,14 +688,30 @@ def main():
         results = {b: [] for b in backends}
         for backend in backends:
             stage(backend + "-capabilities", [executables[backend], "--capabilities", str(args.adapter)])
+        if completion:
+            for backend in backends:
+                stage(backend + "-qualify-" + completion,
+                      [executables[backend], "--" + completion, str(build / "shaders"), str(args.adapter)])
+            if not all(s["passed"] for s in manifest["stages"]):
+                manifest.update(complete=True, passed=False)
+                write_json(manifest_path, manifest)
+                raise SystemExit("Completion qualification failed; see " + str(manifest_path))
+        if foundation and args.suite == "campaign":
+            for backend in backends:
+                stage(backend + "-qualify", [executables[backend], str(build / "shaders"), str(args.adapter)])
+                stage(backend + "-async", [executables[backend], "--async", str(build / "shaders"), str(args.adapter)])
+            if not all(s["passed"] for s in manifest["stages"]):
+                manifest.update(complete=True, passed=False)
+                write_json(manifest_path, manifest)
+                raise SystemExit("Physical qualification failed; see " + str(manifest_path))
         for run in range(args.runs):
             order = backends if run % 2 == 0 else backends[::-1]
             for backend in order:
                 cases = SIGNIFICAND53_CASES.union(SIGNIFICAND53_NATIVE_CASES if native else ()) if wide else SIGNIFICAND_CASES.union(NATIVE_CASES if native else ()) if full else MATRIX_CASES.union(
                     FUSED_CASES if cooperative else DOT4_CASES if matrix and backend == "d3d12" else ())
                 passed, groups = stage(f"{backend}-run-{run + 1}",
-                    [executables[backend], "--bench-" + args.experiment,
-                     str(build / "shaders"), str(args.adapter), *([args.suite] if foundation else [])], True, cases)
+                    [executables[backend], "--bench-" + (completion_benchmark or args.experiment),
+                     str(build / "shaders"), str(args.adapter), *([args.suite] if foundation and not completion else [])], True, cases)
                 if passed:
                     results[backend].append(groups)
         for backend, runs in results.items():
@@ -363,6 +726,12 @@ def main():
                             result.update(passed=False, error=str(exc))
                         manifest["stages"].append(result)
                         print(result["name"] + (": PASS" if result["passed"] else ": FAIL (see manifest)"), flush=True)
+                elif lifecycle:
+                    summarize_lifecycle_runs(directory, backend, runs)
+                elif provisioned:
+                    summarize_phase_runs(directory, backend, runs, PROVISION_FIELDS, 4)
+                elif inflight:
+                    summarize_phase_runs(directory, backend, runs, INFLIGHT_FIELDS, 4)
                 else:
                     summarize_runs(directory, backend, runs, matrix)
     manifest["complete"] = True

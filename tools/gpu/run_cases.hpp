@@ -88,4 +88,5 @@ void qualify_runs(Device& device, Pipeline& segmented, Pipeline& mark,
                   << " elements, exact, single/distinct/repeated runs\n";
     }
 }
+
 }

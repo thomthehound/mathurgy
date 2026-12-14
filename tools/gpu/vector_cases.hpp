@@ -6,7 +6,7 @@
 namespace mathurgy::qualification {
 
 template<class Device, class Pipeline>
-void qualify_vector(Device& device, Pipeline& combine, Pipeline& update,
+void qualify_vector(Device& device, Pipeline& combine, Pipeline& update, Pipeline& fused,
                     Pipeline& resident_combine, Pipeline& resident_update,
                     Pipeline& dot, Pipeline& reduce, Pipeline& fill) {
     using gpu::memory;
@@ -40,6 +40,8 @@ void qualify_vector(Device& device, Pipeline& combine, Pipeline& update,
         auto r_z = device.allocate(hx.size(), memory::readback);
         auto r_initial_y = device.allocate(hx.size(), memory::readback);
         auto r_initial_z = device.allocate(hx.size(), memory::readback);
+        auto r_rebound_z = device.allocate(hx.size(), memory::readback);
+        auto r_fused = device.allocate(hx.size(), memory::readback);
         const auto xv = gpu::view<float>(dx, start, n);
         const auto yv = gpu::view<float>(dy, start, n);
         const auto zv = gpu::view<float>(dz, start, n);
@@ -59,8 +61,15 @@ void qualify_vector(Device& device, Pipeline& combine, Pipeline& update,
             scalar_sum.record_dot(dot, reduce, fill, du, du, alpha);
             scalar_sum.record(reduce, fill, dv, beta);
             gpu::axpby(device, combine, a, xv, b, yv, zv);
+            device.copy(dz, r_initial_z);
+            gpu::axpby(device, combine, -a, yv, b, xv, zv);
+            device.copy(dz, r_rebound_z);
+            gpu::axpby_add(device, fused, a, xv, b, yv, xv, zv);
+            gpu::axpby_add(device, fused, a, xv.subview(n, 0), b, yv.subview(n, 0),
+                           xv.subview(n, 0), zv.subview(n, 0));
+            device.copy(dz, r_fused);
             gpu::axpby_inplace(device, update, b, xv, a, yv);
-            device.copy(dz, r_initial_z); device.copy(dy, r_initial_y);
+            device.copy(dy, r_initial_y);
             gpu::axpby(device, resident_combine, av, xv, bv, yv, zv);
             gpu::axpby_inplace(device, resident_update, av, xv, bv, yv);
             gpu::axpby(device, combine, a, xv.subview(n, 0), b, yv.subview(n, 0), zv.subview(n, 0));
@@ -86,6 +95,12 @@ void qualify_vector(Device& device, Pipeline& combine, Pipeline& update,
                         if (operation == 0) {
                             expected = double(a) * xx + double(b) * yy;
                             magnitude = std::abs(double(a) * xx) + std::abs(double(b) * yy);
+                        } else if (operation == 4) {
+                            expected = double(a) * xx + double(b) * yy + xx;
+                            magnitude = std::abs(double(a) * xx) + std::abs(double(b) * yy) + std::abs(xx);
+                        } else if (operation == 3) {
+                            expected = -double(a) * yy + double(b) * xx;
+                            magnitude = std::abs(double(a) * yy) + std::abs(double(b) * xx);
                         } else if (operation == 1) {
                             expected = initial_y;
                             magnitude = y_magnitude;
@@ -100,6 +115,8 @@ void qualify_vector(Device& device, Pipeline& combine, Pipeline& update,
                 }
             };
             verify(r_initial_z, 0);
+            verify(r_rebound_z, 3);
+            verify(r_fused, 4);
             verify(r_initial_y, 1);
             verify(r_z, 2);
             verify(r_y, 2);
@@ -108,4 +125,60 @@ void qualify_vector(Device& device, Pipeline& combine, Pipeline& update,
                   << " elements, immediate/device coefficients, in-place/out-of-place, exact guards\n";
     }
 }
+
+template<class Device, class Pipeline>
+void qualify_binding_reuse(Device& device, const std::filesystem::path& shaders,
+                           Pipeline& combine, Pipeline& update) {
+    using gpu::memory;
+    auto multiply=device.create_pipeline(gpu::kernel::vector_multiply_fp32,shaders);
+    auto scale=device.create_pipeline(gpu::kernel::vector_scale_fp32,shaders);
+    constexpr unsigned n=8;
+    const auto start=device.storage_alignment()/sizeof(float);
+    const auto second=start+((n+start-1)/start)*start;
+    std::vector<float> a(second+n+1,2.f), b(a.size(),3.f), seed(a.size(),-12345.f);
+    std::fill_n(a.begin()+second,n,5.f);
+    const auto stage=[&](const auto& values) {
+        auto h=device.allocate(values.size()*sizeof(float),memory::upload);
+        h.write(std::as_bytes(std::span(values)));
+        return h;
+    };
+    auto ha=stage(a), hb=stage(b), hz=stage(seed);
+    auto da=device.allocate(ha.size(),memory::device), db=device.allocate(hb.size(),memory::device);
+    auto dz=device.allocate(hz.size(),memory::device);
+    auto first=device.allocate(hz.size(),memory::readback), product=device.allocate(hz.size(),memory::readback),
+         final=device.allocate(hz.size(),memory::readback);
+    const auto x=gpu::view<float>(da,start,n), y=gpu::view<float>(db,start,n), z=gpu::view<float>(dz,start,n);
+    const auto x2=gpu::view<float>(da,second,n), z2=gpu::view<float>(dz,second,n);
+    for (unsigned pass=0;pass<2;++pass) {
+        device.begin();
+        device.copy(ha,da); device.copy(hb,db); device.copy(hz,dz);
+        gpu::axpby(device,combine,2.f,x,1.f,y,z);
+        gpu::axpby(device,combine,3.f,x,2.f,y,z);
+        device.copy(dz,first);
+        gpu::multiply(device,multiply,x,y,z);
+        device.copy(dz,product);
+        gpu::scale(device,scale,4.f,x,z);
+        gpu::multiply(device,multiply,x.subview(0,4),y.subview(0,4),z.subview(0,4));
+        // Change offsets with equal extents, then grow the bound ranges.
+        gpu::multiply(device,multiply,x2.subview(0,4),y.subview(0,4),z2.subview(0,4));
+        gpu::multiply(device,multiply,x2,y,z2);
+        gpu::axpby_inplace(device,update,1.f,x,1.f,z);
+        gpu::axpby_inplace(device,update,1.f,x,1.f,z);
+        device.copy(dz,final); device.submit();
+        auto expected=seed, actual=seed;
+        std::fill_n(expected.begin()+start,n,12.f);
+        first.read(std::as_writable_bytes(std::span(actual)));
+        if (actual!=expected) throw std::runtime_error("repeated binding or constant mismatch");
+        std::fill_n(expected.begin()+start,n,6.f);
+        product.read(std::as_writable_bytes(std::span(actual)));
+        if (actual!=expected) throw std::runtime_error("compatible pipeline binding mismatch");
+        std::fill_n(expected.begin()+start,4,10.f);
+        std::fill_n(expected.begin()+start+4,4,12.f);
+        std::fill_n(expected.begin()+second,n,15.f);
+        final.read(std::as_writable_bytes(std::span(actual)));
+        if (actual!=expected) throw std::runtime_error("layout switch or rebound range mismatch");
+    }
+    std::cout << "Native bindings: repeated operands, compatible and incompatible pipelines, subranges and recording reset passed\n";
+}
+
 }

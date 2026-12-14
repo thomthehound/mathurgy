@@ -13,6 +13,7 @@ namespace mathurgy::vk {
 class device;
 enum class matrix_arithmetic { none, fp16, int8 };
 struct wide_arithmetic { bool int64 = false; bool fp64 = false; };
+enum class shader_memory { ordinary, device_scope };
 
 // The device must outlive its resources; resources must outlive recorded uses.
 class buffer {
@@ -39,6 +40,7 @@ public:
     void read(std::span<std::byte> data) const;
 };
 
+// Owns a native executable; immutable binding layouts belong to the device.
 class pipeline {
     struct implementation;
     std::unique_ptr<implementation> impl;
@@ -68,7 +70,8 @@ class device {
 public:
     static constexpr unsigned gemm_tile = gpu::specification(gpu::kernel::gemm).spirv_tile;
     explicit device(unsigned adapter, unsigned in_flight = 1,
-                    matrix_arithmetic matrix = matrix_arithmetic::none, wide_arithmetic wide = {});
+                    matrix_arithmetic matrix = matrix_arithmetic::none, wide_arithmetic wide = {},
+                    shader_memory memory_model = shader_memory::ordinary);
     ~device();
     device(const device&) = delete;
     device& operator=(const device&) = delete;
@@ -90,6 +93,8 @@ public:
     void begin(bool timed = false);
     double elapsed_ms() const;
     std::size_t storage_alignment() const noexcept;
+    bool supports_subgroup_arithmetic() const noexcept;
+    bool supports_subgroup_size(unsigned size) const noexcept;
     void copy(buffer& source, buffer& destination);
     // Byte ranges need four-byte aligned offsets and lengths. Empty copies do no work.
     void copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> destination);

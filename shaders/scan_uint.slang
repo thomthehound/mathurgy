@@ -16,8 +16,9 @@ groupshared uint tree[64];
 groupshared uint carry;
 #endif
 
-// Each lane owns four adjacent elements. Scan their register totals
-// through a radix-four tree; lane zero retains the complete tile total.
+// Each lane owns four adjacent elements. The two radix-four upsweep
+// levels retain disjoint subtree totals; each lane reads its exclusive
+// prefix directly without a shared-memory downsweep.
 uint scan_tile(uint t, uint value, out uint total)
 {
     tree[t] = value;
@@ -31,33 +32,16 @@ uint scan_tile(uint t, uint value, out uint total)
         GroupMemoryBarrierWithGroupSync();
     }
 
-    total = 0;
-    if (t == 0)
-    {
-        uint a = tree[15], b = tree[31], c = tree[47], d = tree[63];
-        tree[15] = 0;
-        tree[31] = a;
-        tree[47] = a + b;
-        tree[63] = a + b + c;
-        total = a + b + c + d;
-    }
-    GroupMemoryBarrierWithGroupSync();
+    total = t == 0 ? tree[15] + tree[31] + tree[47] + tree[63] : 0;
+    uint prefix = 0;
     [unroll]
-    for (uint stride = 4; stride > 0; stride /= 4)
+    for (uint j = 0; j < 3; ++j)
     {
-        uint right = (t + 1) * 4 * stride - 1;
-        if (right < 64)
-        {
-            uint a = tree[right - 3*stride], b = tree[right - 2*stride];
-            uint c = tree[right - stride], prefix = tree[right];
-            tree[right - 3*stride] = prefix;
-            tree[right - 2*stride] = prefix + a;
-            tree[right - stride] = prefix + a + b;
-            tree[right] = prefix + a + b + c;
-        }
-        GroupMemoryBarrierWithGroupSync();
+        if (j < (t >> 4)) prefix += tree[16*j + 15];
+        if (j < ((t >> 2) & 3u)) prefix += tree[(t & 48u) + 4*j + 3];
+        if (j < (t & 3u)) prefix += tree[(t & 60u) + j];
     }
-    return tree[t];
+    return prefix;
 }
 
 uint4 load_values(uint first, uint last)

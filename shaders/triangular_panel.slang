@@ -12,7 +12,75 @@ float coefficient(uint row, uint col)
     return factor[transposed != 0 ? col*factor_pitch+row : row*factor_pitch+col];
 }
 
-#ifdef MATHURGY_TRIANGULAR_UPDATE
+#if defined(MATHURGY_TRIANGULAR_NARROW) && defined(MATHURGY_TRIANGULAR_UPDATE)
+typealias ReductionValue = float;
+#include "row_reduce.slangh"
+
+[shader("compute")]
+[numthreads(128, 1, 1)]
+void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
+{
+    if (status[0] != 0xffffffffu) return;
+    uint row = (forward != 0 ? first+width : 0u) + group.y*16 + (lane.x >> 3);
+    uint limit = forward != 0 ? n : first;
+    uint local = lane.x & 7u;
+    uint col = group.x;
+    float sum = 0.0f;
+    if (row < limit)
+        for (uint j = local; j < width; j += 8)
+            sum += coefficient(row,first+j) * rhs[(first+j)*rhs_pitch+col];
+    sum = row_reduce(sum, lane.x, 8);
+    if (local == 0 && row < limit)
+        rhs[row*rhs_pitch+col] -= sum;
+}
+
+#elif defined(MATHURGY_TRIANGULAR_NARROW)
+groupshared float panel[64][65];
+groupshared float pivots[64];
+
+// Index the panel in substitution order, including backward solves.
+uint ordered_row(uint i)
+{
+    return first + (forward != 0 ? i : width-1-i);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
+{
+    if (status[0] != 0xffffffffu) return;
+    uint i = lane.x, col = group.x;
+    float value = 0.0f;
+    if (i < width)
+    {
+        uint row = ordered_row(i);
+        value = rhs[row*rhs_pitch+col];
+        // Adjacent lanes load along the physically contiguous factor axis.
+        if (transposed != 0)
+            for (uint j = 0; j <= i; ++j)
+                panel[i][j] = coefficient(row,ordered_row(j));
+        else
+            for (uint j = 0; j < width; ++j)
+                if (j >= i) panel[j][i] = coefficient(ordered_row(j),row);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    // Each pivot has its own slot, so the next pivot cannot overwrite a
+    // value still being consumed by another lane.
+    for (uint j = 0; j < width; ++j)
+    {
+        if (i == j)
+        {
+            value /= panel[j][j];
+            pivots[j] = value;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (i > j && i < width)
+            value -= panel[i][j] * pivots[j];
+    }
+    if (i < width) rhs[ordered_row(i)*rhs_pitch+col] = value;
+}
+
+#elif defined(MATHURGY_TRIANGULAR_UPDATE)
 groupshared float left_tile[16][16];
 groupshared float right_tile[16][16];
 

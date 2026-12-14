@@ -1,5 +1,6 @@
 #pragma once
 #include "gemm_cases.hpp"
+#include "cg_batch_fixture.hpp"
 #include <mathurgy/gpu/conjugate_gradient.hpp>
 #include <limits>
 #include <mathurgy/gpu/matrix_ops.hpp>
@@ -29,45 +30,47 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline>& kernels, Pipeline& 
             {0, 0x1.fffffep-126f, true, 0.f}, {1, 2.f, true, 0x1p-126f},
             {0, 0x1p-126f, true, 0.f}, {1, 2.f, false, 0.f},
             {0, 0x1.fffffep+127f, true, 0.f}, {1, 0.5f, false, 0.f}};
-        std::vector<decltype(scalar)> uploads, snapshots, states;
-        for (const auto& c : cases) {
-            auto upload = device.allocate(scalar.size(), memory::upload);
-            std::array<float,256> partials{};
-            if (c.value >= 2*std::numeric_limits<float>::min()) {
-                partials[0] = c.value*0.5f;
-                partials[255] = c.value*0.5f;
-            } else partials[255] = c.value;
-            upload.write(std::as_bytes(std::span(partials)));
-            uploads.push_back(std::move(upload));
-            states.push_back(device.allocate(sizeof(iteration_state), memory::readback));
-            for (unsigned i = 0; i < 2; ++i)
-                snapshots.push_back(device.allocate(sizeof(gpu::groups), memory::readback));
-        }
-        device.begin();
-        decltype(scalar)* reads[]{&scalar};
-        decltype(scalar)* writes[]{&state, &rows, &tiles};
-        for (unsigned i = 0; i < std::size(cases); ++i) {
-            device.copy(uploads[i], scalar);
-            device.dispatch(kernels.control, {1}, reads, writes, {cases[i].phase, 0, 65535, 256});
-            device.copy(rows, snapshots[2*i]);
-            device.copy(tiles, snapshots[2*i+1]);
-            device.copy(state, states[i]);
-        }
-        device.submit();
-        for (unsigned i = 0; i < std::size(cases); ++i) {
-            iteration_state observed{};
-            states[i].read(std::as_writable_bytes(std::span(&observed, 1)));
-            if (observed.coefficient != cases[i].coefficient)
-                throw std::runtime_error("CG scalar coefficient mismatch");
-            const std::array<std::uint32_t, 2> full{65535, 256};
-            for (unsigned j = 0; j < full.size(); ++j) {
-                std::array<std::uint32_t, 3> packet{};
-                snapshots[2*i+j].read(std::as_writable_bytes(std::span(packet)));
-                if (packet != std::array<std::uint32_t, 3>{cases[i].running ? full[j] : 0, 1, 1})
-                    throw std::runtime_error("CG dispatch packet mismatch");
+        for (unsigned count : {1u,2u,8u,9u,32u,33u,128u,129u,256u}) {
+            std::vector<decltype(scalar)> uploads, snapshots, states;
+            for (const auto& c : cases) {
+                auto upload = device.allocate(scalar.size(), memory::upload);
+                std::array<float,256> partials{};
+                if (count > 1 && c.value >= 2*std::numeric_limits<float>::min()) {
+                    partials[0] = c.value*0.5f;
+                    partials[count-1] = c.value*0.5f;
+                } else partials[count-1] = c.value;
+                upload.write(std::as_bytes(std::span(partials)));
+                uploads.push_back(std::move(upload));
+                states.push_back(device.allocate(sizeof(iteration_state), memory::readback));
+                for (unsigned i = 0; i < 2; ++i)
+                    snapshots.push_back(device.allocate(sizeof(gpu::groups), memory::readback));
+            }
+            device.begin();
+            decltype(scalar)* reads[]{&scalar};
+            decltype(scalar)* writes[]{&state, &rows, &tiles};
+            for (unsigned i = 0; i < std::size(cases); ++i) {
+                device.copy(uploads[i], scalar);
+                device.dispatch(kernels.control, {1}, reads, writes, {cases[i].phase, 0, 65535, count});
+                device.copy(rows, snapshots[2*i]);
+                device.copy(tiles, snapshots[2*i+1]);
+                device.copy(state, states[i]);
+            }
+            device.submit();
+            for (unsigned i = 0; i < std::size(cases); ++i) {
+                iteration_state observed{};
+                states[i].read(std::as_writable_bytes(std::span(&observed, 1)));
+                if (observed.coefficient != cases[i].coefficient)
+                    throw std::runtime_error("CG scalar coefficient mismatch");
+                const std::array<std::uint32_t, 2> full{65535, count};
+                for (unsigned j = 0; j < full.size(); ++j) {
+                    std::array<std::uint32_t, 3> packet{};
+                    snapshots[2*i+j].read(std::as_writable_bytes(std::span(packet)));
+                    if (packet != std::array<std::uint32_t, 3>{cases[i].running ? full[j] : 0, 1, 1})
+                        throw std::runtime_error("CG dispatch packet mismatch");
+                }
             }
         }
-        std::cout << "CG scalar coefficients and dispatch packets: exact ratios, breakdown, full/zero grids and reinitialization passed\n";
+        std::cout << "CG scalar coefficients and dispatch packets: nine reduction extents, exact ratios, breakdown, full/zero grids and reinitialization passed\n";
     }
     struct fixture { unsigned n; float diagonal; bool exact_initial, limited; };
     for (const auto test : {fixture{1,4,false,false}, fixture{17,4,false,false},
@@ -296,6 +299,7 @@ void qualify_pcg(Device& device, const std::filesystem::path& shaders, gpu::cg_p
             for (unsigned batch=0;batch<(coupled?16u:1u);++batch) {
                 device.begin();
                 for (unsigned i=0;i<(coupled?4u:1u);++i) solver.record_step();
+                if (coupled && batch==0) solver.record_residual_sq(db.view(),norm.view());
                 device.submit();
             }
             const auto observe=[&] {
@@ -355,4 +359,205 @@ void qualify_pcg(Device& device, const std::filesystem::path& shaders, gpu::cg_p
         exercise(dense,gemv,"dense PCG",gpu::csr_row_lanes::workgroup);
     }
 }
+template<class Device, class Pipeline>
+void qualify_csr_cg_schedules(Device& device, const std::filesystem::path& shaders,
+                         gpu::cg_pipelines<Pipeline>& kernels, Pipeline& scalar,
+                         const gpu::cg_completion_pipelines<Pipeline>* completion = nullptr,
+                         const gpu::cg_completion_pipelines<Pipeline>* pcg_completion = nullptr) {
+    using gpu::memory;
+    std::optional<Pipeline> cg,pcg;
+    if (!completion) {
+        cg.emplace(device.create_pipeline(gpu::kernel::cg_resident,shaders));
+        pcg.emplace(device.create_pipeline(gpu::kernel::pcg_resident,shaders));
+    }
+    auto init=device.create_pipeline(gpu::kernel::pcg_init,shaders);
+    auto control=device.create_pipeline(gpu::kernel::pcg_control,shaders);
+    auto update=device.create_pipeline(gpu::kernel::pcg_update,shaders);
+    const auto upload=[&](const auto& values) {
+        using T=typename std::decay_t<decltype(values)>::value_type;
+        auto host=gpu::allocate<T>(device,values.size(),memory::upload);
+        auto resident=gpu::allocate<T>(device,values.size(),memory::device);
+        host.write(values);
+        device.begin(); gpu::copy(device,host.view(),resident.view()); device.submit();
+        return resident;
+    };
+    struct fixture { unsigned n, budget; bool exact_initial, indefinite; };
+    const std::array tests = completion ?
+        std::array{fixture{257,0,false,false},fixture{257,1,false,false},
+                   fixture{256,32,false,false},fixture{257,32,true,false},
+                   fixture{65535,32,false,false},fixture{257,32,false,true}} :
+        std::array{fixture{17,0,false,false},fixture{129,1,false,false},
+                   fixture{1,32,false,false},fixture{17,32,true,false},
+                   fixture{256,32,false,false},fixture{1,32,false,true}};
+    for (auto test : tests) {
+        const auto n=test.n;
+        std::vector<std::uint32_t> offsets(n+1),columns;
+        std::vector<float> values,expected(n),rhs(n),initial(n),inverse(n);
+        for (unsigned i=0;i<n;++i) {
+            expected[i]=float(int(i%17)-8)/8.f;
+            initial[i]=test.exact_initial ? expected[i] : float(int(i%5)-2)/16.f;
+        }
+        for (unsigned r=0;r<n;++r) {
+            const float diagonal=test.indefinite ? -4.f : r%3==0 ? 8.f : 4.f;
+            inverse[r]=1.f/std::abs(diagonal);
+            const auto add=[&](unsigned col,float value) {
+                columns.push_back(col); values.push_back(value); rhs[r]+=value*expected[col];
+            };
+            if (r) add(r-1,-1.f);
+            add(r,diagonal);
+            if (r+1<n) add(r+1,-1.f);
+            offsets[r+1]=static_cast<std::uint32_t>(columns.size());
+        }
+        gpu::validate_csr(n,n,offsets,columns);
+        auto o=upload(offsets),i=upload(columns);
+        auto v=upload(values),b=upload(rhs),inv=upload(inverse),source=upload(initial);
+        auto x=gpu::allocate<float>(device,n,memory::device);
+        auto rx=gpu::allocate<float>(device,n,memory::readback);
+        auto state=gpu::allocate<iteration_state>(device,1,memory::device);
+        auto rs=gpu::allocate<iteration_state>(device,1,memory::readback);
+        const gpu::csr_view matrix(n,o.view(),i.view(),v.view());
+        const gpu::diagonal_preconditioner preconditioner{inv.view(),init,control,update};
+        const float tolerance=1e-10f*float(std::max(1u,n/256));
+        for (bool preconditioned : {false,true}) {
+            gpu::conjugate_gradient<Device,Pipeline,std::remove_cv_t<decltype(matrix)>> reference(
+                device,kernels,scalar,matrix,tolerance,x.view(),
+                gpu::csr_row_lanes::scalar,
+                preconditioned ? std::optional{preconditioner} : std::nullopt);
+            const auto observe=[&](auto view) {
+                device.begin();
+                gpu::copy(device,x.view(),rx.view()); gpu::copy(device,view,rs.view()); device.submit();
+                std::array<iteration_state,1> s{}; rs.read(s);
+                std::vector<float> observed(n); rx.read(observed);
+                return std::pair{s[0],std::move(observed)};
+            };
+            device.begin(); gpu::copy(device,source.view(),x.view());
+            reference.record_init(b.view());
+            for (unsigned step=0;step<test.budget;++step) reference.record_step();
+            device.submit();
+            const auto [baseline,baseline_x]=observe(reference.status_view());
+            auto execute=[&] {
+                if (completion) {
+                    gpu::conjugate_gradient<Device,Pipeline,std::remove_cv_t<decltype(matrix)>> fused(
+                        device,kernels,scalar,matrix,tolerance,x.view(),gpu::csr_row_lanes::scalar,
+                        preconditioned ? std::optional{preconditioner} : std::nullopt,
+                        preconditioned ? pcg_completion : completion);
+                    device.begin(); gpu::copy(device,source.view(),x.view());
+                    fused.record_init(b.view());
+                    for (unsigned step=0;step<test.budget;++step) fused.record_step();
+                    device.submit();
+                    const auto first=observe(fused.status_view());
+                    // Continue terminal execution without restarting the counter.
+                    if (first.first.status!=iteration_status::running) {
+                        device.begin();
+                        for (unsigned step=0;step<4;++step) fused.record_step();
+                        device.submit();
+                        const auto after=observe(fused.status_view());
+                        if (after.first.status!=first.first.status ||
+                            after.first.iterations!=first.first.iterations ||
+                            after.first.residual_squared!=first.first.residual_squared ||
+                            after.first.coefficient!=first.first.coefficient || after.second!=first.second)
+                            throw std::runtime_error("fused solver terminal state changed");
+                        device.begin(); gpu::copy(device,source.view(),x.view());
+                        fused.record_init(b.view());
+                        for (unsigned step=0;step<test.budget;++step) fused.record_step();
+                        device.submit();
+                        const auto restarted=observe(fused.status_view());
+                        if (restarted.first.status!=first.first.status ||
+                            restarted.first.iterations!=first.first.iterations ||
+                            restarted.first.residual_squared!=first.first.residual_squared ||
+                            restarted.first.coefficient!=first.first.coefficient || restarted.second!=first.second)
+                            throw std::runtime_error("fused solver restart changed");
+                    }
+                    return first;
+                }
+                device.begin(); gpu::copy(device,source.view(),x.view());
+                if (preconditioned)
+                    gpu::record_csr_cg<true>(device,*pcg,matrix,b.view(),x.view(),state.view(),tolerance,test.budget,inv.view());
+                else gpu::record_csr_cg(device,*cg,matrix,b.view(),x.view(),state.view(),tolerance,test.budget);
+                device.submit();
+                return observe(state.view());
+            };
+            const auto [result,actual]=execute();
+            const auto expected_status=test.indefinite ? iteration_status::breakdown :
+                test.budget<2 ? iteration_status::running : iteration_status::residual_converged;
+            if (result.status!=expected_status || result.status!=baseline.status ||
+                result.iterations>test.budget ||
+                (result.status==iteration_status::running && result.iterations!=test.budget) ||
+                !std::isfinite(result.residual_squared) || result.residual_squared<0 ||
+                !std::isfinite(result.coefficient))
+                throw std::runtime_error("CSR CG schedule state mismatch");
+            if ((test.exact_initial || test.indefinite || !test.budget) &&
+                (actual!=initial || result.iterations!=0 || result.coefficient!=0.f))
+                throw std::runtime_error("CSR CG schedule initial/terminal preservation mismatch");
+            if (result.status==iteration_status::running &&
+                (std::abs(result.residual_squared-baseline.residual_squared)>2e-5f*baseline.residual_squared ||
+                 std::abs(result.coefficient-baseline.coefficient)>2e-5f*std::abs(baseline.coefficient)))
+                throw std::runtime_error("CSR CG schedule active recurrence mismatch");
+            double squared=0;
+            for (unsigned r=0;r<n;++r) {
+                if (!std::isfinite(actual[r]) || std::abs(actual[r]-baseline_x[r])>2e-5f)
+                    throw std::runtime_error("CSR CG schedule reference solution mismatch");
+                double ax=0;
+                for (unsigned j=offsets[r];j<offsets[r+1];++j)
+                    ax+=double(values[j])*actual[columns[j]];
+                const double error=double(rhs[r])-ax;
+                squared+=error*error;
+                if (result.status==iteration_status::residual_converged &&
+                    std::abs(actual[r]-expected[r])>1e-5f)
+                    throw std::runtime_error("CSR CG schedule solution mismatch");
+            }
+            if (result.status==iteration_status::residual_converged &&
+                (result.residual_squared>tolerance || squared>4*double(tolerance)))
+                throw std::runtime_error("CSR CG schedule residual mismatch");
+        }
+    }
+    std::cout << (completion ? (completion->update ? "Fused iteration CSR CG/PCG" :
+                 "Fused curvature CSR CG/PCG") : "Single-workgroup CSR CG/PCG")
+              << ": bounded budget, convergence, breakdown and partial tiles passed\n";
+}
+
+template<class Device>
+void qualify_csr_cg_batch(Device& device,const std::filesystem::path& shaders) {
+    using gpu::memory;
+    auto cg=device.create_pipeline(gpu::kernel::cg_resident,shaders);
+    auto pcg=device.create_pipeline(gpu::kernel::pcg_resident,shaders);
+    const auto upload=[&](const auto& values) {
+        using T=typename std::decay_t<decltype(values)>::value_type;
+        auto host=gpu::allocate<T>(device,values.size(),memory::upload);
+        auto resident=gpu::allocate<T>(device,values.size(),memory::device);
+        host.write(values);
+        device.begin(); gpu::copy(device,host.view(),resident.view()); device.submit();
+        return resident;
+    };
+    struct fixture { unsigned n,count,budget; bool wide; };
+    for (const auto test : {fixture{1,5,32,false},fixture{17,5,32,false},
+                            fixture{129,5,32,false},fixture{256,5,32,false},
+                            fixture{129,33,64,true},fixture{256,1024,64,true}}) {
+        const auto [n,count,limit,wide]=test;
+        const csr_cg_batch_fixture data(n,count,true,wide);
+        auto o=upload(data.offsets),i=upload(data.columns);
+        auto v=upload(data.values),rhs=upload(data.rhs),initial=upload(data.initial),inv=upload(data.inverse);
+        auto x=gpu::allocate<float>(device,data.rhs.size(),memory::device);
+        auto state=gpu::allocate<iteration_state>(device,count,memory::device);
+        auto rx=gpu::allocate<float>(device,data.rhs.size(),memory::readback);
+        auto rs=gpu::allocate<iteration_state>(device,count,memory::readback);
+        std::vector<float> actual(data.rhs.size());
+        std::vector<iteration_state> states(count);
+        for (bool preconditioned : {false,true}) for (unsigned budget : {0u,limit}) {
+            constexpr float tolerance=1e-10f;
+            device.begin(); gpu::copy(device,initial.view(),x.view());
+            if (preconditioned)
+                gpu::record_csr_cg_batch<true>(device,pcg,o.view(),i.view(),v.view(),rhs.view(),x.view(),
+                                               state.view(),tolerance,budget,inv.view());
+            else
+                gpu::record_csr_cg_batch(device,cg,o.view(),i.view(),v.view(),rhs.view(),x.view(),
+                                          state.view(),tolerance,budget);
+            gpu::copy(device,x.view(),rx.view()); gpu::copy(device,state.view(),rs.view());
+            device.submit(); rx.read(actual); rs.read(states);
+            data.verify(n,actual,states,tolerance,budget,true);
+        }
+    }
+    std::cout << "Batched resident CSR CG/PCG: independent coefficients, varied sparsity and conditioning, convergence, breakdown and zero budget passed\n";
+}
+
 }

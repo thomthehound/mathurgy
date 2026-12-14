@@ -36,18 +36,30 @@
 #include "activation.slangh"
 #endif
 
-// Each lane retains a 2x2 output microtile while the group shares the inputs.
+// Each lane retains a 2x2 or 4x4 output microtile.
 // Pad the shared rows so transposed loads do not write a single bank.
-groupshared float tile_a[32][17];
-groupshared float tile_b[16][33];
+#ifdef MATHURGY_GEMM_BLOCKED
+static const uint blocks = 4;
+#else
+static const uint blocks = 2;
+#endif
+static const uint extent = 16 * blocks;
+groupshared float tile_a[extent][17];
+groupshared float tile_b[16][extent+1];
 
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 {
-    uint row0 = group.y * 32 + lane.y;
-    uint col0 = group.x * 32 + lane.x;
-    float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    uint row0 = group.y * extent + lane.y;
+    uint col0 = group.x * extent + lane.x;
+#ifdef MATHURGY_GEMM_BLOCKED
+    float4 sum[4];
+    [unroll]
+    for (uint r = 0; r < 4; ++r) sum[r] = float4(0);
+#else
+    float4 sum = float4(0);
+#endif
     for (uint base = 0; base < inner; base += 16)
     {
         uint ar = lane.y, ak = lane.x, bk = lane.y, bc = lane.x;
@@ -56,42 +68,47 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
         if (a_row == 1) { ar = lane.x; ak = lane.y; }
         if (b_row == 1) { bk = lane.x; bc = lane.y; }
 #endif
-        uint ra = group.y * 32 + ar, cb = group.x * 32 + bc;
+        uint ra = group.y * extent + ar, cb = group.x * extent + bc;
         uint ka = base + ak, kb = base + bk;
-        float a0 = 0.0f, a1 = 0.0f, b0 = 0.0f, b1 = 0.0f;
-        if (ka < inner)
+        [unroll]
+        for (uint j = 0; j < blocks; ++j)
         {
-            if (ra < rows) a0 = a[A_INDEX(ra, ka)];
-            if (ra + 16 < rows) a1 = a[A_INDEX(ra + 16, ka)];
+            uint offset = 16*j;
+            float av = 0.0f, bv = 0.0f;
+            if (ka < inner && ra + offset < rows) av = a[A_INDEX(ra + offset, ka)];
+            if (kb < inner && cb + offset < cols) bv = b[B_INDEX(kb, cb + offset)];
+            tile_a[ar + offset][ak] = av;
+            tile_b[bk][bc + offset] = bv;
         }
-        if (kb < inner)
-        {
-            if (cb < cols) b0 = b[B_INDEX(kb, cb)];
-            if (cb + 16 < cols) b1 = b[B_INDEX(kb, cb + 16)];
-        }
-        tile_a[ar][ak] = a0;
-        tile_a[ar + 16][ak] = a1;
-        tile_b[bk][bc] = b0;
-        tile_b[bk][bc + 16] = b1;
         GroupMemoryBarrierWithGroupSync();
         [unroll]
         for (uint k = 0; k < 16; ++k)
         {
+#ifdef MATHURGY_GEMM_BLOCKED
+            float4 y = float4(tile_b[k][lane.x], tile_b[k][lane.x+16],
+                              tile_b[k][lane.x+32], tile_b[k][lane.x+48]);
+            [unroll]
+            for (uint r = 0; r < 4; ++r)
+                sum[r] += tile_a[lane.y+16*r][k] * y;
+#else
             float x0 = tile_a[lane.y][k], x1 = tile_a[lane.y + 16][k];
             float y0 = tile_b[k][lane.x], y1 = tile_b[k][lane.x + 16];
             sum += float4(x0, x0, x1, x1) * float4(y0, y1, y0, y1);
+#endif
         }
         GroupMemoryBarrierWithGroupSync();
     }
     [unroll]
-    for (uint i = 0; i < 4; ++i)
+    for (uint i = 0; i < blocks*blocks; ++i)
     {
-        uint row = row0 + (i / 2) * 16;
-        uint col = col0 + (i % 2) * 16;
+        uint row = row0 + (i / blocks) * 16;
+        uint col = col0 + (i % blocks) * 16;
         if (row < rows && col < cols)
         {
             uint index = C_INDEX(row, col);
-#if defined(MATHURGY_GEMM_RESIDUAL)
+#if defined(MATHURGY_GEMM_BLOCKED)
+            c[index] = sum[i/4][i%4];
+#elif defined(MATHURGY_GEMM_RESIDUAL)
             c[index] = residual[index] + (sum[i] + bias[col]);
 #elif defined(MATHURGY_GEMM_ACTIVATION)
             c[index] = apply_activation(sum[i] + bias[col], operation);

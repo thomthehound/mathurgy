@@ -73,6 +73,23 @@ void axpby(Device& device, Pipeline& pipeline, float alpha, buffer_view<float, B
                     {count, std::bit_cast<std::uint32_t>(alpha), std::bit_cast<std::uint32_t>(beta), 0});
 }
 
+// Fused linear combination with an unscaled third operand:
+// output = (alpha*x + beta*y) + z. Ordinary FP32 contraction is permitted;
+// no intermediate materialization or coefficient reassociation is required.
+template<class Device, class Pipeline, class Buffer>
+void axpby_add(Device& device, Pipeline& pipeline, float alpha, buffer_view<float, Buffer> x,
+               float beta, buffer_view<float, Buffer> y, buffer_view<float, Buffer> z,
+               buffer_view<float, Buffer> output) {
+    const auto n = x.size();
+    if (y.size() != n || z.size() != n || output.size() != n || n > 65535u * 256)
+        throw std::invalid_argument("invalid fused vector extent");
+    if (!n) return;
+    const auto count = static_cast<std::uint32_t>(n);
+    const buffer_range<Buffer> reads[]{x.bytes(), y.bytes(), z.bytes()}, writes[]{output.bytes()};
+    device.dispatch(pipeline, {(count + 255) / 256}, reads, writes,
+                    {count, std::bit_cast<std::uint32_t>(alpha), std::bit_cast<std::uint32_t>(beta), 0});
+}
+
 template<class Device, class Pipeline, class Buffer>
 void axpby_inplace(Device& device, Pipeline& pipeline, float alpha, buffer_view<float, Buffer> x,
                    float beta, buffer_view<float, Buffer> y) {

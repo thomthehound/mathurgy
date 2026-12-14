@@ -1,7 +1,10 @@
 #pragma once
 #include <mathurgy/gpu/storage.hpp>
+#include "cg_batch_fixture.hpp"
+#include "indexed_cases.hpp"
 #include <mathurgy/gpu/gemm.hpp>
 #include <mathurgy/gpu/csr.hpp>
+#include <mathurgy/gpu/sliced_csr.hpp>
 #include <mathurgy/gpu/reduction.hpp>
 #include <mathurgy/gpu/sort.hpp>
 #include <mathurgy/gpu/conjugate_gradient.hpp>
@@ -61,12 +64,13 @@ auto foundation_upload(Device& device, const std::vector<T>& values) {
 template<class Device, class Pipeline, class Output, class T, class Record>
 void foundation_exact(Device& device, Pipeline& fill, std::string_view operation,
                       unsigned rows, unsigned cols, unsigned inner, unsigned variant,
-                      Output& output, const std::vector<T>& expected, Record record) {
+                      Output& output, const std::vector<T>& expected, Record record,
+                      T seed=(std::numeric_limits<T>::max)()) {
     auto readback=gpu::allocate<T>(device,expected.size(),gpu::memory::readback);
     std::vector<T> actual(expected.size());
     foundation_samples(device,operation,rows,cols,inner,variant,[&] {
         device.begin();
-        gpu::fill32(device,fill,output.view(),(std::numeric_limits<T>::max)());
+        gpu::fill32(device,fill,output.view(),seed);
         device.submit();
     },record,[&] {
         device.begin();
@@ -80,15 +84,23 @@ void foundation_exact(Device& device, Pipeline& fill, std::string_view operation
 
 template<class Device, class Pipeline>
 void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
-                       Pipeline& fill, Pipeline& spmv, Pipeline& gemv, std::string_view suite) {
+                       Pipeline& fill, Pipeline& spmv, Pipeline& gemv, std::string_view suite,
+                       const gpu::cg_completion_pipelines<Pipeline>* curvature_pipeline = nullptr,
+                       const gpu::cg_completion_pipelines<Pipeline>* pcg_curvature_pipeline = nullptr,
+                       const gpu::cg_completion_pipelines<Pipeline>* completion = nullptr,
+                       const gpu::cg_completion_pipelines<Pipeline>* pcg_completion = nullptr) {
     using gpu::memory;
-    if (suite == "all" || suite == "iterative") {
+    const bool phases = suite == "iterative-phases";
+    const bool resident = suite == "resident-solvers";
+    const bool closeout = suite == "solver-closeout";
+    if (suite == "all" || suite == "iterative" || phases || resident || closeout) {
         auto cg=gpu::make_cg_pipelines(device,shaders,fill);
         auto scalar=device.create_pipeline(gpu::kernel::csr_cg_scalar,shaders);
         auto init=device.create_pipeline(gpu::kernel::pcg_init,shaders);
         auto control=device.create_pipeline(gpu::kernel::pcg_control,shaders);
         auto update=device.create_pipeline(gpu::kernel::pcg_update,shaders);
-        for (unsigned n : {1024u,32768u,65535u}) {
+        const auto extents=resident ? std::array{64u,129u,256u} : std::array{1024u,32768u,65535u};
+        for (unsigned n : extents) {
             std::vector<float> expected(n),rhs(n),inverse(n),values;
             std::vector<std::uint32_t> offsets(n+1),columns;
             for (unsigned i=0;i<n;++i) expected[i]=float(int((i*17u+i/11u)%29)-14)/16.f;
@@ -121,20 +133,25 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
                 using Solver=gpu::conjugate_gradient<Device,Pipeline,decltype(matrix)>;
                 for (bool pcg : {false,true}) {
                     Solver solver(device,cg,matvec,matrix,tolerance,x.view(),schedule,
-                                  pcg ? std::optional{preconditioner} : std::nullopt);
-                    foundation_samples(device,pcg?"pcg":"cg",n,n,32,variant,[&] {
+                                  pcg ? std::optional{preconditioner} : std::nullopt,
+                                  variant==2 ? (pcg ? pcg_curvature_pipeline : curvature_pipeline) :
+                                  variant==3 ? (pcg ? pcg_completion : completion) : nullptr);
+                    const auto reset=[&] {
                         device.begin();
                         gpu::fill32(device,fill,x.view(),0.f);
                         device.submit();
-                    },[&] {
-                        solver.record_init(b.view());
-                        for (unsigned step=0;step<32;++step) solver.record_step();
-                    },[&] {
+                    };
+                    const auto observe_status=[&](auto status_view) {
                         device.begin();
                         gpu::copy(device,x.view(),rx.view());
-                        gpu::copy(device,solver.status_view(),rs.view());
+                        gpu::copy(device,status_view,rs.view());
                         device.submit();
-                        std::array<iteration_state,1> state{}; rs.read(state); rx.read(actual);
+                        std::array<iteration_state,1> state{};
+                        rs.read(state); rx.read(actual);
+                        return state[0];
+                    };
+                    const auto observe=[&] { return observe_status(solver.status_view()); };
+                    const auto verify_converged=[&](iteration_state state, unsigned budget=32) {
                         double residual=0;
                         for (unsigned r=0;r<n;++r) {
                             if (!std::isfinite(actual[r]) || std::abs(actual[r]-expected[r])>2e-4f)
@@ -144,15 +161,154 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
                                 ax+=double(values[j])*actual[columns[j]];
                             const double e=rhs[r]-ax; residual+=e*e;
                         }
-                        if (state[0].status!=iteration_status::residual_converged ||
-                            !(state[0].residual_squared>=0 && state[0].residual_squared<=tolerance) ||
-                            !state[0].iterations || state[0].iterations>32 || residual>4e-12*b_squared)
+                        if (state.status!=iteration_status::residual_converged ||
+                            !(state.residual_squared>=0 && state.residual_squared<=tolerance) ||
+                            !state.iterations || state.iterations>budget || residual>4e-12*b_squared)
                             throw std::runtime_error("foundation solver residual mismatch");
-                        return state[0].iterations;
+                        return state.iterations;
+                    };
+                    const auto steps=[&](unsigned budget=32) {
+                        for (unsigned step=0;step<budget;++step) solver.record_step();
+                    };
+                    if (closeout) {
+                        if (variant==1 || variant==3) for (unsigned budget : {16u,32u,64u}) {
+                            foundation_samples(device,pcg?"pcg_budget":"cg_budget",n,n,budget,variant,reset,[&] {
+                                solver.record_init(b.view()); steps(budget);
+                            },[&] { return verify_converged(observe(),budget); });
+                        }
+                        // The independent residual is the same operation for CG and PCG.
+                        if (!pcg && variant!=3) {
+                            auto norm=gpu::allocate<float>(device,1,memory::device);
+                            auto read_norm=gpu::allocate<float>(device,1,memory::readback);
+                            iteration_state saved{};
+                            std::vector<float> first(n);
+                            foundation_samples(device,"cg_residual",n,n,0,variant,[&] {
+                                reset();
+                                device.begin(); solver.record_init(b.view()); solver.record_step(); device.submit();
+                                saved=observe(); first=actual;
+                                if (saved.status!=iteration_status::running || saved.iterations!=1)
+                                    throw std::runtime_error("residual diagnostic requires an active recurrence");
+                            },[&] { solver.record_residual_sq(b.view(),norm.view()); },[&] {
+                                const auto state=observe();
+                                if (state.status!=saved.status || state.iterations!=saved.iterations ||
+                                    state.residual_squared!=saved.residual_squared ||
+                                    state.coefficient!=saved.coefficient || actual!=first)
+                                    throw std::runtime_error("residual diagnostic modified recurrence");
+                                device.begin(); gpu::copy(device,norm.view(),read_norm.view()); device.submit();
+                                std::array<float,1> observed{}; read_norm.read(observed);
+                                double squared=0;
+                                for (unsigned r=0;r<n;++r) {
+                                    double ax=0;
+                                    for (auto j=offsets[r];j<offsets[r+1];++j)
+                                        ax+=double(values[j])*actual[columns[j]];
+                                    const double error=double(rhs[r])-ax;
+                                    squared+=error*error;
+                                }
+                                if (!std::isfinite(observed[0]) || observed[0]<0 ||
+                                    std::abs(observed[0]-squared)>2e-5*b_squared)
+                                    throw std::runtime_error("independent solver residual mismatch");
+                                device.begin(); steps(31); device.submit();
+                                verify_converged(observe());
+                                return 0u;
+                            });
+                        }
+                        continue;
+                    }
+                    if constexpr (std::is_same_v<decltype(matrix),std::remove_cv_t<decltype(csr)>>) {
+                        if (resident) {
+                            auto native=device.create_pipeline(pcg?gpu::kernel::pcg_resident:gpu::kernel::cg_resident,shaders);
+                            auto status=gpu::allocate<iteration_state>(device,1,memory::device);
+                            for (unsigned method : {0u,1u}) {
+                                foundation_samples(device,pcg?"pcg_resident":"cg_resident",n,n,32,method,reset,[&] {
+                                    if (!method) {
+                                        solver.record_init(b.view()); steps();
+                                    } else if (pcg)
+                                        gpu::record_csr_cg<true>(device,native,matrix,b.view(),x.view(),status.view(),
+                                            tolerance,32,inv.view());
+                                    else gpu::record_csr_cg(device,native,matrix,b.view(),x.view(),status.view(),tolerance,32);
+                                },[&] { return verify_converged(observe_status(method?status.view():solver.status_view())); });
+                            }
+                            continue;
+                        }
+                    }
+                    if (!phases) {
+                        foundation_samples(device,pcg?"pcg":"cg",n,n,32,variant,reset,[&] {
+                            solver.record_init(b.view());
+                            steps();
+                        },[&] { return verify_converged(observe()); });
+                        continue;
+                    }
+
+                    // Independent first-iteration reference from x=0.
+                    std::vector<double> direction(n), product(n);
+                    double rho=0, curvature=0;
+                    for (unsigned r=0;r<n;++r) {
+                        direction[r]=double(rhs[r])*(pcg?inverse[r]:1.f);
+                        rho+=rhs[r]*direction[r];
+                    }
+                    for (unsigned r=0;r<n;++r) {
+                        for (auto j=offsets[r];j<offsets[r+1];++j)
+                            product[r]+=values[j]*direction[columns[j]];
+                        curvature+=direction[r]*product[r];
+                    }
+                    const double alpha=rho/curvature;
+                    double first_norm=0;
+                    for (unsigned r=0;r<n;++r) {
+                        const double residual=rhs[r]-alpha*product[r];
+                        first_norm+=residual*residual;
+                    }
+                    const auto verify_initial=[&] {
+                        const auto state=observe();
+                        if (state.status!=iteration_status::running || state.iterations!=0 ||
+                            !std::isfinite(state.residual_squared) ||
+                            std::abs(state.residual_squared-b_squared)>2e-5*b_squared ||
+                            std::any_of(actual.begin(),actual.end(),[](float v){return v!=0.f;}))
+                            throw std::runtime_error("foundation solver initialization mismatch");
+                        return 0u;
+                    };
+                    foundation_samples(device,pcg?"pcg_init":"cg_init",n,n,0,variant,reset,
+                        [&] { solver.record_init(b.view()); },verify_initial);
+                    foundation_samples(device,pcg?"pcg_step":"cg_step",n,n,1,variant,[&] {
+                        reset();
+                        device.begin(); solver.record_init(b.view()); device.submit();
+                        verify_initial();
+                    },[&] { solver.record_step(); },[&] {
+                        const auto state=observe();
+                        if (state.status!=iteration_status::running || state.iterations!=1 ||
+                            !std::isfinite(state.residual_squared) ||
+                            std::abs(state.residual_squared-first_norm)>2e-5*b_squared)
+                            throw std::runtime_error("foundation solver first-step residual mismatch");
+                        for (unsigned r=0;r<n;++r)
+                            if (!std::isfinite(actual[r]) ||
+                                std::abs(actual[r]-alpha*direction[r])>2e-5)
+                                throw std::runtime_error("foundation solver first-step solution mismatch");
+                        return 1u;
+                    });
+                    std::vector<float> terminal(n);
+                    iteration_state saved{};
+                    foundation_samples(device,pcg?"pcg_terminal":"cg_terminal",n,n,32,variant,[&] {
+                        reset();
+                        device.begin(); solver.record_init(b.view()); steps(); device.submit();
+                        saved=observe();
+                        verify_converged(saved);
+                        terminal=actual;
+                    },steps,[&] {
+                        const auto state=observe();
+                        if (state.status!=saved.status || state.iterations!=saved.iterations ||
+                            state.residual_squared!=saved.residual_squared ||
+                            state.coefficient!=saved.coefficient || actual!=terminal)
+                            throw std::runtime_error("foundation solver terminal state changed");
+                        return 0u;
                     });
                 }
             };
             exercise(csr,scalar,gpu::csr_row_lanes::scalar,1);
+            if (curvature_pipeline) {
+                if (!closeout) exercise(csr,scalar,gpu::csr_row_lanes::scalar,2);
+                exercise(csr,scalar,gpu::csr_row_lanes::scalar,3);
+                if (!closeout) continue;
+            }
+            if (resident) continue;
             exercise(csr,spmv,gpu::csr_row_lanes::eight,8);
             exercise(csr,spmv,gpu::csr_row_lanes::workgroup,128);
             if (n==1024) {
@@ -225,10 +381,7 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
 }
 
 template<class Device>
-void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,8> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "iterative", "direct"};
-    if (std::find(suites.begin(),suites.end(),suite)==suites.end())
-        throw std::invalid_argument("invalid foundation benchmark suite");
+void benchmark_foundation_suite(Device& device, const std::filesystem::path& shaders, std::string_view suite) {
     using gpu::memory;
     auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
     auto combine=device.create_pipeline(gpu::kernel::vector_combine_fp32,shaders);
@@ -242,8 +395,7 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
     auto gemv=device.create_pipeline(gpu::kernel::gemv_fp32,shaders);
     auto spmv=device.create_pipeline(gpu::kernel::csr_spmv,shaders);
     auto spmm=device.create_pipeline(gpu::kernel::csr_spmm,shaders);
-    std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
-              << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
+    auto packed_spmm=device.create_pipeline(gpu::kernel::csr_spmm_packed,shaders);
 
     if (suite == "all" || suite == "vector") for (unsigned n : {1024u,65536u,1048576u,8388608u}) {
         std::vector<float> a(n),b(n),expected(n);
@@ -265,6 +417,211 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         foundation_exact(device,fill,"dot",n,1,0,0,total,std::vector<float>{float(dot_reference)},[&] {
             workspace.record_dot(dot,reduce,fill,da.view(),db.view(),total.view());
         });
+    }
+
+    if (suite == "bandwidth") {
+        auto scale=device.create_pipeline(gpu::kernel::vector_scale_fp32,shaders);
+        auto fused=device.create_pipeline(gpu::kernel::vector_combine_add_fp32,shaders);
+        for (unsigned n : {65536u,1048576u,8388608u,65535u*256u}) {
+            std::vector<float> a(n),b(n),c(n),expected(n);
+            std::int64_t sum=0, product=0;
+            for (unsigned i=0;i<n;++i) {
+                a[i]=float(int(i%7)-3);
+                b[i]=float(int((i/7)%3)-1);
+                c[i]=float(int((i/11)%5)-2);
+                sum+=static_cast<int>(a[i]);
+                product+=static_cast<int>(a[i]*b[i]);
+            }
+            auto da=foundation_upload(device,a),db=foundation_upload(device,b),dc=foundation_upload(device,c);
+            auto out=gpu::allocate<float>(device,n,memory::device);
+            foundation_exact(device,fill,"bandwidth_copy",n,1,0,0,out,a,[&] {
+                gpu::copy(device,da.view(),out.view());
+            });
+            std::fill(expected.begin(),expected.end(),3.f);
+            foundation_exact(device,fill,"bandwidth_fill",n,1,0,0,out,expected,[&] {
+                gpu::fill32(device,fill,out.view(),3.f);
+            });
+            for (unsigned i=0;i<n;++i) expected[i]=2.f*a[i];
+            foundation_exact(device,fill,"bandwidth_scale",n,1,0,0,out,expected,[&] {
+                gpu::scale(device,scale,2.f,da.view(),out.view());
+            });
+            for (unsigned i=0;i<n;++i) expected[i]=2.f*a[i]-b[i];
+            foundation_exact(device,fill,"bandwidth_axpby",n,1,0,0,out,expected,[&] {
+                gpu::axpby(device,combine,2.f,da.view(),-1.f,db.view(),out.view());
+            });
+            for (unsigned i=0;i<n;++i) expected[i]+=c[i];
+            foundation_exact(device,fill,"bandwidth_fused",n,1,0,0,out,expected,[&] {
+                gpu::axpby_add(device,fused,2.f,da.view(),-1.f,db.view(),dc.view(),out.view());
+            });
+            auto total=gpu::allocate<float>(device,1,memory::device);
+            gpu::sum32 workspace(device,n);
+            foundation_exact(device,fill,"bandwidth_sum",n,1,0,0,total,std::vector<float>{float(sum)},[&] {
+                workspace.record(reduce,fill,da.view(),total.view());
+            });
+            foundation_exact(device,fill,"bandwidth_dot",n,1,0,0,total,std::vector<float>{float(product)},[&] {
+                workspace.record_dot(dot,reduce,fill,da.view(),db.view(),total.view());
+            });
+        }
+    }
+
+    if (suite == "indexed-reductions") {
+        using op=gpu::indexed_operation;
+        auto atomic=device.create_pipeline(gpu::kernel::indexed_atomic_uint,shaders);
+        auto local=device.create_pipeline(gpu::kernel::indexed_atomic_local_uint,shaders);
+        auto gather=device.create_pipeline(gpu::kernel::indexed_gather_uint,shaders);
+        auto fp=device.create_pipeline(gpu::kernel::indexed_gather_fp32,shaders);
+        auto finish=device.create_pipeline(gpu::kernel::indexed_finish_uint,shaders);
+        auto fp_finish=device.create_pipeline(gpu::kernel::indexed_finish_fp32,shaders);
+        for (unsigned n : {1024u,65536u,1048576u}) for (unsigned destinations : {64u,4096u})
+            for (unsigned pattern : {0u,1u,2u}) {
+                const indexed_fixture data(n,destinations,pattern);
+                auto keys=foundation_upload(device,data.keys),values=foundation_upload(device,data.values);
+                auto offsets=foundation_upload(device,data.offsets),incidence=foundation_upload(device,data.incidence);
+                auto tiles=foundation_upload(device,data.tile_offsets),destination_tiles=foundation_upload(device,data.destination_tiles);
+                auto partial=gpu::allocate<std::uint32_t>(device,data.tile_offsets.size()-1,memory::device);
+                auto out=gpu::allocate<std::uint32_t>(device,destinations,memory::device);
+                for (auto operation : {op::sum,op::minimum,op::maximum}) {
+                    const auto identity=gpu::indexed_identity(operation);
+                    const auto expected=data.expected(operation,identity);
+                    const auto name=operation==op::sum?"indexed_sum":operation==op::minimum?"indexed_min":"indexed_max";
+                    for (unsigned variant : {0u,1u,2u,3u,4u,5u})
+                        foundation_exact(device,fill,name,n,destinations,pattern,variant,out,expected,[&] {
+                            if (variant==3)
+                                gpu::indexed_reduce_tiled(device,gather,finish,fill,operation,values.view(),incidence.view(),
+                                                          tiles.view(),destination_tiles.view(),partial.view(),out.view());
+                            else if (variant==1)
+                                gpu::indexed_reduce(device,gather,fill,operation,values.view(),offsets.view(),incidence.view(),out.view());
+                            else {
+                                if (variant==0 || variant==4) gpu::fill32(device,fill,out.view(),identity);
+                                auto& pipeline=variant>=4?local:atomic;
+                                gpu::indexed_accumulate(device,pipeline,operation,keys.view(),values.view(),out.view());
+                            }
+                        },variant==2 || variant==5 ? identity : UINT32_MAX);
+                }
+                // Exact integer-valued FP32 fixture: all partial magnitudes <= n.
+                std::vector<float> fv(n),expected(destinations);
+                for (unsigned i=0;i<n;++i) {
+                    fv[i]=float(int(i%3)-1);
+                    expected[data.keys[i]]+=fv[i];
+                }
+                auto input=foundation_upload(device,fv);
+                auto result=gpu::allocate<float>(device,destinations,memory::device);
+                auto fp_partial=gpu::allocate<float>(device,data.tile_offsets.size()-1,memory::device);
+                for (unsigned variant : {1u,3u})
+                    foundation_exact(device,fill,"indexed_fp32_sum",n,destinations,pattern,variant,result,expected,[&] {
+                        if (variant==3)
+                            gpu::indexed_reduce_tiled(device,fp,fp_finish,fill,op::sum,input.view(),incidence.view(),
+                                                      tiles.view(),destination_tiles.view(),fp_partial.view(),result.view());
+                        else gpu::indexed_reduce(device,fp,fill,op::sum,input.view(),offsets.view(),incidence.view(),result.view());
+                    });
+            }
+    }
+
+    if (suite == "segmented-schedules") {
+        auto common = gpu::make_segmented_sum_pipelines(device,shaders,fill);
+        auto packed = gpu::make_segmented_sum_pipelines<true>(device,shaders,fill);
+        auto segmented_scan = device.create_pipeline(gpu::kernel::segmented_scan_uint,shaders);
+        constexpr unsigned n=1048576;
+        for (unsigned width : {32u,256u,4096u}) {
+            const auto segments=n/width;
+            std::vector<std::uint32_t> offsets(segments+1),words(n),prefix(n),sums(segments);
+            std::vector<float> a(n),fp_sums(segments);
+            for (unsigned s=0;s<segments;++s) {
+                offsets[s]=s*width;
+                for (unsigned i=s*width;i<(s+1)*width;++i) {
+                    words[i]=0xf1234567u*(i+1u)^(i>>3);
+                    a[i]=float(int(i%7)-3);
+                    prefix[i]=sums[s];
+                    sums[s]+=words[i]; fp_sums[s]+=a[i];
+                }
+            }
+            offsets.back()=n;
+            auto ranges=foundation_upload(device,offsets),dw=foundation_upload(device,words);
+            auto da=foundation_upload(device,a);
+            auto us=gpu::allocate<std::uint32_t>(device,segments,memory::device);
+            auto fs=gpu::allocate<float>(device,segments,memory::device);
+            const auto measure=[&](auto& kernels,unsigned variant) {
+                foundation_exact(device,fill,"segmented_uint_sum",n,segments,width,variant,us,sums,[&] {
+                    gpu::segmented_sum(device,kernels,dw.view(),ranges.view(),us.view());
+                });
+                foundation_exact(device,fill,"segmented_fp32_sum",n,segments,width,variant,fs,fp_sums,[&] {
+                    gpu::segmented_sum(device,kernels,da.view(),ranges.view(),fs.view());
+                });
+            };
+            measure(common,0);
+            measure(packed,2);
+            auto out=gpu::allocate<std::uint32_t>(device,n,memory::device);
+            foundation_exact(device,fill,"segmented_scan",n,segments,width,0,out,prefix,[&] {
+                gpu::segmented_scan_uint(device,segmented_scan,n,segments,dw.native(),ranges.native(),out.native());
+            });
+        }
+    }
+
+    if (suite == "radix-diagnostic") {
+        constexpr unsigned n=65536, tiles=n/256;
+        gpu::radix_sort_uint sorting(device,n);
+        auto hk=gpu::allocate<std::uint32_t>(device,n,memory::upload);
+        auto hp=gpu::allocate<std::uint32_t>(device,n,memory::upload);
+        auto keys=gpu::allocate<std::uint32_t>(device,n,memory::device);
+        auto payload=gpu::allocate<std::uint32_t>(device,n,memory::device);
+        auto rk=gpu::allocate<std::uint32_t>(device,n,memory::readback);
+        auto rp=gpu::allocate<std::uint32_t>(device,n,memory::readback);
+        std::vector<std::uint32_t> values(n),indices(n),order(n),actual(n),observed(n);
+        std::iota(indices.begin(),indices.end(),0u);
+        hp.write(indices);
+        const auto prepare=[&] {
+            device.begin(); gpu::copy(device,hk.view(),keys.view());
+            gpu::copy(device,hp.view(),payload.view()); device.submit();
+        };
+        const auto verify=[&](auto& sorted_keys,auto& sorted_payload) {
+            device.begin(); gpu::copy(device,sorted_keys.view(),rk.view());
+            gpu::copy(device,sorted_payload.view(),rp.view()); device.submit();
+            rk.read(actual); rp.read(observed);
+            if (observed!=order) throw std::runtime_error("radix diagnostic stability mismatch");
+            for (unsigned i=0;i<n;++i)
+                if (actual[i]!=values[order[i]]) throw std::runtime_error("radix diagnostic key mismatch");
+            return 0u;
+        };
+        constexpr std::array widths{8u,16u,32u};
+        for (unsigned rotation=0;rotation<3;++rotation)
+            for (unsigned j=0;j<3;++j) {
+                const auto bits=widths[(rotation+j)%3], maximum=UINT32_MAX>>(32-bits);
+                for (unsigned i=0;i<n;++i) values[i]=(0x9e3779b9u*(i+1u)^(i>>7))&maximum;
+                hk.write(values); order=indices;
+                std::stable_sort(order.begin(),order.end(),[&](auto x,auto y){return values[x]<values[y];});
+                foundation_samples(device,"radix_repeat",n,1,rotation,bits,prepare,[&] {
+                    sorting.record(rank,scan,add,scatter,keys.native(),payload.native(),maximum);
+                },[&] {return verify(keys,payload);});
+            }
+        // Isolate a digit with the actual stable order entering that pass.
+        // Separate submissions deliberately change the execution boundary.
+        auto next_keys=gpu::allocate<std::uint32_t>(device,n,memory::device);
+        auto next_payload=gpu::allocate<std::uint32_t>(device,n,memory::device);
+        auto ranks=gpu::allocate<std::uint32_t>(device,n,memory::device);
+        auto counts=gpu::allocate<std::uint32_t>(device,tiles*16,memory::device);
+        auto offsets=gpu::allocate<std::uint32_t>(device,tiles*16,memory::device);
+        auto total=gpu::allocate<std::uint32_t>(device,1,memory::device);
+        gpu::exclusive_scan prefix(device,tiles*16);
+        for (unsigned i=0;i<n;++i) values[i]=(0x9e3779b9u*(i+1u)^(i>>7))&65535u;
+        order=indices;
+        std::vector<std::uint32_t> incoming(n);
+        for (unsigned shift : {0u,4u,8u,12u}) {
+            for (unsigned i=0;i<n;++i) incoming[i]=values[order[i]];
+            hk.write(incoming); hp.write(order);
+            std::stable_sort(order.begin(),order.end(),[&](auto x,auto y){
+                return ((values[x]>>shift)&15u)<((values[y]>>shift)&15u);
+            });
+            foundation_samples(device,"radix_pass",n,1,shift,16,prepare,[&] {
+                using Buffer=std::remove_reference_t<decltype(keys.native())>;
+                Buffer* rank_reads[]{&keys.native()};
+                Buffer* rank_writes[]{&ranks.native(),&counts.native()};
+                device.dispatch(rank,{tiles},rank_reads,rank_writes,{n,shift,tiles,0});
+                prefix.record(scan,add,counts.native(),offsets.native(),total.native());
+                Buffer* scatter_reads[]{&keys.native(),&payload.native(),&ranks.native(),&offsets.native()};
+                Buffer* scatter_writes[]{&next_keys.native(),&next_payload.native()};
+                device.dispatch(scatter,{tiles},scatter_reads,scatter_writes,{n,shift,tiles,0});
+            },[&] {return verify(next_keys,next_payload);});
+        }
     }
 
     if (suite == "all" || suite == "ordering") for (unsigned n : {1024u,65536u,1048576u}) {
@@ -333,46 +690,80 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         }
     }
 
-    if (suite == "all" || suite == "gemm") for (auto d : {gpu::dimensions{32,32,32},gpu::dimensions{128,128,128},
-                   gpu::dimensions{512,512,512},gpu::dimensions{1024,1024,1024},
-                   gpu::dimensions{64,1024,128}}) {
-        const auto m=d.rows,n=d.cols,k=d.inner;
-        std::vector<float> a(std::size_t(m)*k),b(std::size_t(k)*n),expected(std::size_t(m)*n);
-        int contraction=0;
-        for (unsigned i=0;i<k;++i) contraction+=(int(i%5)-2)*(int(i%3)+1);
-        for (unsigned r=0;r<m;++r) for (unsigned i=0;i<k;++i)
-            a[r*k+i]=float((int(r%7)-3)*(int(i%5)-2));
-        for (unsigned i=0;i<k;++i) for (unsigned c=0;c<n;++c)
-            b[i*n+c]=float((int(c%9)-4)*(int(i%3)+1));
-        for (unsigned r=0;r<m;++r) for (unsigned c=0;c<n;++c)
-            expected[r*n+c]=float((int(r%7)-3)*(int(c%9)-4)*contraction);
-        auto da=foundation_upload(device,a),db=foundation_upload(device,b);
-        auto dc=gpu::allocate<float>(device,expected.size(),memory::device);
-        foundation_exact(device,fill,"gemm",m,n,k,0,dc,expected,[&] {
-            gpu::gemm(device,gemm,da.matrix({m,k}),db.matrix({k,n}),dc.matrix({m,n}));
-        });
+    if (suite == "all" || suite == "gemm" || suite == "contraction-schedules") {
+        auto blocked = gpu::make_gemm_pipelines<64>(device,shaders,fill);
+        for (auto d : {gpu::dimensions{32,32,32},gpu::dimensions{128,128,128},
+                       gpu::dimensions{512,512,512},gpu::dimensions{1024,1024,1024},
+                       gpu::dimensions{64,1024,128}}) {
+            const auto m=d.rows,n=d.cols,k=d.inner;
+            std::vector<float> a(std::size_t(m)*k),b(std::size_t(k)*n),expected(std::size_t(m)*n);
+            int contraction=0;
+            for (unsigned i=0;i<k;++i) contraction+=(int(i%5)-2)*(int(i%3)+1);
+            for (unsigned r=0;r<m;++r) for (unsigned i=0;i<k;++i)
+                a[r*k+i]=float((int(r%7)-3)*(int(i%5)-2));
+            for (unsigned i=0;i<k;++i) for (unsigned c=0;c<n;++c)
+                b[i*n+c]=float((int(c%9)-4)*(int(i%3)+1));
+            for (unsigned r=0;r<m;++r) for (unsigned c=0;c<n;++c)
+                expected[r*n+c]=float((int(r%7)-3)*(int(c%9)-4)*contraction);
+            auto da=foundation_upload(device,a),db=foundation_upload(device,b);
+            auto dc=gpu::allocate<float>(device,expected.size(),memory::device);
+            const auto measure = [&](auto& pipelines, std::string_view operation, unsigned variant) {
+                foundation_exact(device,fill,operation,m,n,k,variant,dc,expected,[&] {
+                    gpu::gemm(device,pipelines,da.matrix({m,k}),db.matrix({k,n}),dc.matrix({m,n}));
+                });
+            };
+            if (suite == "contraction-schedules") {
+                measure(gemm,"gemm_schedule",32);
+                measure(blocked,"gemm_schedule",64);
+            } else if (m >= 512 && n >= 512)
+                measure(blocked,"gemm",0);
+            else
+                measure(gemm,"gemm",0);
+        }
     }
 
-    if (suite == "all" || suite == "gemv") for (auto d : {gpu::dimensions{32,128,0},gpu::dimensions{256,4096,0},
+    if (suite == "all" || suite == "gemv" || suite == "contraction-schedules") for (auto d : {gpu::dimensions{32,128,0},gpu::dimensions{256,4096,0},
                    gpu::dimensions{4096,256,0},gpu::dimensions{2048,2048,0}}) {
         const auto m=d.rows,n=d.cols;
-        std::vector<float> a(std::size_t(m)*n),x(n),z(m),y(m),yt(n);
+        std::vector<float> a(std::size_t(m)*n),x(n),z(m),y(m),yt(n),column_sum(n);
         for (unsigned r=0;r<m;++r) {
             z[r]=float(int(r%7)-3);
             for (unsigned c=0;c<n;++c) a[r*n+c]=float(int((r*7+c*13)%17)-8);
         }
         for (unsigned c=0;c<n;++c) x[c]=float(int(c%5)-2);
         for (unsigned r=0;r<m;++r) for (unsigned c=0;c<n;++c) {
-            y[r]+=a[r*n+c]*x[c]; yt[c]+=a[r*n+c]*z[r];
+            y[r]+=a[r*n+c]*x[c]; yt[c]+=a[r*n+c]*z[r]; column_sum[c]+=a[r*n+c];
         }
         auto da=foundation_upload(device,a),dx=foundation_upload(device,x),dz=foundation_upload(device,z);
         auto dy=gpu::allocate<float>(device,m,memory::device),dt=gpu::allocate<float>(device,n,memory::device);
-        foundation_exact(device,fill,"gemv",m,n,0,0,dy,y,[&] {
-            gpu::gemv(device,gemv,fill,da.matrix({m,n}),dx.view(),dy.view());
-        });
-        foundation_exact(device,fill,"gemv",m,n,0,1,dt,yt,[&] {
-            gpu::gemv(device,gemv,fill,da.matrix({m,n}),dz.view(),dt.view(),gpu::matrix_op::transpose);
-        });
+        const bool paired = suite == "contraction-schedules";
+        if (!paired)
+            foundation_exact(device,fill,"gemv",m,n,0,0,dy,y,[&] {
+                gpu::gemv(device,gemv,fill,da.matrix({m,n}),dx.view(),dy.view());
+            });
+        if (paired || m < 2048)
+            foundation_exact(device,fill,paired ? "gemv_column_schedule" : "gemv",m,n,0,paired ? 0u : 1u,dt,yt,[&] {
+                gpu::gemv(device,gemv,fill,da.matrix({m,n}),dz.view(),dt.view(),gpu::matrix_op::transpose);
+            });
+        if (paired || m >= 2048) {
+            auto column_partials=device.create_pipeline(gpu::kernel::gemv_column_partials,shaders);
+            auto matrix_sum=device.create_pipeline(gpu::kernel::matrix_sum_fp32,shaders);
+            const auto layout=gpu::column_partials_layout({m,n});
+            auto partials=gpu::allocate<float>(device,layout.span_size(),memory::device);
+            foundation_exact(device,fill,paired ? "gemv_column_schedule" : "gemv",m,n,0,1,dt,yt,[&] {
+                gpu::gemv_transpose_split(device,column_partials,matrix_sum,fill,da.matrix({m,n}),
+                                          dz.view(),dt.view(),partials.matrix(layout));
+            });
+            if (paired) {
+                auto sum_partials=device.create_pipeline(gpu::kernel::matrix_column_partials,shaders);
+                foundation_exact(device,fill,"matrix_column_schedule",m,n,0,0,dt,column_sum,[&] {
+                    gpu::sum_matrix(device,matrix_sum,fill,da.matrix({m,n}),dt.view(),gpu::matrix_axis::columns);
+                });
+                foundation_exact(device,fill,"matrix_column_schedule",m,n,0,1,dt,column_sum,[&] {
+                    gpu::sum_columns_split(device,sum_partials,matrix_sum,fill,da.matrix({m,n}),dt.view(),partials.matrix(layout));
+                });
+            }
+        }
     }
 
     if (suite == "all" || suite == "sparse") for (unsigned n : {1024u,32768u,65535u}) for (unsigned width : {3u,17u,129u}) {
@@ -410,11 +801,151 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
             auto db=foundation_upload(device,b);
             auto dc=gpu::allocate<float>(device,c.size(),memory::device);
             foundation_exact(device,fill,"spmm",n,cols,width,0,dc,c,[&] {
-                gpu::spmm(device,spmm,fill,matrix,db.matrix({n,cols}),dc.matrix({n,cols}));
+                if (cols <= 128)
+                    gpu::spmm<true>(device,packed_spmm,fill,matrix,db.matrix({n,cols}),dc.matrix({n,cols}));
+                else
+                    gpu::spmm(device,spmm,fill,matrix,db.matrix({n,cols}),dc.matrix({n,cols}));
             });
         }
     }
-    if (suite == "all" || suite == "iterative" || suite == "direct")
+    if (suite == "batched-solvers") {
+        auto cg=device.create_pipeline(gpu::kernel::cg_resident,shaders);
+        auto pcg=device.create_pipeline(gpu::kernel::pcg_resident,shaders);
+        for (unsigned n : {64u,129u,256u}) for (unsigned count : {1u,32u,256u}) {
+            const csr_cg_batch_fixture data(n,count,false);
+            auto o=foundation_upload(device,data.offsets),i=foundation_upload(device,data.columns);
+            auto v=foundation_upload(device,data.values),rhs=foundation_upload(device,data.rhs);
+            auto initial=foundation_upload(device,data.initial),inv=foundation_upload(device,data.inverse);
+            auto x=gpu::allocate<float>(device,data.rhs.size(),memory::device);
+            auto state=gpu::allocate<iteration_state>(device,count,memory::device);
+            auto rx=gpu::allocate<float>(device,data.rhs.size(),memory::readback);
+            auto rs=gpu::allocate<iteration_state>(device,count,memory::readback);
+            std::vector<float> actual(data.rhs.size());
+            std::vector<iteration_state> states(count);
+            constexpr float tolerance=1e-10f;
+            for (bool preconditioned : {false,true}) {
+                foundation_samples(device,preconditioned?"pcg_batch":"cg_batch",n,count,32,0,[&] {
+                    device.begin(); gpu::copy(device,initial.view(),x.view()); device.submit();
+                },[&] {
+                    if (preconditioned)
+                        gpu::record_csr_cg_batch<true>(device,pcg,o.view(),i.view(),v.view(),rhs.view(),x.view(),
+                                                       state.view(),tolerance,32,inv.view());
+                    else
+                        gpu::record_csr_cg_batch(device,cg,o.view(),i.view(),v.view(),rhs.view(),x.view(),
+                                                 state.view(),tolerance,32);
+                },[&] {
+                    device.begin();
+                    gpu::copy(device,x.view(),rx.view()); gpu::copy(device,state.view(),rs.view());
+                    device.submit(); rx.read(actual); rs.read(states);
+                    return data.verify(n,actual,states,tolerance,32,false);
+                });
+            }
+        }
+    }
+    if (suite == "prepared-sparse") {
+        auto sliced=device.create_pipeline(gpu::kernel::csr_spmv_sliced,shaders);
+        auto pack=device.create_pipeline(gpu::kernel::csr_pack_sliced,shaders);
+        auto tiled_pack=device.create_pipeline(gpu::kernel::csr_pack_sliced_tiled,shaders);
+        auto adaptive=device.create_pipeline(gpu::kernel::csr_spmv_adaptive,shaders);
+        for (unsigned n : {1024u,32768u,65535u}) for (unsigned pattern : {0u,1u,2u,3u}) {
+            std::vector<std::uint32_t> offsets(n+1),indices;
+            std::vector<float> values,x(n),expected(n);
+            for (unsigned i=0;i<n;++i) x[i]=float(int(i%13)-6);
+            for (unsigned row=0;row<n;++row) {
+                const unsigned width=pattern==0 ? 3u : pattern==1 ? 17u :
+                    pattern==2 ? row%9 : row%127==0 ? 129u : row%9;
+                for (unsigned j=0;j<width;++j) {
+                    const auto col=(row*17u+j*31u)%n;
+                    const float v=float(int((row+j)%7)-3);
+                    indices.push_back(col); values.push_back(v); expected[row]+=v*x[col];
+                }
+                offsets[row+1]=static_cast<unsigned>(indices.size());
+            }
+            auto o=foundation_upload(device,offsets),i=foundation_upload(device,indices);
+            auto v=foundation_upload(device,values),dx=foundation_upload(device,x);
+            auto dy=gpu::allocate<float>(device,n,memory::device);
+            const gpu::csr_view csr(n,o.view(),i.view(),v.view());
+            const gpu::sliced_csr_topology data(n,n,offsets,indices);
+            std::vector<float> packed(data.packed_slots(),(std::numeric_limits<float>::max)());
+            data.pack_values(values,packed);
+            auto packed_values=gpu::allocate<float>(device,packed.size(),memory::device);
+            gpu::sliced_csr_storage staging(device,data,gpu::memory::upload), prepared(device,data,gpu::memory::device);
+            device.begin(); prepared.record_copy_from(device,staging); device.submit();
+            foundation_exact(device,fill,"sliced_pack",n,n,pattern,0,packed_values,packed,[&] {
+                prepared.record_pack_values(device,pack,o.view(),v.view(),packed_values.view());
+            });
+            foundation_exact(device,fill,"sliced_pack",n,n,pattern,1,packed_values,packed,[&] {
+                prepared.template record_pack_values<true>(device,tiled_pack,o.view(),v.view(),packed_values.view());
+            });
+            for (auto schedule : {gpu::csr_row_lanes::scalar,gpu::csr_row_lanes::eight,gpu::csr_row_lanes::thirty_two,gpu::csr_row_lanes::workgroup})
+                foundation_exact(device,fill,"spmv_prepared",n,n,pattern,static_cast<unsigned>(schedule),dy,expected,[&] {
+                    gpu::spmv(device,spmv,fill,csr,dx.view(),dy.view(),nullptr,schedule);
+                });
+            foundation_exact(device,fill,"spmv_prepared",n,n,pattern,0,dy,expected,[&] {
+                prepared.record_spmv(device,sliced,fill,packed_values.view(),dx.view(),dy.view());
+            });
+            foundation_exact(device,fill,"spmv_prepared",n,n,pattern,256,dy,expected,[&] {
+                gpu::spmv_adaptive(device,adaptive,fill,csr,dx.view(),dy.view());
+            });
+            foundation_exact(device,fill,"spmv_pack_sliced",n,n,pattern,0,dy,expected,[&] {
+                prepared.record_pack_values(device,pack,o.view(),v.view(),packed_values.view());
+                prepared.record_spmv(device,sliced,fill,packed_values.view(),dx.view(),dy.view());
+            });
+            foundation_exact(device,fill,"spmv_pack_sliced",n,n,pattern,1,dy,expected,[&] {
+                prepared.template record_pack_values<true>(device,tiled_pack,o.view(),v.view(),packed_values.view());
+                prepared.record_spmv(device,sliced,fill,packed_values.view(),dx.view(),dy.view());
+            });
+        }
+    }
+    if (suite == "sparse-irregular") {
+        auto adaptive = device.create_pipeline(gpu::kernel::csr_spmv_adaptive,shaders);
+        for (unsigned n : {32768u,65535u}) for (unsigned pattern : {0u,1u,2u}) {
+            std::vector<std::uint32_t> offsets(n+1),indices;
+            std::vector<float> values,x(n),expected(n);
+            for (unsigned i=0;i<n;++i) x[i]=float(int(i%13)-6);
+            for (unsigned r=0;r<n;++r) {
+                const unsigned width = pattern==0 ? (r%127==0 ? 1024u : r%9) :
+                    pattern==1 ? ((r/128)%8==0 ? 129u : r%8) : (r%2 ? 129u : 0u);
+                for (unsigned j=0;j<width;++j) {
+                    const auto col=(r*17u+j*31u)%n;
+                    const float v=float(int((r+j)%7)-3);
+                    indices.push_back(col); values.push_back(v);
+                    expected[r]+=v*x[col];
+                }
+                offsets[r+1]=static_cast<std::uint32_t>(indices.size());
+            }
+            gpu::validate_csr(n,n,offsets,indices);
+            auto o=foundation_upload(device,offsets),i=foundation_upload(device,indices);
+            auto v=foundation_upload(device,values),dx=foundation_upload(device,x);
+            auto dy=gpu::allocate<float>(device,n,memory::device);
+            const gpu::csr_view matrix(n,o.view(),i.view(),v.view());
+            for (auto schedule : {gpu::csr_row_lanes::scalar,gpu::csr_row_lanes::eight,
+                                  gpu::csr_row_lanes::thirty_two,gpu::csr_row_lanes::workgroup})
+                foundation_exact(device,fill,"spmv_irregular",n,n,pattern,static_cast<unsigned>(schedule),dy,expected,[&] {
+                    gpu::spmv(device,spmv,fill,matrix,dx.view(),dy.view(),nullptr,schedule);
+                });
+            foundation_exact(device,fill,"spmv_irregular",n,n,pattern,0,dy,expected,[&] {
+                gpu::spmv_adaptive(device,adaptive,fill,matrix,dx.view(),dy.view());
+            });
+        }
+    }
+    if (suite == "all" || suite == "iterative" || suite == "direct" || suite == "iterative-phases" || suite == "resident-solvers")
         benchmark_solvers(device,shaders,fill,spmv,gemv,suite);
 }
+template<class Device>
+void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
+    constexpr std::array<std::string_view,19> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse",
+        "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
+        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "bandwidth", "campaign"};
+    if (std::find(suites.begin(),suites.end(),suite)==suites.end())
+        throw std::invalid_argument("invalid foundation benchmark suite");
+    std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
+              << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
+    if (suite == "campaign") {
+        for (std::string_view part : {"all", "iterative-phases", "sparse-irregular",
+                                     "segmented-schedules", "contraction-schedules", "resident-solvers"})
+            benchmark_foundation_suite(device,shaders,part);
+    } else benchmark_foundation_suite(device,shaders,suite);
+}
+
 }

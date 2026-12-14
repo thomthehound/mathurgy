@@ -1,21 +1,35 @@
 groupshared ReductionValue partial[128];
 
-// Width is uniform across the workgroup: 1, 8, 32 or 128. Two
-// radix-2 levels per shared-memory round retain the original tree.
-// Only the first lane of each row consumes the result.
+// For a contiguous population, omit radix-4 levels containing only
+// zero partners. All lanes must still enter row_reduce uniformly.
+uint populated_row_width(uint count)
+{
+    return count <= 8 ? 8u : count <= 32 ? 32u : 128u;
+}
+
+// Width is uniform across the workgroup: 1, 8, 32 or 128.
+// The row leader consumes the final eight values in registers, retaining
+// the radix-2 grouping without another shared-memory round.
 ReductionValue row_reduce(ReductionValue value, uint lane, uint width)
 {
     if (width == 1) return value;
     uint local = lane & (width - 1);
     partial[lane] = value;
     GroupMemoryBarrierWithGroupSync();
-    for (uint stride = width / 4; stride > 0; stride /= 4)
+    for (uint stride = width / 4; stride > 2; stride /= 4)
     {
         if (local < stride)
             partial[lane] = (partial[lane] + partial[lane + 2*stride]) +
                             (partial[lane + stride] + partial[lane + 3*stride]);
         GroupMemoryBarrierWithGroupSync();
     }
-    if (local == 0) return partial[lane] + partial[lane + 1];
+    if (local == 0)
+    {
+        ReductionValue even = (partial[lane] + partial[lane + 4]) +
+                              (partial[lane + 2] + partial[lane + 6]);
+        ReductionValue odd = (partial[lane + 1] + partial[lane + 5]) +
+                             (partial[lane + 3] + partial[lane + 7]);
+        return even + odd;
+    }
     return value;
 }

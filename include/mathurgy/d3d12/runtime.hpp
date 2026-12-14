@@ -35,6 +35,7 @@ public:
     void read(std::span<std::byte> data) const;
 };
 
+// Owns a native executable; immutable binding layouts belong to the device.
 class pipeline {
     struct implementation;
     std::unique_ptr<implementation> impl;
@@ -83,6 +84,8 @@ public:
     void begin(bool timed = false);
     double elapsed_ms() const;
     std::size_t storage_alignment() const noexcept;
+    bool supports_subgroup_arithmetic() const noexcept;
+    bool supports_subgroup_size(unsigned size) const noexcept;
     void copy(buffer& source, buffer& destination);
     // Byte ranges need four-byte aligned offsets and lengths. Empty copies do no work.
     void copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> destination);

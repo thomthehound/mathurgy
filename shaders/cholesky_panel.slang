@@ -5,35 +5,49 @@
     uint n, pitch, first, width;
 };
 
-groupshared float panel[16][17];
-groupshared uint failed;
+static const uint panel_extent = 16;
+
+// Each lane owns one lower-triangular element; only the pivot and
+// normalized column cross lane boundaries.
+groupshared float pivot_value;
+groupshared float column[panel_extent];
 
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void main(uint3 lane : SV_GroupThreadID)
 {
-    uint row = lane.y, col = lane.x;
     if (status[0] != 0xffffffffu) return;
-    bool lower = row < width && col <= row;
-    if (lower) panel[row][col] = matrix_values[(first + row)*pitch + first + col];
+    uint row = lane.y, col = lane.x;
+    float value = row < width && col <= row ?
+        matrix_values[(first+row)*pitch+first+col] : 0.0f;
+    if (col == 0 && row == 0) pivot_value = value;
     GroupMemoryBarrierWithGroupSync();
-    for (uint k = 0; k < width; ++k)
+    for (uint k=0; k<width; ++k)
     {
-        if (row == k && col == k)
+        float pivot = pivot_value;
+        if (!(asuint(pivot)>0u && asuint(pivot)<0x7f800000u))
         {
-            float pivot = panel[k][k];
-            failed = uint(!(asuint(pivot) > 0u && asuint(pivot) < 0x7f800000u));
-            if (failed != 0) status[0] = first + k;
-            else panel[k][k] = sqrt(pivot);
+            if (lane.x == 0 && lane.y == 0) status[0] = first+k;
+            return;
+        }
+        if (row < width && col == k && row >= k)
+        {
+            float root = sqrt(pivot);
+            if (row == k) value = root;
+            else
+            {
+                value /= root;
+                column[row] = value;
+            }
         }
         GroupMemoryBarrierWithGroupSync();
-        if (failed != 0) return;
-        if (lower && row > k && col == k)
-            panel[row][k] /= panel[k][k];
-        GroupMemoryBarrierWithGroupSync();
-        if (lower && col > k)
-            panel[row][col] -= panel[row][k] * panel[col][k];
+        if (row < width && col <= row && col > k)
+        {
+            value -= column[row]*column[col];
+            if (row == k+1 && col == row) pivot_value = value;
+        }
         GroupMemoryBarrierWithGroupSync();
     }
-    if (lower) matrix_values[(first + row)*pitch + first + col] = panel[row][col];
+    if (row < width && col <= row)
+        matrix_values[(first+row)*pitch+first+col] = value;
 }

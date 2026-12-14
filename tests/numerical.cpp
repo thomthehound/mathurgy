@@ -1,6 +1,7 @@
 #include <mathurgy/core/fixed.hpp>
 #include <mathurgy/core/wide.hpp>
 #include <mathurgy/aie/target.hpp>
+#include <mathurgy/gpu/sliced_csr.hpp>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -111,6 +112,57 @@ void fixed_conversion() {
     require(minimum.value == binary{true,16383+79,0} && !minimum.flags.inexact,"fixed minimum");
 }
 
+void sliced_csr_layout() {
+    for (unsigned rows=0;rows<=129;++rows) {
+        std::vector<std::uint32_t> offsets(rows+1), columns;
+        std::vector<float> values;
+        for (unsigned row=0;row<rows;++row) {
+            const auto length=row/32==1 ? 0u : row%11;
+            for (unsigned j=0;j<length;++j) {
+                columns.push_back((row+j*3)%7);
+                values.push_back(std::bit_cast<float>(0x80000000u | (row*11+j)));
+            }
+            offsets[row+1]=static_cast<unsigned>(columns.size());
+        }
+        const gpu::sliced_csr_topology data(rows,7,offsets,columns);
+        std::vector<float> packed(data.packed_slots()), refreshed(data.packed_slots());
+        data.pack_values(values,packed);
+        auto changed=values;
+        for (auto& v : changed)
+            v=std::bit_cast<float>(std::bit_cast<std::uint32_t>(v)^0x80000000u);
+        data.pack_values(changed,refreshed);
+        const auto layout=data.layout();
+        require(data.rows()==rows && data.cols()==7 && layout.size()==rows+(rows+31)/32,
+                "sliced CSR shape");
+        std::size_t slots=0;
+        for (unsigned first=0;first<rows;first+=32) {
+            const auto width=std::min(32u,rows-first);
+            unsigned longest=0;
+            require(layout[rows+first/32]==slots,"sliced CSR slice offset");
+            for (unsigned lane=0;lane<width;++lane) {
+                const auto row=first+lane, length=offsets[row+1]-offsets[row];
+                require(layout[row]==length,"sliced CSR row length");
+                longest=std::max(longest,length);
+                for (unsigned j=0;j<length;++j) {
+                    const auto dst=slots+j*width+lane;
+                    const auto src=offsets[row]+j;
+                    require(dst<data.columns().size() && data.columns()[dst]==columns[src] &&
+                        std::bit_cast<std::uint32_t>(packed[dst])==std::bit_cast<std::uint32_t>(values[src]) &&
+                        std::bit_cast<std::uint32_t>(refreshed[dst])==std::bit_cast<std::uint32_t>(changed[src]),
+                        "sliced CSR entry order or bit pattern");
+                }
+            }
+            slots+=std::size_t(longest)*width;
+        }
+        require(data.columns().size()==slots && data.packed_slots()==slots && data.nnz()==values.size(),"sliced CSR padded extent");
+    }
+    const std::uint32_t invalid_offsets[]{0,1}, invalid_columns[]{7};
+    bool rejected=false;
+    try { (void)gpu::sliced_csr_topology(1,7,invalid_offsets,invalid_columns); }
+    catch (const std::invalid_argument&) { rejected=true; }
+    require(rejected,"sliced CSR accepted invalid topology");
+}
+
 int main() {
     try {
         require(multiply_wide(~std::uint64_t{0},~std::uint64_t{0}) ==
@@ -166,6 +218,7 @@ int main() {
             const auto square = multiply(f,binary{false,bias,h-1},binary{false,bias,h-1});
             require(square.value == binary{false,static_cast<std::uint16_t>(bias+1),h-2},"wide significand rounding");
         }
+        sliced_csr_layout();
         require(!aie::target(aie::architecture::aie2).block_float_matrix &&
                  aie::target(aie::architecture::aie2p).block_float_matrix,"architecture selection");
         std::cout << "Numerical qualification passed\n";

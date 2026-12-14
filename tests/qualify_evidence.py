@@ -7,7 +7,10 @@ import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
 from qualify_hardware import run_stage
-from benchmark_gpu import FOUNDATION_FIELDS, foundation_cases, read_foundation, compare_foundation
+from benchmark_gpu import FOUNDATION_FIELDS, CAMPAIGN_SUITES, RETIRED_FACTOR_CASES, RETIRED_SUBGROUP_CASES, SEGMENTED_SCHEDULE_CASES, foundation_cases, read_foundation, compare_foundation
+from benchmark_gpu import LIFECYCLE_FIELDS, LIFECYCLE_CASES, read_lifecycle, summarize_lifecycle_runs
+from benchmark_gpu import PROVISION_FIELDS, PROVISION_CASES, read_provisioned, summarize_phase_runs
+from benchmark_gpu import INFLIGHT_FIELDS, INFLIGHT_CASES, INFLIGHT_PLACEMENT_CASES, INFLIGHT_FUSION_CASES, read_inflight
 
 with TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -78,3 +81,218 @@ with TemporaryDirectory() as tmp:
     else:
         raise AssertionError("mismatched device accepted")
 print("Foundation benchmark evidence qualification passed")
+
+with TemporaryDirectory() as tmp:
+    raw = Path(tmp) / "phases.csv"
+    cases = foundation_cases("iterative-phases")
+    if len(cases) != 3 * len(foundation_cases("iterative")) or cases & foundation_cases("all"):
+        raise AssertionError("solver phase cases changed the foundation matrix")
+    with raw.open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow(FOUNDATION_FIELDS)
+        for key in sorted(cases):
+            for sample in range(3):
+                writer.writerow((*key, sample, 0.01, 0.02, 0.03, 0.05, int(key[0].endswith("_step"))))
+    groups, lines = read_foundation(raw, cases)
+    for i, line in enumerate(lines):
+        if line.startswith("cg_step,"):
+            lines[i] = line.rsplit(",", 1)[0] + ",0"
+            break
+    raw.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        read_foundation(raw, cases)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("zero completed steps accepted for active iteration")
+print("Solver phase evidence qualification passed")
+
+with TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    cases = foundation_cases("campaign")
+    parts = [foundation_cases(suite) for suite in CAMPAIGN_SUITES]
+    if len(cases) != 250 or len(cases) != sum(map(len, parts)) or cases != set.union(*parts):
+        raise AssertionError("incorrect campaign workload matrix")
+    baseline = root / "baseline"
+    baseline.mkdir()
+    manifest = {"complete": True, "passed": True, "experiment": "foundation",
+                "suite": "all", "runs": 1, "host": "test", "configuration": "Release",
+                "adapter": 0, "warmup_submissions_per_case": 1, "measured_submissions_per_case": 3}
+    for directory in (root, baseline):
+        (directory / "vk-capabilities.stdout.log").write_text("test device\n", encoding="utf-8")
+    original = foundation_cases("all")
+
+    def write_cases(directory, selected):
+        with (directory / "vk-run-1.csv").open("w", newline="", encoding="utf-8") as out:
+            writer = csv.writer(out)
+            writer.writerow(FOUNDATION_FIELDS)
+            for key in sorted(selected):
+                for sample in range(3):
+                    writer.writerow((*key, sample, 0.01, 0.02, 0.03, 0.05,
+                                     int(key[0] in ("cg", "pcg", "cg_step", "pcg_step", "cg_resident", "pcg_resident"))))
+
+    write_cases(root, cases)
+    groups, _ = read_foundation(root / "vk-run-1.csv", cases)
+    # Compare the original baseline, the previous campaign with retired
+    # schedules, and the current campaign with an explicit case matrix.
+    for previous, selected in (
+            (manifest, original),
+            (dict(manifest, suite="campaign"),
+             {case for case in cases if not (case in SEGMENTED_SCHEDULE_CASES and case[4] == 2)}
+             | RETIRED_FACTOR_CASES | RETIRED_SUBGROUP_CASES),
+            (dict(manifest, suite="campaign", cases=sorted(cases)), cases)):
+        (baseline / "manifest.json").write_text(json.dumps(previous), encoding="utf-8")
+        write_cases(baseline, selected)
+        compare_foundation(root, baseline, "vk", dict(manifest, suite="campaign"), [groups])
+        with (root / "vk.comparison.csv").open(newline="", encoding="utf-8") as source:
+            rows = list(csv.DictReader(source))
+        if len(rows) != len(original):
+            raise AssertionError("campaign baseline comparison must cover the original matrix")
+print("Full campaign evidence qualification passed")
+
+with TemporaryDirectory() as tmp:
+    raw = Path(tmp) / "batched.csv"
+    cases = foundation_cases("batched-solvers")
+    if len(cases) != 18 or cases & foundation_cases("campaign"):
+        raise AssertionError("incorrect batched solver workload matrix")
+    with raw.open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow(FOUNDATION_FIELDS)
+        for key in sorted(cases):
+            for sample in range(3):
+                writer.writerow((*key, sample, 0.01, 0.02, 0.03, 0.05, key[2]*8))
+    _, lines = read_foundation(raw, cases)
+    for i, line in enumerate(lines):
+        if line.startswith("cg_batch,64,32,"):
+            lines[i] = line.rsplit(",", 1)[0] + ",31"
+            break
+    raw.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        read_foundation(raw, cases)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("incomplete batch iteration count accepted")
+print("Batched solver evidence qualification passed")
+
+with TemporaryDirectory() as tmp:
+    raw = Path(tmp) / "completion.csv"
+    for suite, size in (("solver-completion", 72), ("reduction-completion", 18), ("solver-closeout", 46)):
+        cases = foundation_cases(suite)
+        if len(cases) != size or len(foundation_cases("campaign")) != 250:
+            raise AssertionError("incorrect completion workload matrix")
+        with raw.open("w", newline="", encoding="utf-8") as out:
+            writer = csv.writer(out)
+            writer.writerow(FOUNDATION_FIELDS)
+            for key in sorted(cases):
+                iterations = 8 if key[0] in ("cg", "pcg", "cg_budget", "pcg_budget") else int(key[0].endswith("_step"))
+                for sample in range(3):
+                    writer.writerow((*key, sample, 0.01, 0.02, 0.03, 0.05, iterations))
+        _, lines = read_foundation(raw, cases)
+        raw.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
+        try:
+            read_foundation(raw, cases)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("incomplete completion evidence accepted")
+print("Completion experiment evidence qualification passed")
+
+with TemporaryDirectory() as tmp:
+    raw = Path(tmp) / "indexed.csv"
+    cases = foundation_cases("indexed-reductions")
+    if len(cases) != 360 or cases & foundation_cases("campaign"):
+        raise AssertionError("incorrect indexed workload matrix")
+    with raw.open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow(FOUNDATION_FIELDS)
+        for key in sorted(cases):
+            for sample in range(3):
+                writer.writerow((*key, sample, 0.01, 0.02, 0.03, 0.05, 0))
+    read_foundation(raw, cases)
+print("Indexed reduction evidence qualification passed")
+
+with TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    raw = root / "lifecycle.csv"
+    if len(LIFECYCLE_CASES) != 102:
+        raise AssertionError("incorrect lifecycle matrix")
+    with raw.open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow(LIFECYCLE_FIELDS)
+        for key in sorted(LIFECYCLE_CASES):
+            for sample in range(3):
+                writer.writerow((*key, sample, 4096, 4 if key[0]=="indexed_topology" and key[4]==3 else 0,
+                                 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07))
+    groups, data = read_lifecycle(raw)
+    summarize_lifecycle_runs(root, "lifecycle", [groups])
+    raw.write_text("\n".join(data[:-1]) + "\n", encoding="utf-8")
+    try:
+        read_lifecycle(raw)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("incomplete lifecycle evidence accepted")
+print("Sparse lifecycle evidence qualification passed")
+
+segments = foundation_cases("segmented-schedules")
+if len(segments) != 15 or not segments <= foundation_cases("campaign"):
+    raise AssertionError("incorrect segmented workload matrix")
+radix = foundation_cases("radix-diagnostic")
+if len(radix) != 13 or radix & foundation_cases("campaign"):
+    raise AssertionError("incorrect radix diagnostic workload matrix")
+
+with TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    raw = root / "provisioned.csv"
+    if len(PROVISION_CASES) != 54:
+        raise AssertionError("incorrect provisioned matrix")
+    with raw.open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow(PROVISION_FIELDS)
+        for key in sorted(PROVISION_CASES):
+            size = key[1]*key[2]*4
+            for sample in range(3):
+                writer.writerow((*key, sample, (5 if key[4]==2 else 7)*size, 3*size, size, 5*size,
+                                 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.13))
+    groups, data = read_provisioned(raw)
+    summarize_phase_runs(root, "provisioned", [groups], PROVISION_FIELDS, 4)
+    raw.write_text("\n".join(data[:-1]) + "\n", encoding="utf-8")
+    try:
+        read_provisioned(raw)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("incomplete provisioned evidence accepted")
+print("Provisioned execution evidence qualification passed")
+
+for cases, count in ((INFLIGHT_CASES, 18), (INFLIGHT_PLACEMENT_CASES, 36), (INFLIGHT_FUSION_CASES, 18)):
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        raw = root / "inflight.csv"
+        if len(cases) != count:
+            raise AssertionError("incorrect in-flight matrix")
+        with raw.open("w", newline="", encoding="utf-8") as out:
+            writer = csv.writer(out)
+            writer.writerow(INFLIGHT_FIELDS)
+            for key in sorted(cases):
+                size = key[1]*key[2]*4
+                for sample in range(3):
+                    slots = 1 if key[0].endswith("_fused_direct") else 2
+                    writer.writerow((*key, sample, (3+slots*key[4])*size, 8*size,
+                                     0 if key[0].endswith("_direct") else 8*size,
+                                     "vk:3", 0.01, 0.02, 0.03, 0.07, 0.04))
+        groups, data = read_inflight(raw, cases)
+        summarize_phase_runs(root, "inflight", [groups], INFLIGHT_FIELDS, 4)
+        raw.write_text("\n".join(data[:-1]) + "\n", encoding="utf-8")
+        try:
+            read_inflight(raw, cases)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("incomplete in-flight evidence accepted")
+print("In-flight execution evidence qualification passed")
+
+bandwidth = foundation_cases("bandwidth")
+if len(bandwidth) != 28 or bandwidth & foundation_cases("campaign"):
+    raise AssertionError("incorrect bandwidth workload matrix")

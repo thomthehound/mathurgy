@@ -117,6 +117,16 @@ void spmv(Device& device, Pipeline& pipeline, Pipeline& fill, csr_view<float, st
     else device.dispatch(pipeline, {groups}, reads, writes, params);
 }
 
+// Use csr_spmv_adaptive for short-row populations with occasional long rows.
+// One group owns 128 rows; four local lists classify long rows, which
+// share reduction lanes according to the total number of local outliers.
+template<class Device, class Pipeline, class Buffer>
+void spmv_adaptive(Device& device, Pipeline& pipeline, Pipeline& fill,
+                   csr_view<float, std::uint32_t, Buffer> matrix,
+                   buffer_view<float, Buffer> x, buffer_view<float, Buffer> y) {
+    spmv(device, pipeline, fill, matrix, x, y, nullptr, csr_row_lanes::scalar);
+}
+
 // Missing diagonal entries yield zero; duplicates are summed in CSR order.
 template<class Device, class Pipeline, class Buffer>
 void diagonal(Device& device, Pipeline& pipeline, Pipeline& fill,
@@ -138,15 +148,16 @@ void diagonal(Device& device, Pipeline& pipeline, Pipeline& fill,
 
 // C = A*B with CSR A and independently pitched dense B and C.
 // Columns need not be sorted; duplicates contribute with multiplicity.
-// Ordinary FP32 products and accumulation, with two output columns per lane.
-template<class Device, class Pipeline, class Buffer>
+// Ordinary FP32 products and accumulation, with up to two columns per lane.
+// Packed=true requires csr_spmm_packed and at most 128 RHS columns.
+template<bool Packed = false, class Device, class Pipeline, class Buffer>
 void spmm(Device& device, Pipeline& pipeline, Pipeline& fill,
           csr_view<float, std::uint32_t, Buffer> a,
           matrix_view<float, Buffer> b, matrix_view<float, Buffer> c) {
     const auto bl = b.layout(), cl = c.layout();
     if (a.cols() != bl.rows || a.rows() != cl.rows || bl.cols != cl.cols ||
         a.rows() > 65535 || a.cols() > UINT32_MAX || a.nnz() > 65535u * 256 ||
-        (a.nnz() && (!a.rows() || !a.cols())) || cl.cols > 65535u * 128)
+        (a.nnz() && (!a.rows() || !a.cols())) || cl.cols > (Packed ? 128u : 65535u * 128))
         throw std::invalid_argument("invalid CSR SpMM extent");
     if (!cl.rows || !cl.cols) return;
     if (!a.nnz()) {
@@ -156,9 +167,19 @@ void spmm(Device& device, Pipeline& pipeline, Pipeline& fill,
     validate_matrix_indexing(b); validate_matrix_indexing(c);
     const buffer_range<Buffer> reads[]{a.offsets().bytes(), a.indices().bytes(),
                                       a.values().bytes(), b.bytes()}, writes[]{c.bytes()};
-    device.dispatch(pipeline, {static_cast<std::uint32_t>((cl.cols + 255) / 256),
-                               static_cast<std::uint32_t>(cl.rows)}, reads, writes,
-                    {static_cast<std::uint32_t>(cl.cols), static_cast<std::uint32_t>(bl.row_stride),
-                     static_cast<std::uint32_t>(cl.row_stride), 0});
+    const auto cols = static_cast<std::uint32_t>(cl.cols);
+    const auto rows = static_cast<std::uint32_t>(cl.rows);
+    const auto rhs_pitch = static_cast<std::uint32_t>(bl.row_stride);
+    const auto output_pitch = static_cast<std::uint32_t>(cl.row_stride);
+    if constexpr (Packed) {
+        const auto row_lanes = std::bit_ceil((cols + 1) / 2);
+        const auto rows_per_group = 128u / row_lanes;
+        device.dispatch(pipeline, {1, (rows + rows_per_group - 1) / rows_per_group}, reads, writes,
+                        {cols, rhs_pitch, output_pitch, rows,
+                         static_cast<std::uint32_t>(std::countr_zero(row_lanes)), 0, 0, 0});
+    } else {
+        device.dispatch(pipeline, {(cols + 255) / 256, rows}, reads, writes,
+                        {cols, rhs_pitch, output_pitch, 0});
+    }
 }
 }

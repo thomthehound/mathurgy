@@ -103,3 +103,457 @@ Factorization and reuse of the resident factor pass the exact fixture checks. Th
 
 Some Vulkan cases exhibit substantial interprocess variation. Even with unchanged numerical kernels, the two campaigns differ in some timings: the first Vulkan three-entry SpMV workgroup median is 46.48 microseconds versus 90.32 in the second. Clock, cache, driver or execution-mode explanations remain unestablished. Compare repeated runs and matched configuration rather than selecting the fastest observation. These measurements establish a single-adapter baseline, not cross-device qualification, peak utilization or speedup over an earlier implementation.
 
+
+## Split transposed GEMV
+
+The 256-row tiled column reduction was measured against the focused 06:02 foundation campaign on the same adapter. Both 06:11 and 06:13 campaigns passed all 144 timed numerical samples. Each entry is the median of three process medians, in microseconds.
+
+| Physical matrix | API | Foundation | First split campaign | Repeat split campaign |
+|---|---|---:|---:|---:|
+| 4096 × 256 | D3D12 | 86.52 | 2.12 | 7.60 |
+| 4096 × 256 | Vulkan | 74.68 | 6.64 | 6.76 |
+| 2048 × 2048 | D3D12 | 45.36 | 27.12 | 24.96 |
+| 2048 × 2048 | Vulkan | 41.28 | 26.28 | 26.08 |
+
+Both passes are included in the timing; the tall case uses 16 KiB of reusable partial storage. Its D3D12 individual samples span 2.08–8.04 microseconds in both campaigns, with an unresolved bimodal distribution. The repeat campaign establishes approximately 11-fold median GPU acceleration on both APIs, with wall-time acceleration of 2.48 and 2.85 respectively. Other GEMV configurations retain their original schedule and comparable GPU timing. The measurements do not establish a general tile-size optimum or automatic strategy-selection threshold.
+
+## Cumulative optimization campaign
+
+The 07:18 campaign completed physical numerical and asynchronous qualification on both APIs, followed by 253 configurations per API, three independent processes and 4,554 validated timed submissions. The same adapter and capability reports matched the 05:32 baseline. Both asynchronous fixtures passed cross-submission dependencies and workspace reuse. No standard-error logs were nonempty. Times below are medians of process medians in microseconds.
+
+| Workload | D3D12 baseline → current | Vulkan baseline → current |
+|---|---:|---:|
+| GEMV transpose, 4096 × 256 | 86.00 → 7.68 | 78.00 → 7.08 |
+| GEMV transpose, 2048 × 2048 | 45.36 → 26.76 | 40.88 → 26.52 |
+| GEMM, 1024³ | 452.64 → 422.48 | 368.52 → 275.48 |
+| SpMM, 1024 rows, 16 RHS, 17 entries/row | 5.04 → 3.92 | 7.92 → 4.28 |
+| Cholesky solve, 1024 rows, 1 RHS | 957.92 → 510.52 | 1107.40 → 520.12 |
+| Cholesky solve, 1024 rows, 32 RHS | 986.00 → 987.08 | 1145.04 → 1145.72 |
+| Cholesky factor, 1024 rows | 1237.96 → 1236.68 | 1319.40 → 1319.32 |
+
+For the narrow 1024-row solve, recording time fell from 62.6 to 16.4 µs on D3D12 and 58.8 to 15.7 µs on Vulkan; wall time fell from 1111.2 to 612.2 and 1236.1 to 590.7 µs. Factorization was unchanged. The tall transposed GEMV again exhibited D3D12 timing variation (process medians 2.12, 7.68, 7.96 µs); the median acceleration is approximately 11-fold on both APIs.
+
+### Schedule comparisons
+
+Paired measurements within the current campaign, GPU time in µs:
+
+| Workload / schedule | D3D12 | Vulkan |
+|---|---:|---:|
+| GEMM 128³, 32 / 64 tile | 6.28 / 13.28 | 6.20 / 11.32 |
+| GEMM 512³, 32 / 64 tile | 65.96 / 60.08 | 104.88 / 68.08 |
+| GEMM 1024³, 32 / 64 tile | 441.20 / 420.64 | 756.84 / 477.96 |
+| Matrix column sum 4096 × 256, direct / split | 86.08 / 7.92 | 78.00 / 6.92 |
+| Matrix column sum 2048², direct / split | 44.80 / 25.04 | 40.92 / 26.20 |
+| Matrix column sum 256 × 4096, direct / split | 6.48 / 7.16 | 6.36 / 6.96 |
+| uint32 sum 8.39M, shared / subgroup | 48.40 / 49.84 | 77.20 / 83.28 |
+| FP32 sum 8.39M, shared / subgroup | 48.00 / 49.84 | 78.04 / 82.24 |
+| FP32 dot 8.39M, shared / subgroup | 285.72 / 284.32 | 274.72 / 275.04 |
+| Exclusive scan 1.05M, shared / subgroup | 29.68 / 41.28 | 42.08 / 64.92 |
+
+The wider GEMM tile is useful for large square contractions but loses on small and narrow shapes. The Vulkan 1024³ paired timings differ substantially from the same shapes in the foundation portion of this campaign; exact acceleration is execution-condition dependent. Split column reductions give consistent gains for tall and square matrices, not for the wide 256 × 4096 case.
+
+The subgroup reduction implementation does not improve bulk throughput on this adapter. The ordered native scan is consistently slower at 1.05M elements despite eliminating workgroup barriers; segmented scan performance was not isolated. These measurements do not support making the new subgroup schedules defaults. Reduced synchronization alone is not evidence of increased throughput.
+
+### Irregular sparse scheduling
+
+65,535 rows, GPU time in µs. The fixed-width column lists the fastest measured fixed-width schedule.
+
+| Distribution | D3D12 adaptive / best fixed | Vulkan adaptive / best fixed |
+|---|---:|---:|
+| Isolated 1024-entry rows | 32.68 / 35.52 (32 lanes) | 47.60 / 64.32 (32 lanes) |
+| Clustered 129-entry rows | 145.20 / 26.76 (32 lanes) | 171.12 / 44.16 (8 lanes) |
+| Alternating empty and 129-entry rows | 119.96 / 85.36 (32 lanes) | 301.44 / 153.08 (32 lanes) |
+
+At 32,768 rows with isolated long rows, adaptive execution takes 13.96 and 23.20 µs versus 21.08 and 37.16 µs for the best fixed-width schedule. Its local serial handling of multiple long rows limits performance on clustered and alternating distributions. It remains a specialized schedule, not a universal replacement.
+
+### Iteration phases
+
+Scalar CSR at 65,535 rows, GPU time in µs:
+
+| Phase | CG D3D12 / Vulkan | PCG D3D12 / Vulkan |
+|---|---:|---:|
+| Initialization | 8.28 / 12.88 | 9.40 / 13.48 |
+| First active step | 12.40 / 17.88 | 13.44 / 19.72 |
+| 32 terminal slots | 83.48 / 87.08 | 83.56 / 87.08 |
+
+The terminal batch completes zero iterations and preserves the solution and public state exactly. CG terminal recording costs 104.4 and 74.4 µs; terminal wall times are 247.8 and 219.9 µs. All foundation CG/PCG iteration counts remain identical to the baseline. Terminal dispatch and recording costs remain a substantial optimization target.
+
+### Regressions and repeatability
+
+The 257-column, 17-entry SpMM case on D3D12 regressed from 15.96 to 21.00 µs, with separated sample ranges (15.88–16.16 vs 20.56–21.32). The changed wide schedule needs investigation. Vulkan does not exhibit the same consistent regression. The shared-memory exclusive scan is slightly slower than the historical baseline despite fewer barriers; the large D3D12 scan changes from 31.32 to 32.40 µs.
+
+The apparent five-fold D3D12 regression for 65,536-key 16-bit radix sort is not a uniform change: both campaigns contain fast samples near 29–30 µs and slow samples near 140–147 µs. Their population frequencies differ. Treat the timing modes as unresolved, not as evidence of a five-fold algorithmic slowdown. Small vector timings also exhibit distinct timing populations. The campaign establishes numerical qualification and workload-specific performance on one adapter, not a general hardware selection policy.
+
+## Ownership and prepared sparse campaign
+
+The 17:49 and 17:50 UTC campaigns on 2026-12-14 passed physical numerical and asynchronous qualification and 6,390 timed numerical submissions across both APIs (259 foundation and 96 prepared sparse configurations per API, three processes, three measured submissions). The adapter and capability reports matched the original foundation evidence. Timings below are medians of process medians in microseconds. The original 107-case comparison retains identical completed iteration ranges.
+
+| Workload | D3D12 baseline → current | Vulkan baseline → current |
+|---|---:|---:|
+| GEMV transpose, 4096 × 256 | 86.00 → 7.92 | 78.00 → 7.12 |
+| GEMM, 1024³ | 452.64 → 420.88 | 368.52 → 279.72 |
+| Cholesky factor, 1024 rows | 1237.96 → 689.08 | 1319.40 → 729.32 |
+| Cholesky solve, 1024 rows, 1 RHS | 957.92 → 510.36 | 1107.40 → 517.88 |
+| SpMM, 1024 rows, 257 RHS, 17 entries/row | 16.00 → 16.00 | 24.24 → 18.28 |
+| CSR CG, 65535 rows, scalar | 179.48 → 176.08 | 229.24 → 226.44 |
+
+The 16-row Cholesky schedule beats the 32-row schedule at all three tested dimensions on both APIs. At 1024 rows the respective times are 690.72/733.60 and 729.72/858.80. Resident single-workgroup CG at 256 rows takes 19.64/15.64 versus 118.36/125.44 for multipass CG; PCG takes 17.88/14.72 versus 116.24/123.24. Larger multipass solves remain dominated in part by terminal slots: 32 scalar CG terminal slots at 65535 rows take 85.92/88.08 with zero completed iterations. Subgroup segmented sums provide no material consistent speedup, and subgroup scans lose in every measured configuration. At 1,048,576 values in 4096 segments the shared/subgroup scan times are 18.44/30.52 and 26.44/50.04.
+
+### Prepared sparse representation
+
+65535 rows; best direct CSR includes adaptive execution. Timings include only the indicated resident operations.
+
+| Distribution | API | Best direct CSR | Sliced SpMV | Scalar pack | Pack + SpMV |
+|---|---|---:|---:|---:|---:|
+| 3 entries/row | D3D12 | 6.72 | 4.88 | 3.20 | 7.00 |
+| 3 entries/row | Vulkan | 8.00 | 6.48 | 3.56 | 10.40 |
+| 17 entries/row | D3D12 | 21.20 | 17.16 | 98.92 | 102.72 |
+| 17 entries/row | Vulkan | 30.20 | 28.32 | 72.80 | 103.32 |
+| Bounded irregular | D3D12 | 6.64 | 16.16 | 6.96 | 26.04 |
+| Bounded irregular | Vulkan | 10.64 | 17.76 | 11.48 | 31.20 |
+| Isolated 129-entry outliers | D3D12 | 11.12 | 41.64 | 14.80 | 57.92 |
+| Isolated 129-entry outliers | Vulkan | 19.20 | 75.92 | 26.12 | 102.00 |
+
+Sliced execution wins four of 12 workload shapes per API, all large uniform populations. The scalar packer is particularly expensive at width 17: D3D12 process medians span 79.24–99.08 µs, Vulkan 72.64–79.56 µs. Separate pack and contraction medians imply estimated amortization of 2/3 contractions at width 3 and 25/39 at width 17 on the two APIs at 65535 rows, excluding topology preparation and placement. No measured pack-and-contract batch beats the fastest direct schedule for its shape. At width 17 the Vulkan sliced contraction process medians span 17.80–28.80 µs; the amortization estimates are not selection thresholds. The packer is a row-to-entry-major transpose with strided source reads; a tiled local transpose is a candidate to improve input and output locality without extra persistent storage.
+
+Adaptive CSR improves clustered 129-entry rows at 65535 rows relative to the preceding campaign (145.20 → 69.64 and 171.12 → 61.60), but the best fixed-width schedules still take 27.24 and 43.96. Alternating long and empty rows remain unfavorable to adaptive execution. Vulkan 65536-key 16-bit radix sort exhibits distinct sample populations near 31–43, 138–140 and 201–205 µs; the median regression is not a uniform slowdown. Historical speedups and schedule comparisons are specific to this adapter and timing conditions.
+
+### Tiled coefficient packing
+
+The 18:01 UTC focused campaign passed all 2,160 timed samples (120 configurations per API, three processes, three measured submissions). Times are medians of process medians in microseconds for uniform 17-entry rows.
+
+| Rows | D3D12 scalar / tiled | Vulkan scalar / tiled |
+|---|---:|---:|
+| 1024 | 2.16 / 2.16 | 2.08 / 2.72 |
+| 32768 | 31.16 / 9.72 | 32.36 / 12.92 |
+| 65535 | 98.92 / 16.76 | 84.00 / 23.08 |
+
+The largest pack-and-contract batch improves from 116.12 to 35.12 µs and 111.76 to 50.48 µs respectively. The tiled packer loses on three-entry rows and does not materially improve the outlier-heavy large fixtures. Retain both explicit schedules. At 65535 rows with width 17, even tiled pack-and-contract is slower than direct CSR (20.92 and 30.20 µs). Coefficient reuse remains necessary to amortize conversion. The focused suite validates every measured result but does not repeat the complete physical or asynchronous qualification.
+
+### Batched resident sparse solvers
+
+The 18:15 UTC focused campaign on 2026-12-14 passed all 324 timed submissions (18 configurations per API, three processes and three measured submissions), with no nonempty error logs. Independently valued tridiagonal systems share one CSR topology. Each system completed eight CG or seven PCG iterations within a 32-step budget. Times are medians of process medians in microseconds; each entry covers the entire batch.
+
+| Order | Systems | CG D3D12 | CG Vulkan | PCG D3D12 | PCG Vulkan |
+|---:|---:|---:|---:|---:|---:|
+| 64 | 1 | 12.68 | 10.80 | 11.56 | 9.96 |
+| 64 | 32 | 12.64 | 10.76 | 11.48 | 9.80 |
+| 64 | 256 | 15.08 | 12.44 | 13.48 | 11.40 |
+| 129 | 1 | 15.48 | 12.40 | 13.80 | 11.52 |
+| 129 | 32 | 14.96 | 12.20 | 13.72 | 11.24 |
+| 129 | 256 | 17.64 | 14.20 | 15.96 | 13.20 |
+| 256 | 1 | 16.16 | 13.04 | 14.88 | 11.96 |
+| 256 | 32 | 16.16 | 13.04 | 14.40 | 11.88 |
+| 256 | 256 | 19.40 | 15.56 | 17.68 | 14.52 |
+
+At order 256, CG throughput increases by approximately 213 and 215 times between one and 256 systems; queue throughput is 13.2 and 16.5 million systems/s. Synchronous batch wall medians are 71.6 and 64.9 µs. GPU process medians for the 256-system CG case span 19.40–19.44 and 15.32–15.68 µs. These rates exclude allocation, placement, reset and validation. The focused suite validates each timed result, but does not repeat full numerical and asynchronous qualification. The fixtures are well-conditioned; broader sparsity, conditioning, heterogeneous convergence histories and larger batches remain unmeasured.
+
+### Cross-workgroup completion
+
+The 18:40 UTC campaigns on 2026-12-14 passed the completion and fused solver physical qualification and all 1,620 timed submissions (90 configurations per API, three processes and three measured submissions). Both used the same Release revision and matching adapter reports. Timings are medians of process medians in microseconds.
+
+| Elements | D3D12 hierarchical / serial / cooperative | Vulkan hierarchical / serial / cooperative |
+|---:|---:|---:|
+| 65535 | 1.96 / 26.24 / 2.40 | 1.84 / 25.16 / 2.40 |
+| 1048579 | 8.08 / 396.56 / 13.48 | 6.68 / 383.72 / 14.72 |
+| 8388608 | 52.48 / 3235.96 / 106.72 | 77.76 / 3043.88 / 199.32 |
+
+Hierarchical reduction wins all six extents on both APIs; last-arrival gathering is not a general replacement. The fused solver schedules have a different purpose: eliminate separate scalar-control dispatches.
+
+| Workload | Rows | D3D12 ordinary / curvature / full | Vulkan ordinary / curvature / full |
+|---|---:|---:|---:|
+| CG, 32 slots | 1024 | 123.28 / 112.84 / 103.24 | 130.92 / 116.64 / 104.12 |
+| CG, 32 slots | 32768 | 128.68 / 117.28 / 107.68 | 137.08 / 123.52 / 112.04 |
+| CG, 32 slots | 65535 | 176.36 / 165.48 / 164.60 | 188.64 / 180.08 / 172.40 |
+| PCG, 32 slots | 1024 | 120.88 / 109.88 / 100.16 | 129.16 / 113.48 / 100.84 |
+| PCG, 32 slots | 32768 | 131.68 / 120.00 / 110.40 | 140.48 / 126.56 / 113.92 |
+| PCG, 32 slots | 65535 | 181.64 / 179.28 / 174.80 | 201.88 / 191.56 / 179.56 |
+| CG, one active iteration | 65535 | 12.56 / 12.36 / 12.32 | 18.00 / 17.92 / 18.76 |
+| PCG, one active iteration | 65535 | 13.68 / 13.48 / 13.32 | 19.60 / 19.64 / 20.04 |
+| CG, 32 terminal slots | 65535 | 85.88 / 71.56 / 58.44 | 88.84 / 69.56 / 57.44 |
+| PCG, 32 terminal slots | 65535 | 85.84 / 71.44 / 58.48 | 88.48 / 69.72 / 57.60 |
+
+Completed iteration counts are identical: ten for 1024-row CG, nine for all other solves, one for active steps and zero for initialization and terminal slots. Full completion reduces recorded scalar CSR dispatches from five to three per iteration and wins all complete-solve medians. Active iteration improvements are small and not consistent. At 65535 rows the full CG terminal batch still records 96 indirect commands, with no completed numerical work. Queue time is nearly size-independent (58.44 and 57.44 µs), or approximately 0.61 and 0.60 µs per recorded command including batch overhead; this is not an isolated native command latency. Host recording is 79.5 and 64.1 µs versus ordinary 105.7 and 76.5 µs. Full CG solve wall medians improve from 332.7 to 298.6 and 298.5 to 273.3 µs. The largest Vulkan full CG solve has process medians 172.20–213.08 µs and a 743.92 µs maximum sample; do not infer uniform active speedup. Preserve ordinary multipass and prefer full completion for further explicit fused-schedule evaluation. Remaining zero-grid command costs require a different execution mechanism or a smaller caller-selected budget, not another arithmetic reduction.
+
+### Solver budget and independent residual
+
+The 18:47 UTC focused campaign on 2026-12-14 passed both fused schedule qualification runs and all 828 timed submissions (46 configurations per API, three processes, three measured submissions); all error logs were empty. Every budget completes ten iterations for order-1024 CG and nine for the remaining CG/PCG fixtures. Medians of process medians in microseconds follow.
+
+| Solver / order | Slots | D3D12 ordinary / full | Vulkan ordinary / full |
+|---|---:|---:|---:|
+| CG / 1024 | 16 | 81.80 / 74.88 | 87.68 / 76.20 |
+| CG / 1024 | 32 | 123.28 / 103.12 | 130.72 / 104.28 |
+| CG / 1024 | 64 | 207.72 / 159.96 | 217.80 / 161.04 |
+| CG / 65535 | 16 | 141.72 / 136.48 | 145.72 / 143.60 |
+| CG / 65535 | 32 | 183.52 / 164.48 | 189.28 / 172.00 |
+| CG / 65535 | 64 | 268.76 / 217.24 | 277.92 / 269.52 |
+| PCG / 65535 | 16 | 152.56 / 146.00 | 157.48 / 195.76 |
+| PCG / 65535 | 32 | 194.28 / 175.36 | 201.80 / 224.20 |
+| PCG / 65535 | 64 | 279.40 / 231.36 | 290.40 / 280.32 |
+
+At 65535 rows ordinary CG wall time decreases from 513.0 to 251.4 µs on D3D12 and 445.7 to 233.9 µs on Vulkan when the budget falls from 64 to 16. Full completion is not uniformly faster: the largest Vulkan PCG fixture loses at 16 and 32 slots, with process medians at 16 slots spanning 152.36–196.20 µs versus 157.20–198.96 for ordinary. Keep completion explicitly selectable; budget is caller-owned. Zero-grid indirect commands retain recorded and queue-processing costs, and another arithmetic reduction cannot remove them. Further device-driven execution research is separate from the current milestone.
+
+| Residual rows | D3D12 scalar / 8 / 128 lanes | Vulkan scalar / 8 / 128 lanes |
+|---:|---:|---:|
+| 1024 | 1.36 / 2.32 / 3.92 | 3.16 / 2.88 / 4.04 |
+| 32768 | 1.32 / 5.52 / 44.08 | 4.12 / 5.28 / 44.72 |
+| 65535 | 7.08 / 9.00 / 85.60 | 6.48 / 12.80 / 168.88 |
+
+Dense residual at 1024 rows takes 10.48 and 10.04 µs. Each independent residual agrees with a double-precision reference, leaves public iteration state and solution unchanged, and permits continued convergence. The scalar CSR schedule retains its fused row residual evaluation; cooperative and dense schedules retain their independent matrix-vector contracts. No new residual kernel is justified by these fixtures.
+
+The 32-row Cholesky panel candidate lost to the 16-row schedule at every previously measured order on both APIs. Remove the wider specialization from the native catalog and active campaign while retaining its historical measurements. The surviving factorization preserves the lower-triangle, partial-factor and status contracts. The cumulative active campaign now contains 253 configurations per API; the original 107 historical comparison cases are unchanged.
+
+### Indexed reductions
+
+The 18:58 UTC focused campaign on 2026-12-14 passed the build and all 3240 timed submissions (180 configurations per API, three processes, three measured submissions). Each timed output was validated; the focused suite did not repeat full numerical/asynchronous qualification. Timings are medians of process medians in microseconds for 1048576 contributions.
+
+| Destinations / distribution | D3D12 sum fill+atomic / gather / atomic | Vulkan sum fill+atomic / gather / atomic |
+|---|---:|---:|
+| 64 concentrated | 368.72 / 2497.48 / 368.56 | 370.28 / 2516.92 / 370.04 |
+| 64 dispersed | 50.40 / 52.04 / 49.88 | 51.00 / 49.56 / 50.48 |
+| 64 skewed | 338.24 / 2188.20 / 337.48 | 338.64 / 2218.04 / 340.96 |
+| 4096 concentrated | 368.72 / 2479.04 / 368.52 | 372.92 / 2517.08 / 372.80 |
+| 4096 dispersed | 54.44 / 103.20 / 53.80 | 106.20 / 125.48 / 105.72 |
+| 4096 skewed | 327.92 / 2159.00 / 327.40 | 332.52 / 2240.92 / 331.84 |
+
+Unsigned extrema exhibit similar timing. FP32 gather at 4096 destinations takes 2340.36 / 103.48 / 2151.16 and 2354.16 / 124.40 / 2082.04 µs for concentrated, dispersed and skewed keys. One workgroup per destination exposes insufficient parallelism when incidence is concentrated. Native atomics distribute input processing but serialize contended publication. A bounded tiled gather with a contiguous second reduction can distribute long lists while retaining independently owned values and reusable topology. Preparation, placement and scratch costs remain outside these intervals.
+
+### Tiled indexed reductions
+
+The 19:04 UTC campaign on 2026-12-14 passed the build and all 4536 timed submissions (252 configurations per API, three processes, three measured submissions). All error logs were empty. The only reported worktree change was an untracked evidence archive. Each timed output was validated; full numerical and asynchronous qualification was not repeated. Times are medians of process medians in microseconds, with 1048576 contributions.
+
+| Destinations / distribution | D3D12 uint sum atomic+fill / gather / tiled | Vulkan uint sum atomic+fill / gather / tiled |
+|---|---:|---:|
+| 64 concentrated | 368.96 / 2458.32 / 20.00 | 372.32 / 2498.12 / 20.36 |
+| 64 dispersed | 50.40 / 45.84 / 41.00 | 53.40 / 52.40 / 79.20 |
+| 64 skewed | 338.36 / 2067.40 / 22.52 | 341.40 / 2249.56 / 30.40 |
+| 4096 concentrated | 369.04 / 2443.92 / 21.92 | 373.20 / 2465.96 / 25.04 |
+| 4096 dispersed | 54.40 / 102.96 / 110.12 | 106.12 / 126.60 / 138.48 |
+| 4096 skewed | 327.88 / 2203.72 / 36.56 | 332.32 / 2238.48 / 43.68 |
+
+For 4096 destinations, FP32 single-workgroup / tiled medians are 2424.68 / 21.44, 102.52 / 108.64, 2067.36 / 35.92 on D3D12 and 2385.00 / 23.52, 124.08 / 134.64, 2042.80 / 41.72 on Vulkan (concentrated, dispersed, skewed). Integer min/max show the same concentrated-case benefit. Largest concentrated integer sum tiled process medians span 19.04–22.12 and 24.72–25.08 µs. Synchronous wall medians decrease from 2560.2 to 80.2 and 2568.3 to 82.2 µs versus single-workgroup gather.
+
+Tiling is useful for long lists, not a universal replacement for direct publication or single-workgroup gathering. For 1048576 contributions to one destination, 1024 partials require 4096 scratch bytes; the prepared tile-offset and destination-tile arrays contain 1025 and D+1 words respectively. Preparation and placement remain outside these timings. Dynamic keys still incur contended global atomics; a bounded local bucket table can aggregate matching keys before publication without requiring topology preparation.
+
+### Workgroup-local indexed aggregation
+
+The 19:08 UTC focused campaign on 2026-12-14 passed all nine stages and 6480 timed submissions (360 configurations per API, three processes, three measured submissions). Error logs were empty; the only worktree change was an untracked archive. Each timed result was verified, without repeating the full physical qualification suite. Integer sum medians of process medians, microseconds, for 1048576 contributions:
+
+| Destinations / distribution | D3D12 direct+fill / local+fill | Vulkan direct+fill / local+fill |
+|---|---:|---:|
+| 64 concentrated | 369.08 / 40.16 | 370.16 / 40.04 |
+| 64 dispersed | 50.28 / 11.60 | 53.40 / 14.32 |
+| 64 skewed | 338.44 / 36.04 | 341.40 / 68.80 |
+| 4096 concentrated | 369.36 / 40.20 | 373.20 / 77.36 |
+| 4096 dispersed | 54.36 / 59.36 | 106.20 / 116.32 |
+| 4096 skewed | 328.08 / 39.04 | 332.60 / 76.36 |
+
+Local aggregation improves concentrated and skewed dynamic populations at scale and also improves dispersed keys in a small destination domain. Direct atomics remain preferable for dispersed large destination domains and small populations. Tiled prepared gathering remains faster for the largest concentrated workloads (22.28 and 24.08 µs for 4096 destinations); single-workgroup gathering avoids scratch and extra dispatches for short lists. Retain explicit selection of all four schedules. No additional global scratch or topology preparation is needed for local aggregation.
+
+### Sparse and indexed lifecycle
+
+The 19:14 UTC campaign on 2026-12-14 passed all nine stages and 1836 samples (102 configurations per API, three processes, three measured samples), with empty error logs and byte-for-byte placement verification. Setup totals below are medians of per-process medians of sample-wise sums of host preparation, native allocations, staging writes, recording and synchronous submission/completion; GPU copy is included in submission/completion and not added twice. Values are milliseconds.
+
+| Indexed topology, 1048576 contributions, 4096 destinations | D3D12 keys / incidence / tiled | Vulkan keys / incidence / tiled |
+|---|---:|---:|
+| Concentrated | 1.0140 / 2.7622 / 3.5920 | 1.1323 / 2.3255 / 2.9947 |
+| Dispersed | 1.1068 / 4.9900 / 5.7333 | 0.8761 / 3.9588 / 4.4535 |
+| Skewed | 1.0638 / 5.6072 / 6.5622 | 0.9220 / 5.3013 / 6.3527 |
+
+For the concentrated tiled case host preparation takes 0.8146/0.8253 ms, device allocation 1.3635/0.9468 ms and upload allocation 1.1948/0.9872 ms. GPU copy takes 0.0305/0.0341 ms. Logical payload is 4214792 bytes plus 4096 scratch bytes. Additional setup divided by the resident GPU-time saving versus the best dynamic integer sum schedule estimates break-even at 144/35 concentrated and 2083/168 skewed executions; dispersed tiled execution is slower. Using synchronous wall savings instead gives 153/34 and 1833/148. These estimates combine separate campaigns and assume unchanged topology and already resident common values; small time differences are sensitive to variability.
+
+| CSR rows 65535, distribution | D3D12 topology ordinary / sliced | Vulkan topology ordinary / sliced | D3D12 values ordinary / sliced | Vulkan values ordinary / sliced |
+|---|---:|---:|---:|---:|
+| Uniform 3 | 1.2757 / 1.4502 | 0.9665 / 1.1437 | 0.7299 / 0.8323 | 0.5619 / 0.6792 |
+| Uniform 17 | 1.8600 / 2.7881 | 1.7894 / 2.4662 | 1.4305 / 2.2515 | 1.3360 / 2.0000 |
+| Bounded irregular | 1.3588 / 1.9068 | 0.9720 / 1.5320 | 0.7776 / 1.1523 | 0.5948 / 1.1129 |
+| Outlier-heavy | 1.6864 / 3.7051 | 1.2695 / 3.1883 | 0.8604 / 2.8652 | 0.7441 / 2.6921 |
+
+The outlier-heavy population expands logical coefficient storage from 1307064 to 10103932 bytes (7.73x), and resident sliced contraction loses to ordinary CSR. For uniform 3 and 17 rows, comparison with the best direct contraction in the tiled packing campaign gives approximate setup amortization of 118/172 and 466/493 GPU executions respectively, assuming unchanged values. Repeated host packing and placement adds further cost if coefficients change. Native allocation dominates many placement measurements; retain owners and reuse staging rather than conceal preparation or allocation inside numerical execution. No universal conversion or mixed-row layout change is justified by these data.
+
+### Short segmented reductions and ordering/vector repeat
+
+Four focused campaigns at revision 48a02a4b (2026-12-14, 19:20–19:21 UTC) passed all builds and 900 timed samples (50 configurations per API across the four suites). All error logs were empty. Each measured result passed its numerical reference check; these focused suites did not repeat the full numerical/asynchronous qualification. GPU times are medians of process medians, in microseconds.
+
+| Segment width | D3D12 uint ordinary / packed | Vulkan uint ordinary / packed | D3D12 FP32 ordinary / packed | Vulkan FP32 ordinary / packed |
+|---:|---:|---:|---:|---:|
+| 32 | 30.80 / 9.68 | 29.68 / 9.08 | 32.36 / 9.72 | 30.20 / 9.20 |
+| 256 | 7.44 / 12.24 | 6.84 / 11.48 | 7.36 / 12.24 | 6.72 / 10.52 |
+| 4096 | 8.16 / 24.44 | 7.20 / 20.00 | 8.24 / 24.32 | 7.04 / 20.00 |
+
+Packing four 32-lane owners into a 128-lane workgroup reduces short-segment times by 3.18–3.33x without additional global scratch or dispatches. The original 128-lane owner is faster for longer segments. Both schedules are justified. The native subgroup sums have no material advantage over the ordinary tree in the repeat; subgroup scans lose at all three widths on both APIs. For width 256, ordinary/subgroup scan medians are 18.72/30.32 and 14.80/29.60 µs. Review the remaining native variants for retention.
+
+| Ordering workload | D3D12 | Vulkan |
+|---|---:|---:|
+| Scan 1024 | 2.16 | 2.60 |
+| Scan 65536 | 2.52 | 4.12 |
+| Scan 1048576 | 32.24 | 26.84 |
+| Radix 65536, 8 bits | 14.76 | 15.12 |
+| Radix 65536, 16 bits | 30.40 | 137.20 |
+| Radix 65536, 32 bits | 60.80 | 58.56 |
+| Radix 1048576, 16 bits | 234.32 | 233.80 |
+| Radix 1048576, 32 bits | 479.68 | 472.64 |
+
+The recurring Vulkan 65536-key 16-bit timing modes remain: process medians 137.24, 137.20 and 30.24 µs. The eight- and 32-bit cases and the larger 16-bit case do not show the same behavior. Sorting scratch and resident buffers are provisioned outside the timed loop, so fresh native allocation is not part of these measurements. The cause is unresolved.
+
+| Vector workload | D3D12 | Vulkan |
+|---|---:|---:|
+| axpby 65536 | 1.12 | 1.48 |
+| axpby 1048576 | 15.76 | 12.76 |
+| axpby 8388608 | 457.88 | 461.60 |
+| dot 65536 | 2.36 | 2.40 |
+| dot 1048576 | 13.48 | 11.44 |
+| dot 8388608 | 287.36 | 288.40 |
+
+D3D12 65536-element axpby returns to the earlier approximately 1.1 µs timing; 1048576-element axpby process medians remain 12.20, 15.84, 15.76 µs and dot medians 12.04, 13.56, 13.48 µs. These measurements warrant matched storage and repeat characterization, not a change to numerical semantics. Lifecycle setup costs are separate from these resident timings.
+
+### Radix timing diagnostic
+
+The 19:36 UTC campaign on 2026-12-14 passed all 15 stages and 468 timed submissions (13 configurations per API, six processes, three measured submissions), with empty error logs and exact key/payload validation. Full 65536-key 16-bit sorts gave the following medians of process medians in microseconds.
+
+| Width execution order | D3D12 | Vulkan |
+|---|---:|---:|
+| 8, 16, 32 | 143.74 | 30.16 |
+| 16, 32, 8 | 30.28 | 30.14 |
+| 32, 8, 16 | 30.32 | 30.54 |
+
+D3D12 has five anomalous process/case medians among 18 (four in the first rotation, one in the third); Vulkan has one in the second rotation. In each of those six anomalous cases the first measured sample is approximately 30 µs and the last two are approximately 136–148 µs. Recording time remains comparable and submit/wait time rises with queue time. Eight- and 32-bit full-sort medians remain approximately 15 and 59–61 µs.
+
+| Isolated digit shift | D3D12 median / process range | Vulkan median / process range |
+|---:|---:|---:|
+| 0 | 8.08 / 7.04–8.12 | 7.86 / 7.76–7.92 |
+| 4 | 8.12 / 8.04–8.12 | 7.64 / 7.56–7.76 |
+| 8 | 8.12 / 8.08–8.72 | 8.26 / 8.12–37.76 |
+| 12 | 8.16 / 8.12–8.76 | 8.40 / 8.28–37.28 |
+
+Vulkan's slow isolated samples also follow a normal first sample. Isolated submissions use the stable input ordering of the corresponding digit but different storage and submission boundaries; they cannot be summed as a complete-sort measurement. Slow populations occur on both APIs and allocation is outside the measured loop. No causal defect in the sorting algorithm or either backend has been established. Retain the normal numerical contract and record the timing variability rather than change the algorithm on this evidence alone.
+
+### Provisioned execution
+
+The 19:44 UTC campaign on 2026-12-14 passed all nine stages and 972 measured samples (54 configurations per API, three processes, three samples). Error logs were empty and all numerical results matched independent references. Focused measurements do not repeat the full physical qualification. Times below are medians of process medians in milliseconds for 32 four-dispatch repetitions.
+
+| Workload | D3D12 device allocation independent / grouped / reuse | Vulkan device allocation independent / grouped / reuse | D3D12 GPU independent / grouped / reuse | Vulkan GPU independent / grouped / reuse |
+|---|---:|---:|---:|---:|
+| Vector 65536 | 1.9409 / 0.3060 / 0.2883 | 1.5044 / 0.2379 / 0.2136 | 0.10512 / 0.10512 / 0.10512 | 0.10828 / 0.10792 / 0.10788 |
+| Vector 1048576 | 3.0837 / 1.0402 / 0.8409 | 2.3355 / 0.9980 / 0.8121 | 1.70344 / 1.64060 / 1.63828 | 1.65612 / 1.65584 / 1.65328 |
+| Vector 8388608 | 8.1038 / 5.2179 / 3.7316 | 6.6554 / 4.9263 / 3.5396 | 56.39048 / 55.47020 / 55.61684 | 54.43848 / 54.26656 / 54.28272 |
+| Matrix 1024 square | 3.0845 / 1.4306 / 1.1657 | 2.6309 / 1.4816 / 1.1238 | 29.33864 / 29.99824 / 29.22412 | 49.93208 / 49.42544 / 49.78940 |
+
+The largest vector provisioned device storage falls from 224 MiB to 160 MiB (28.6%) with unchanged arithmetic and explicit transfer volume. Total setup (sample-wise sum of allocation, staging and placement) is 24.6728 / 22.3181 / 19.0593 ms and 23.2767 / 21.5964 / 18.8922 ms. Grouped allocation improves provisioning, particularly for small native buffers. The two-slot plan reduces capacity without a demonstrated sustained execution penalty at the largest sizes. It does not establish faster kernels or reduced physical memory traffic.
+
+The Vulkan 65536-element grouped one-repetition vector has process medians spanning 3.92–6.12 µs; the 1048576-element, eight-repetition grouped case spans 416.12–513.32 µs. The corresponding D3D12 reuse case spans 409.24–508.68 µs. Small execution differences are not conclusive. Subsequent closeout measurements use five independent processes by default; preserve raw samples and investigate timing modes separately.
+
+### Bounded in-flight execution
+
+The 19:49 UTC campaign on 2026-12-14 passed all 21 stages and 972 measured batches (18 configurations per API, nine processes, three samples). Each batch executes eight distinct jobs across sixteen submissions, with exact output validation. All error logs were empty. The focused study does not repeat full physical qualification. Wall time includes command recording, submission, explicit admission/completion waits and eight copies to readback, but excludes CPU mapping and numerical validation. Medians of process medians, milliseconds:
+
+| Workload | D3D12 1 / 2 / 4 workspaces | Vulkan 1 / 2 / 4 workspaces |
+|---|---:|---:|
+| Vector 65536 | 0.4718 / 0.2856 / 0.2407 | 0.5036 / 0.3208 / 0.3218 |
+| Vector 1048576 | 2.0128 / 1.8530 / 1.8030 | 2.2217 / 1.9982 / 1.9848 |
+| Vector 8388608 | 19.6606 / 18.7237 / 18.0309 | 18.7505 / 18.8725 / 18.7098 |
+| Matrix 128 square | 0.5866 / 0.3376 / 0.3328 | 0.5823 / 0.4588 / 0.4509 |
+| Matrix 512 square | 3.1031 / 2.3132 / 2.2402 | 3.9944 / 3.1504 / 3.1166 |
+| Matrix 1024 square | 9.5627 / 8.7877 / 9.1297 | 15.2681 / 14.4366 / 14.4831 |
+
+For vector 65536 the D3D12 process ranges are 0.4214–0.7536, 0.2425–0.5164 and 0.2159–0.3692 ms; Vulkan ranges are 0.4847–0.5432, 0.3119–0.4027 and 0.3065–0.3954 ms. Vulkan median explicit wait time falls from 0.1826 to 0.0258 ms with two workspaces, while submission remains 0.2513 ms. At matrix 1024, two workspaces give the lowest medians on both APIs, with overlapping two/four process ranges. For vector 8388608, increasing capacity from one to four raises resident logical storage from 160 to 352 MiB; the readback population is another 256 MiB for every capacity. D3D12 gains 1.09x and Vulkan approximately 1.00x. Small and medium jobs benefit from admission pipelining, but four slots are not universally justified. This is single-queue throughput, not simultaneous multi-queue execution. Compare direct host-visible result publication against staged delivery before drawing conclusions about physical memory traffic.
+
+### Direct host-visible result placement
+
+The 19:58 UTC campaign on 2026-12-14 passed all 21 stages and 1944 measured batches (36 configurations per API, nine processes, three samples). Error logs were empty. All numerical outputs matched the independent references. The sum of recorded stage durations was 251.42 s; median D3D12/Vulkan process durations were 3.59/23.28 s. Delivery times below are medians of process medians of the sample-wise sum of queue completion and CPU consumption, excluding reference verification. Units are milliseconds; two workspaces and eight jobs per batch.
+
+| Workload | D3D12 staged / direct delivery | Vulkan staged / direct delivery |
+|---|---:|---:|
+| Vector 65536 | 0.2862 / 0.2948 | 0.3863 / 3.6793 |
+| Vector 1048576 | 2.8332 / 2.6201 | 2.9936 / 162.4793 |
+| Vector 8388608 | 28.5373 / 25.9643 | 28.8966 / 1298.0035 |
+| Matrix 128 square | 0.3704 / 0.3384 | 0.4537 / 1.1288 |
+| Matrix 512 square | 2.5287 / 2.5160 | 3.3136 / 33.5402 |
+| Matrix 1024 square | 9.8526 / 9.7234 | 15.3889 / 176.0819 |
+
+For vector 8388608, D3D12 staged/direct queue medians are 18.9274/16.1997 ms and host reads 9.7021/9.7407 ms. Vulkan queue medians are 19.3379/17.4791 ms and host reads 9.7281/1280.5826 ms. Direct publication eliminates 256 MiB of explicit copy payload per batch, but does not guarantee faster host access.
+
+The Vulkan capability report exposes uncached coherent host-visible types (1, 2 and equivalent variants) and cached coherent host-visible types (3 and equivalent variants). The measured revision preferred cached memory for readback, but selected the first compatible type for unspecified host-visible shader storage. Native indices were not recorded per sample, so the exact selected type is unverified. The large host-read penalty is consistent with uncached placement rather than numerical execution. Align unspecified host-visible storage with the existing cached readback preference, preserve explicit index selection, and record actual result placement in subsequent runs. Compare the same workload before attributing the measured penalty to caching definitively.
+
+### Cached direct publication
+
+The 20:06 UTC campaign on 2026-12-14 passed all 13 stages and 1080 measured batches (36 configurations per API, five processes, three samples). All error logs were empty and numerical results passed. The sum of stage durations was 49.86 s; median D3D12/Vulkan benchmark process durations were 3.76/3.96 s. All Vulkan staged and direct results report memory type 3 (host-visible, coherent and cached). Two-workspace delivery times, medians of process medians of the sample-wise sum of queue completion and CPU consumption, milliseconds:
+
+| Workload | D3D12 staged / direct | Vulkan staged / direct |
+|---|---:|---:|
+| Vector 65536 | 0.3340 / 0.3296 | 0.4191 / 0.3862 |
+| Vector 1048576 | 2.6836 / 2.6185 | 2.9791 / 2.6760 |
+| Vector 8388608 | 28.5760 / 26.1273 | 28.7875 / 26.6781 |
+| Matrix 128 square | 0.3490 / 0.3367 | 0.4478 / 0.4544 |
+| Matrix 512 square | 2.5058 / 2.4889 | 3.3153 / 3.3086 |
+| Matrix 1024 square | 9.6978 / 9.6569 | 15.6456 / 15.4494 |
+
+Largest direct vector queue medians are 16.3535/16.8788 ms and CPU consumption 9.7645/9.6983 ms. Vulkan direct delivery improves from 1298.0035 to 26.6781 ms. Host read payload throughput is approximately 27.5/27.7 GB/s; direct delivery payload throughput is 10.3/10.1 GB/s. The four-dispatch vector chain has 3 GiB of logical numerical operand reads and writes for 256 MiB of useful output, giving effective logical operand throughput of 197/191 GB/s over the queue completion interval. These are not DRAM-controller measurements. CPU consumption includes a host memcpy to the reference comparison array and is not a pure read-only bandwidth test. Eliminate unnecessary intermediate materializations before interpreting useful result throughput as a hardware bandwidth limit.
+
+### Fused vector delivery
+
+The 20:12 UTC campaign on 2026-12-14 passed all 21 stages and 972 measured batches (18 configurations per API, nine processes, three samples), with empty error logs. Outputs matched the exact reference; full physical qualification was not repeated. Each batch executes eight jobs with two submissions per job. Both paths directly publish host-visible output. With two workspaces, medians of process medians in milliseconds:
+
+| Vector elements | D3D12 queue ordinary / fused | Vulkan queue ordinary / fused | D3D12 delivery ordinary / fused | Vulkan delivery ordinary / fused |
+|---:|---:|---:|---:|---:|
+| 65536 | 0.3010 / 0.2727 | 0.3795 / 0.3621 | 0.3447 / 0.3219 | 0.4160 / 0.4005 |
+| 1048576 | 1.6102 / 1.2758 | 1.8937 / 1.6648 | 2.5814 / 2.1842 | 2.9111 / 2.6395 |
+| 8388608 | 16.0248 / 10.9534 | 16.7020 / 11.8546 | 24.9144 / 20.7181 | 26.4472 / 21.4015 |
+
+Delivery is the sample-wise sum of queue completion and CPU consumption; reference verification is excluded. Largest-case queue process medians span 14.9584–16.3186 / 10.1370–11.4733 ms on D3D12 and 16.3188–17.0077 / 10.8512–12.1548 ms on Vulkan. Logical operand traffic decreases from 3 GiB to 2 GiB and provisioned numerical storage from 224 to 160 MiB, with unchanged output capacity and submission count. The fused operation is justified by reduced materialization and measured execution benefit. Host consumption remains approximately 9.7–9.8 ms. Establish operation-specific bandwidth with the existing resident kernels rather than infer physical traffic from result delivery.
+
+### Effective resident operand bandwidth
+
+The 20:16 UTC campaign on 2026-12-14 passed all 21 stages and 1512 measured submissions (28 configurations per API, nine processes, three measured samples). All error logs were empty; every measured output passed its exact reference. Full physical qualification was not repeated. The build was Release on Windows and the only reported worktree change was an untracked evidence archive.
+
+Effective logical GB/s below are operand bytes divided by the median of process-median GPU times. Copy, fill, scale, AXPBY, fused AXPBY-add, sum and dot count respectively 8, 4, 8, 12, 16, 4 and 8 bytes per element; reductions exclude their small scratch and scalar output. Allocation, upload, output initialization and validation are untimed.
+
+| Operation | D3D12 65536 / 1048576 / 8388608 / 16776960 | Vulkan 65536 / 1048576 / 8388608 / 16776960 |
+|---|---:|---:|
+| Copy | 624.2 / 866.6 / 222.7 / 211.0 | 374.5 / 881.2 / 224.3 / 215.2 |
+| Fill | 297.9 / 699.1 / 152.2 / 153.4 | 327.7 / 667.9 / 151.9 / 172.2 |
+| Scale | 595.8 / 1033.1 / 241.2 / 221.0 | 546.1 / 1008.2 / 239.0 / 236.0 |
+| AXPBY | 728.2 / 967.9 / 221.2 / 213.0 | 531.4 / 983.0 / 221.4 / 229.5 |
+| Fused AXPBY-add | 546.1 / 802.0 / 215.7 / 212.0 | 557.8 / 980.0 / 218.4 / 225.7 |
+| Sum | 139.4 / 516.5 / 665.2 / 238.3 | 139.4 / 609.6 / 636.9 / 247.2 |
+| Dot | 214.9 / 620.5 / 232.7 / 232.8 | 218.5 / 728.2 / 234.7 / 242.4 |
+
+Largest extent medians and process-median ranges, microseconds:
+
+| Operation | D3D12 median / range | Vulkan median / range |
+|---|---:|---:|
+| Copy | 635.96 / 630.44–642.16 | 623.76 / 568.24–629.76 |
+| Fill | 437.60 / 344.20–439.44 | 389.80 / 213.00–439.12 |
+| Scale | 607.32 / 602.44–617.44 | 568.64 / 546.84–648.48 |
+| AXPBY | 945.16 / 943.72–959.04 | 877.36 / 857.44–896.04 |
+| Fused AXPBY-add | 1266.04 / 1262.68–1280.36 | 1189.36 / 1182.08–1210.44 |
+| Sum | 281.64 / 278.88–286.28 | 271.44 / 269.64–287.60 |
+| Dot | 576.44 / 572.96–580.52 | 553.68 / 550.64–555.40 |
+
+Smaller arrays show substantial cache effects, including the 32 MiB single-input sum. These measurements neither establish physical memory-controller traffic nor determine the system's sustained DRAM limit. Large mixed streams achieve 210–247 GB/s of logical throughput; write-only fill is slower and has distinct timing populations. No application-level bottleneck attributable to fill is established. Prioritize materialization elimination, locality, placement and storage lifetime over speculative isolated bandwidth tuning. The medium-size vector and radix timing variability remain unresolved.
+
+### Final performance qualification
+
+The final Release campaign on Windows, 2026-12-14, passed 87 stages and 26,880 measured samples across both native APIs on the Radeon 8060S. Each configuration has five independent processes and three measured samples per process. All recorded error logs were empty. The foundation suite includes physical numerical and asynchronous qualification; solver closeout also includes optional completion qualification.
+
+| Suite | Configurations per API | Samples across both APIs |
+|---|---:|---:|
+| Foundation campaign | 250 | 7500 |
+| Prepared sparse | 120 | 3600 |
+| Batched solvers | 18 | 540 |
+| Indexed reductions | 360 | 10800 |
+| Solver closeout | 46 | 1380 |
+| Sparse lifecycle | 102 | 3060 |
+
+Installed-package core, D3D12 and Vulkan consumer tests passed independently, including the prepared sparse, fused vector and indexed reduction composition. Windows/Linux core and installed core tests, evidence qualification and GPU/shader compilation passed in CI.
+
+The original 107 configurations per API were compared against matched baseline evidence. GPU speedup exceeds 1.10 for 13 D3D12 and 26 Vulkan cases; 92 and 79 remain within a factor of 1.10; two on each API are slower by more than that factor. Completed iteration ranges are unchanged for all matched cases. Transposed GEMV (4096 by 256) improves 10.86x/11.02x on D3D12/Vulkan; single-RHS Cholesky solve at order 1024 improves 1.88x/2.15x.
+
+| Slower matched case | Baseline GPU µs | Final median µs | Final process median range µs |
+|---|---:|---:|---:|
+| D3D12 AXPBY 1048576 | 12.88 | 15.72 | 12.36–15.80 |
+| D3D12 dot 1048576 | 11.48 | 13.52 | 11.32–13.60 |
+| Vulkan GEMM 32 cubed | 2.04 | 2.28 | 2.28–2.48 |
+| Vulkan GEMM 128 cubed | 5.64 | 6.32 | 6.28–6.32 |
+
+The medium-size vector cases retain distinct timing populations, including process medians near baseline. The Vulkan GEMM differences are small in absolute time but reproducible within this campaign; corresponding median host wall times change from 41.7 to 44.2 µs and 45.8 to 48.1 µs. No causal implementation defect has been established. Radix variability and lower fill throughput remain documented in the focused evidence. The qualified foundation retains these results rather than claiming uniform acceleration. Physical coverage is limited to the measured adapter and driver; the unsupported graph execution mechanisms and other hardware targets remain independently unqualified.
