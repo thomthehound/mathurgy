@@ -3,6 +3,7 @@
 #include <mathurgy/gpu/conjugate_gradient.hpp>
 #include <mathurgy/gpu/storage.hpp>
 #include "spectral_cases.hpp"
+#include "block_sparse_cases.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
@@ -415,6 +416,7 @@ void qualify_field(Device& device,const std::filesystem::path& shaders) {
     std::cout << "Field Laplacian: pitched extents, boundaries, singleton axes, reuse and guards passed\n";
     qualify_diffusion(device,shaders);
     qualify_field_basis(device,shaders);
+    qualify_block_sparse(device,shaders);
     qualify_discrete_poisson(device,shaders);
     qualify_field_cg(device,shaders);
 }
