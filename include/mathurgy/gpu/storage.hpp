@@ -1,5 +1,6 @@
 #pragma once
 #include <mathurgy/gpu/matrix_view.hpp>
+#include <mathurgy/gpu/host_mapping.hpp>
 #include <limits>
 #include <optional>
 #include <span>
@@ -41,6 +42,14 @@ public:
         if (first) throw std::out_of_range("matrix offset exceeds allocation");
         return matrix_view<T, Buffer>(layout);
     }
+
+    template<host_access Access>
+    auto map(std::size_t first, std::size_t count) {
+        return host_mapping<Buffer, Access, T>(native(), byte_count(first), byte_count(count));
+    }
+
+    template<host_access Access>
+    auto map() { return map<Access>(0, size()); }
 
     void write(std::span<const T> values) {
         if (storage) storage->write(std::as_bytes(values));

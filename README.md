@@ -110,6 +110,18 @@ device.submit();
 
 A nonempty typed allocation owns one native buffer. `view(first, count)` and `matrix(layout, first)` borrow it without allocating or copying. Native allocation and copy alignment requirements still apply, and upload/readback spans cover the complete allocation. Use `native()` for native operations such as host publication. Zero-element typed allocations and empty typed views need no native storage; native placement applies only to nonempty allocations. `native()` requires backing storage. Empty copies record no commands; empty views cannot be bound to kernels. Native byte allocations remain nonempty.
 
+Typed host-visible allocations also support element-oriented scoped mappings:
+
+```cpp
+auto shared = mathurgy::gpu::allocate<float>(device, values.size(), mathurgy::gpu::memory::host_visible);
+{
+    auto mapped = shared.map<mathurgy::gpu::host_access::write>();
+    mapped.write(values);
+}
+```
+
+Use `map<Access>(first, count)` for a subrange. Reads and writes transfer the complete mapped extent directly between host spans and native mapped memory, without staging or submission. Publication and completion are still required before CPU access to GPU-written data. Mapping requires a nonempty host-visible allocation.
+
 FP32 GEMM derives contraction dimensions from matrix views. Row-major layouts default to compact storage; explicit row pitches, element offsets and input transposition are supported directly. The pipeline collection selects the compact specialization when applicable.
 
 ```cpp

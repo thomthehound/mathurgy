@@ -18,7 +18,7 @@ class buffer {
     std::unique_ptr<implementation> impl;
     explicit buffer(std::unique_ptr<implementation>);
     friend class device;
-    template<class, gpu::host_access> friend class gpu::host_mapping;
+    template<class, gpu::host_access, class> friend class gpu::host_mapping;
     std::byte* map_host(std::size_t offset, std::size_t bytes, gpu::host_access access);
     void unmap_host(std::size_t offset, std::size_t bytes, gpu::host_access access) noexcept;
 public:
