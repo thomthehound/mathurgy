@@ -442,3 +442,18 @@ The 19:44 UTC campaign on 2026-12-14 passed all nine stages and 972 measured sam
 The largest vector provisioned device storage falls from 224 MiB to 160 MiB (28.6%) with unchanged arithmetic and explicit transfer volume. Total setup (sample-wise sum of allocation, staging and placement) is 24.6728 / 22.3181 / 19.0593 ms and 23.2767 / 21.5964 / 18.8922 ms. Grouped allocation improves provisioning, particularly for small native buffers. The two-slot plan reduces capacity without a demonstrated sustained execution penalty at the largest sizes. It does not establish faster kernels or reduced physical memory traffic.
 
 The Vulkan 65536-element grouped one-repetition vector has process medians spanning 3.92–6.12 µs; the 1048576-element, eight-repetition grouped case spans 416.12–513.32 µs. The corresponding D3D12 reuse case spans 409.24–508.68 µs. Small execution differences are not conclusive. Subsequent closeout measurements use five independent processes by default; preserve raw samples and investigate timing modes separately.
+
+### Bounded in-flight execution
+
+The 19:49 UTC campaign on 2026-12-14 passed all 21 stages and 972 measured batches (18 configurations per API, nine processes, three samples). Each batch executes eight distinct jobs across sixteen submissions, with exact output validation. All error logs were empty. The focused study does not repeat full physical qualification. Wall time includes command recording, submission, explicit admission/completion waits and eight copies to readback, but excludes CPU mapping and numerical validation. Medians of process medians, milliseconds:
+
+| Workload | D3D12 1 / 2 / 4 workspaces | Vulkan 1 / 2 / 4 workspaces |
+|---|---:|---:|
+| Vector 65536 | 0.4718 / 0.2856 / 0.2407 | 0.5036 / 0.3208 / 0.3218 |
+| Vector 1048576 | 2.0128 / 1.8530 / 1.8030 | 2.2217 / 1.9982 / 1.9848 |
+| Vector 8388608 | 19.6606 / 18.7237 / 18.0309 | 18.7505 / 18.8725 / 18.7098 |
+| Matrix 128 square | 0.5866 / 0.3376 / 0.3328 | 0.5823 / 0.4588 / 0.4509 |
+| Matrix 512 square | 3.1031 / 2.3132 / 2.2402 | 3.9944 / 3.1504 / 3.1166 |
+| Matrix 1024 square | 9.5627 / 8.7877 / 9.1297 | 15.2681 / 14.4366 / 14.4831 |
+
+For vector 65536 the D3D12 process ranges are 0.4214–0.7536, 0.2425–0.5164 and 0.2159–0.3692 ms; Vulkan ranges are 0.4847–0.5432, 0.3119–0.4027 and 0.3065–0.3954 ms. Vulkan median explicit wait time falls from 0.1826 to 0.0258 ms with two workspaces, while submission remains 0.2513 ms. At matrix 1024, two workspaces give the lowest medians on both APIs, with overlapping two/four process ranges. For vector 8388608, increasing capacity from one to four raises resident logical storage from 160 to 352 MiB; the readback population is another 256 MiB for every capacity. D3D12 gains 1.09x and Vulkan approximately 1.00x. Small and medium jobs benefit from admission pipelining, but four slots are not universally justified. This is single-queue throughput, not simultaneous multi-queue execution. Compare direct host-visible result publication against staged delivery before drawing conclusions about physical memory traffic.

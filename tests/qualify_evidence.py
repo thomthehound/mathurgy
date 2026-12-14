@@ -10,7 +10,7 @@ from qualify_hardware import run_stage
 from benchmark_gpu import FOUNDATION_FIELDS, CAMPAIGN_SUITES, RETIRED_FACTOR_CASES, RETIRED_SUBGROUP_CASES, SEGMENTED_SCHEDULE_CASES, foundation_cases, read_foundation, compare_foundation
 from benchmark_gpu import LIFECYCLE_FIELDS, LIFECYCLE_CASES, read_lifecycle, summarize_lifecycle_runs
 from benchmark_gpu import PROVISION_FIELDS, PROVISION_CASES, read_provisioned, summarize_phase_runs
-from benchmark_gpu import INFLIGHT_FIELDS, INFLIGHT_CASES, read_inflight
+from benchmark_gpu import INFLIGHT_FIELDS, INFLIGHT_CASES, INFLIGHT_PLACEMENT_CASES, read_inflight
 
 with TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -266,26 +266,28 @@ with TemporaryDirectory() as tmp:
         raise AssertionError("incomplete provisioned evidence accepted")
 print("Provisioned execution evidence qualification passed")
 
-with TemporaryDirectory() as tmp:
-    root = Path(tmp)
-    raw = root / "inflight.csv"
-    if len(INFLIGHT_CASES) != 18:
-        raise AssertionError("incorrect in-flight matrix")
-    with raw.open("w", newline="", encoding="utf-8") as out:
-        writer = csv.writer(out)
-        writer.writerow(INFLIGHT_FIELDS)
-        for key in sorted(INFLIGHT_CASES):
-            size = key[1]*key[2]*4
-            for sample in range(3):
-                writer.writerow((*key, sample, (3+2*key[4])*size, 8*size, 8*size,
-                                 0.01, 0.02, 0.03, 0.07))
-    groups, data = read_inflight(raw)
-    summarize_phase_runs(root, "inflight", [groups], INFLIGHT_FIELDS, 3)
-    raw.write_text("\n".join(data[:-1]) + "\n", encoding="utf-8")
-    try:
-        read_inflight(raw)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("incomplete in-flight evidence accepted")
+for cases, count in ((INFLIGHT_CASES, 18), (INFLIGHT_PLACEMENT_CASES, 36)):
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        raw = root / "inflight.csv"
+        if len(cases) != count:
+            raise AssertionError("incorrect in-flight matrix")
+        with raw.open("w", newline="", encoding="utf-8") as out:
+            writer = csv.writer(out)
+            writer.writerow(INFLIGHT_FIELDS)
+            for key in sorted(cases):
+                size = key[1]*key[2]*4
+                for sample in range(3):
+                    writer.writerow((*key, sample, (3+2*key[4])*size, 8*size,
+                                     0 if key[0].endswith("_direct") else 8*size,
+                                     0.01, 0.02, 0.03, 0.07, 0.04))
+        groups, data = read_inflight(raw, cases)
+        summarize_phase_runs(root, "inflight", [groups], INFLIGHT_FIELDS, 3)
+        raw.write_text("\n".join(data[:-1]) + "\n", encoding="utf-8")
+        try:
+            read_inflight(raw, cases)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("incomplete in-flight evidence accepted")
 print("In-flight execution evidence qualification passed")

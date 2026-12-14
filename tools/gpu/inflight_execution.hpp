@@ -5,6 +5,7 @@
 #include <mathurgy/gpu/workspace_pool.hpp>
 #include <array>
 #include <chrono>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -15,7 +16,7 @@ namespace mathurgy::qualification {
 // One ordered queue, eight recording contexts, two submissions per job.
 // A workspace survives both submissions and is retired at the final consumer.
 template<class Device>
-void benchmark_inflight(Device& device, const std::filesystem::path& shaders) {
+void benchmark_inflight(Device& device, const std::filesystem::path& shaders, bool compare_placement = false) {
     using gpu::memory;
     using clock=std::chrono::steady_clock;
     using Buffer=decltype(device.allocate(std::size_t{},memory::device));
@@ -25,7 +26,7 @@ void benchmark_inflight(Device& device, const std::filesystem::path& shaders) {
     auto combine=device.create_pipeline(gpu::kernel::vector_combine_fp32,shaders);
     auto gemm=gpu::make_gemm_pipelines(device,shaders,fill);
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
-              << "operation,rows,cols,inner,variant,sample,device_bytes,readback_bytes,copy_bytes,record_ms,submit_ms,wait_ms,wall_ms\n";
+              << "operation,rows,cols,inner,variant,sample,device_bytes,host_result_bytes,copy_bytes,record_ms,submit_ms,wait_ms,wall_ms,host_read_ms\n";
 
     for (bool matrix : {false,true}) for (unsigned rows : matrix ? std::array{128u,512u,1024u} :
                                                                   std::array{65536u,1048576u,8388608u}) {
@@ -50,85 +51,98 @@ void benchmark_inflight(Device& device, const std::filesystem::path& shaders) {
                 device.begin(); device.copy(upload,resident[i]); device.submit();
             }
         }
-        std::vector<Buffer> readbacks;
-        readbacks.reserve(jobs);
-        for (unsigned j=0;j<jobs;++j) readbacks.push_back(device.allocate(bytes,memory::readback));
         const auto view=[&](Buffer& storage) {return gpu::view<float>(storage,0,n);};
         const auto mat=[&](Buffer& storage) {return gpu::matrix<float>(storage,layout);};
         std::vector<float> actual(n);
-        for (unsigned capacity : {1u,2u,4u}) {
-            const std::array scratch_sizes{bytes,bytes};
-            gpu::workspace_pool pool(device,capacity,[&] {return device.allocate_group(scratch_sizes);});
-            for (unsigned sample=0;sample<4;++sample) {
-                std::array<std::uint64_t,jobs> completions{};
-                clock::duration recording{}, submitting{}, waiting{};
-                const auto wait=[&](std::uint64_t completion) {
+        for (unsigned placement=0;placement<(compare_placement?2u:1u);++placement) {
+            const bool direct=placement==1;
+            std::vector<Buffer> results;
+            results.reserve(jobs);
+            for (unsigned j=0;j<jobs;++j)
+                results.push_back(device.allocate(bytes,direct?memory::host_visible:memory::readback));
+            for (unsigned capacity : {1u,2u,4u}) {
+                const std::array scratch_sizes{bytes,bytes};
+                gpu::workspace_pool pool(device,capacity,[&] {return device.allocate_group(scratch_sizes);});
+                for (unsigned sample=0;sample<4;++sample) {
+                    std::array<std::uint64_t,jobs> completions{};
+                    clock::duration recording{}, submitting{}, waiting{};
+                    const auto wait=[&](std::uint64_t completion) {
+                        const auto start=clock::now();
+                        device.wait(completion);
+                        waiting+=clock::now()-start;
+                    };
                     const auto start=clock::now();
-                    device.wait(completion);
-                    waiting+=clock::now()-start;
-                };
-                const auto start=clock::now();
-                for (unsigned j=0;j<jobs;++j) {
-                    // Explicit admission boundary. At most capacity jobs may
-                    // remain outstanding; the oldest final use frees both
-                    // the workspace and its two recording contexts.
-                    if (j>=capacity) wait(completions[j-capacity]);
-                    auto* workspace=pool.try_acquire();
-                    if (!workspace) throw std::runtime_error("completed workspace unavailable");
-                    auto& s0=(*workspace)[0];
-                    auto& s1=(*workspace)[1];
-                    const float beta=float(1+sample*jobs+j);
-                    auto phase=clock::now();
-                    device.begin();
-                    if (matrix) {
-                        gpu::gemm(device,gemm,mat(resident[0]),mat(resident[1]),mat(s0));
-                        gpu::axpby(device,combine,1.f,view(s0),beta,view(resident[2]),view(s1));
-                    } else {
-                        gpu::axpby(device,combine,1.f,view(resident[0]),beta,view(resident[1]),view(s0));
-                        gpu::axpby(device,combine,1.f,view(s0),1.f,view(resident[2]),view(s1));
-                    }
-                    auto recorded=clock::now();
-                    device.submit_async();
-                    auto submitted=clock::now();
-                    recording+=recorded-phase;
-                    submitting+=submitted-recorded;
-
-                    phase=clock::now();
-                    device.begin();
-                    if (matrix) gpu::gemm(device,gemm,mat(s1),mat(resident[1]),mat(s0));
-                    else gpu::axpby(device,combine,1.f,view(s1),1.f,view(resident[1]),view(s0));
-                    gpu::axpby(device,combine,1.f,view(s0),1.f,view(resident[2]),view(s1));
-                    device.copy(s1,readbacks[j]);
-                    recorded=clock::now();
-                    completions[j]=device.submit_async();
-                    submitted=clock::now();
-                    recording+=recorded-phase;
-                    submitting+=submitted-recorded;
-                    pool.retire(*workspace,completions[j]);
-                }
-                wait(completions.back());
-                const auto completed=clock::now();
-                // Distinct job/sample results detect stale publication and
-                // reuse before the final consumer. Readback mapping is untimed.
-                for (unsigned j=0;j<jobs;++j) {
-                    readbacks[j].read(std::as_writable_bytes(std::span(actual)));
-                    const float beta=float(1+sample*jobs+j);
-                    for (std::size_t i=0;i<n;++i) {
-                        float expected;
+                    for (unsigned j=0;j<jobs;++j) {
+                        // Explicit admission boundary. At most capacity jobs may
+                        // remain outstanding; the oldest final use frees both
+                        // the workspace and its two recording contexts.
+                        if (j>=capacity) wait(completions[j-capacity]);
+                        auto* workspace=pool.try_acquire();
+                        if (!workspace) throw std::runtime_error("completed workspace unavailable");
+                        auto& s0=(*workspace)[0];
+                        auto& s1=(*workspace)[1];
+                        const float beta=float(1+sample*jobs+j);
+                        auto phase=clock::now();
+                        device.begin();
                         if (matrix) {
-                            const auto base=i/cols*cols, col=i%cols;
-                            expected=inputs[0][base+(col+cols-2)%cols]+
-                                     beta*inputs[2][base+(col+cols-1)%cols]+inputs[2][i];
-                        } else expected=inputs[0][i]+(beta+1.f)*inputs[1][i]+2.f*inputs[2][i];
-                        if (actual[i]!=expected) throw std::runtime_error("in-flight composition mismatch");
+                            gpu::gemm(device,gemm,mat(resident[0]),mat(resident[1]),mat(s0));
+                            gpu::axpby(device,combine,1.f,view(s0),beta,view(resident[2]),view(s1));
+                        } else {
+                            gpu::axpby(device,combine,1.f,view(resident[0]),beta,view(resident[1]),view(s0));
+                            gpu::axpby(device,combine,1.f,view(s0),1.f,view(resident[2]),view(s1));
+                        }
+                        auto recorded=clock::now();
+                        device.submit_async();
+                        auto submitted=clock::now();
+                        recording+=recorded-phase;
+                        submitting+=submitted-recorded;
+
+                        phase=clock::now();
+                        device.begin();
+                        if (matrix) gpu::gemm(device,gemm,mat(s1),mat(resident[1]),mat(s0));
+                        else gpu::axpby(device,combine,1.f,view(s1),1.f,view(resident[1]),view(s0));
+                        auto& output=direct?results[j]:s1;
+                        gpu::axpby(device,combine,1.f,view(s0),1.f,view(resident[2]),view(output));
+                        if (direct) device.publish_host(output);
+                        else device.copy(output,results[j]);
+                        recorded=clock::now();
+                        completions[j]=device.submit_async();
+                        submitted=clock::now();
+                        recording+=recorded-phase;
+                        submitting+=submitted-recorded;
+                        pool.retire(*workspace,completions[j]);
                     }
+                    wait(completions.back());
+                    const auto completed=clock::now();
+                    // Distinct job/sample results detect stale publication and
+                    // reuse before the final consumer. Time CPU consumption apart
+                    // from reference verification, after the final completion.
+                    clock::duration host_read{};
+                    for (unsigned j=0;j<jobs;++j) {
+                        const auto read_start=clock::now();
+                        if (direct) {
+                            auto mapping=results[j].template map<gpu::host_access::read>(0,bytes);
+                            std::memcpy(actual.data(),mapping.bytes().data(),bytes);
+                        } else results[j].read(std::as_writable_bytes(std::span(actual)));
+                        host_read+=clock::now()-read_start;
+                        const float beta=float(1+sample*jobs+j);
+                        for (std::size_t i=0;i<n;++i) {
+                            float expected;
+                            if (matrix) {
+                                const auto base=i/cols*cols, col=i%cols;
+                                expected=inputs[0][base+(col+cols-2)%cols]+
+                                         beta*inputs[2][base+(col+cols-1)%cols]+inputs[2][i];
+                            } else expected=inputs[0][i]+(beta+1.f)*inputs[1][i]+2.f*inputs[2][i];
+                            if (actual[i]!=expected) throw std::runtime_error("in-flight composition mismatch");
+                        }
+                    }
+                    if (sample)
+                        std::cout << (matrix?"matrix_chain":"vector_chain") << (direct?"_direct":"")
+                                  << ',' << rows << ',' << cols << ',' << jobs << ',' << capacity << ',' << sample-1
+                                  << ',' << (3+2*capacity)*bytes << ',' << jobs*bytes << ',' << (direct?0:jobs*bytes)
+                                  << ',' << ms(recording) << ',' << ms(submitting) << ',' << ms(waiting)
+                                  << ',' << ms(completed-start) << ',' << ms(host_read) << '\n';
                 }
-                if (sample)
-                    std::cout << (matrix?"matrix_chain":"vector_chain") << ',' << rows << ',' << cols
-                              << ',' << jobs << ',' << capacity << ',' << sample-1
-                              << ',' << (3+2*capacity)*bytes << ',' << jobs*bytes << ',' << jobs*bytes
-                              << ',' << ms(recording) << ',' << ms(submitting) << ',' << ms(waiting)
-                              << ',' << ms(completed-start) << '\n';
             }
         }
     }

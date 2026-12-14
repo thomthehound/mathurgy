@@ -517,7 +517,7 @@ def summarize_provisioned(stdout, directory, name):
     return groups
 
 
-INFLIGHT_FIELDS = "operation,rows,cols,inner,variant,sample,device_bytes,readback_bytes,copy_bytes,record_ms,submit_ms,wait_ms,wall_ms".split(",")
+INFLIGHT_FIELDS = "operation,rows,cols,inner,variant,sample,device_bytes,host_result_bytes,copy_bytes,record_ms,submit_ms,wait_ms,wall_ms,host_read_ms".split(",")
 INFLIGHT_CASES = {
     (op, n, n if op == "matrix_chain" else 1, 8, capacity)
     for op, extents in (("vector_chain", (65536, 1048576, 8388608)),
@@ -526,7 +526,12 @@ INFLIGHT_CASES = {
 }
 
 
-def read_inflight(stdout):
+INFLIGHT_PLACEMENT_CASES = INFLIGHT_CASES | {
+    (op + "_direct", *shape) for op, *shape in INFLIGHT_CASES
+}
+
+
+def read_inflight(stdout, cases=INFLIGHT_CASES):
     lines = stdout.read_text(encoding="utf-8").splitlines()
     header = ",".join(INFLIGHT_FIELDS)
     if lines.count(header) != 1:
@@ -541,8 +546,8 @@ def read_inflight(stdout):
         sizes = tuple(int(row[f]) for f in INFLIGHT_FIELDS[6:9])
         times = tuple(float(row[f]) for f in INFLIGHT_FIELDS[9:])
         size = key[1]*key[2]*4
-        if (key not in INFLIGHT_CASES or not 0 <= sample < SAMPLES
-                or sizes != ((3+2*key[4])*size, 8*size, 8*size)
+        if (key not in cases or not 0 <= sample < SAMPLES
+                or sizes != ((3+2*key[4])*size, 8*size, 0 if key[0].endswith("_direct") else 8*size)
                 or not all(math.isfinite(v) and v >= 0 for v in times)
                 or times[3] <= 0 or sum(times[:3]) > times[3]+1e-8):
             raise ValueError("invalid in-flight sample")
@@ -550,13 +555,13 @@ def read_inflight(stdout):
         if sample in samples:
             raise ValueError("duplicate in-flight sample")
         samples[sample] = (*sizes, *times)
-    if set(groups) != INFLIGHT_CASES or any(len(s) != SAMPLES for s in groups.values()):
+    if set(groups) != cases or any(len(s) != SAMPLES for s in groups.values()):
         raise ValueError("incomplete in-flight matrix")
     return groups, data
 
 
-def summarize_inflight(stdout, directory, name):
-    groups, data = read_inflight(stdout)
+def summarize_inflight(stdout, directory, name, cases):
+    groups, data = read_inflight(stdout, cases)
     (directory / (name + ".csv")).write_text("\n".join(data) + "\n", encoding="utf-8")
     summarize_phase_runs(directory, name, [groups], INFLIGHT_FIELDS, 3)
     return groups
@@ -566,7 +571,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-gpu")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "provisioned-execution", "inflight-execution", "dot", "wide-matrix", "wide-matrix-cooperative",
+    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "provisioned-execution", "inflight-execution", "inflight-placement", "dot", "wide-matrix", "wide-matrix-cooperative",
                                                 "significand-matrix", "significand-matrix-cooperative",
                                                 "significand-matrix-native", "significand-matrix-native-cooperative",
                                                 "significand53-matrix", "significand53-matrix-cooperative",
@@ -587,8 +592,9 @@ def main():
     selected_cases = foundation_cases(args.suite) if foundation else set()
     lifecycle = args.experiment == "sparse-lifecycle"
     provisioned = args.experiment == "provisioned-execution"
-    inflight = args.experiment == "inflight-execution"
-    matrix = args.experiment not in ("dot", "foundation", "sparse-lifecycle", "provisioned-execution", "inflight-execution")
+    inflight = args.experiment in ("inflight-execution", "inflight-placement")
+    inflight_cases = INFLIGHT_PLACEMENT_CASES if args.experiment == "inflight-placement" else INFLIGHT_CASES
+    matrix = not (foundation or lifecycle or provisioned or inflight or args.experiment == "dot")
     cooperative = args.experiment.endswith("-cooperative")
     full = args.experiment.startswith("significand-")
     wide = args.experiment.startswith("significand53-")
@@ -619,7 +625,7 @@ def main():
     if provisioned:
         manifest["cases"] = sorted(PROVISION_CASES)
     if inflight:
-        manifest["cases"] = sorted(INFLIGHT_CASES)
+        manifest["cases"] = sorted(inflight_cases)
     manifest_path = directory / "manifest.json"
     write_json(manifest_path, manifest)
     print("Evidence:", directory, flush=True)
@@ -632,7 +638,7 @@ def main():
                 groups = (summarize_foundation(directory / result["stdout"], directory, name, selected_cases) if foundation else
                           summarize_lifecycle(directory / result["stdout"], directory, name) if lifecycle else
                           summarize_provisioned(directory / result["stdout"], directory, name) if provisioned else
-                          summarize_inflight(directory / result["stdout"], directory, name) if inflight else
+                          summarize_inflight(directory / result["stdout"], directory, name, inflight_cases) if inflight else
                           summarize(directory / result["stdout"], directory, name, matrix, matrix_cases))
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"

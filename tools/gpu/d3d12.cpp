@@ -135,9 +135,10 @@ int main(int argc, char** argv) {
                                   gpu::kernel::gemm_int15_dot4);
             return 0;
         }
-        if (argc == 4 && std::string_view(argv[1]) == "--bench-inflight-execution") {
+        if (argc == 4 && (std::string_view(argv[1]) == "--bench-inflight-execution" ||
+                          std::string_view(argv[1]) == "--bench-inflight-placement")) {
             d3d12::device device(adapter_index(argv[3]),8);
-            benchmark_inflight(device,argv[2]);
+            benchmark_inflight(device,argv[2],std::string_view(argv[1]) == "--bench-inflight-placement");
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-provisioned-execution") {
