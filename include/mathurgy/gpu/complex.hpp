@@ -137,4 +137,35 @@ void gemv(Device& device, Pipeline& pipeline, Pipeline& zero,
                      transposed?pitch:1u,op==matrix_op::adjoint?0x80000000u:0u,0,0,0});
 }
 
+// Small independent compact matrices in strided batches. Strides are in
+// complex elements, include any inter-matrix padding, and must cover one
+// complete matrix. Views span the population through its last logical
+// element. Positive dimensions <= 16; zero batches record no work.
+struct batch_strides {
+    std::uint32_t a, b, c;
+};
+
+template<class Device, class Pipeline, class Buffer>
+void gemm_batch(Device& device, Pipeline& pipeline, dimensions d, std::uint32_t batches,
+                batch_strides strides, buffer_view<complex32,Buffer> a,
+                buffer_view<complex32,Buffer> b, buffer_view<complex32,Buffer> c) {
+    if (!d.rows || !d.cols || !d.inner || d.rows>16 || d.cols>16 || d.inner>16)
+        throw std::invalid_argument("invalid small complex batch dimensions");
+    const auto check=[&](auto view, std::uint32_t stride, std::uint32_t elements) {
+        const auto span=batches?std::uint64_t(batches-1)*stride+elements:0;
+        if (stride<elements || span>UINT32_MAX || view.size()!=span)
+            throw std::invalid_argument("invalid complex batch storage");
+    };
+    check(a,strides.a,d.rows*d.inner);
+    check(b,strides.b,d.inner*d.cols);
+    check(c,strides.c,d.rows*d.cols);
+    const auto count=std::uint64_t(batches)*d.rows*d.cols;
+    if (count>65535u*128) throw std::invalid_argument("invalid complex batch dispatch extent");
+    if (!count) return;
+    const buffer_range<Buffer> reads[]{a.bytes(),b.bytes()}, writes[]{c.bytes()};
+    device.dispatch(pipeline,{static_cast<std::uint32_t>((count+127)/128)},reads,writes,
+                    {d.rows,d.cols,d.inner,static_cast<std::uint32_t>(count),
+                     strides.a,strides.b,strides.c,0});
+}
+
 }

@@ -223,6 +223,53 @@ void qualify_complex_matrices(Device& device, const std::filesystem::path& shade
 }
 
 template<class Device>
+void qualify_complex_batch(Device& device, const std::filesystem::path& shaders) {
+    using gpu::memory;
+    auto pipeline=device.create_pipeline(gpu::kernel::complex_gemm_batch,shaders);
+    constexpr complex32 guard{-12345.f,98765.f};
+    for (const auto d:{gpu::dimensions{1,1,1},gpu::dimensions{3,5,7},gpu::dimensions{16,16,16}}) {
+        constexpr unsigned batches=137;
+        const gpu::batch_strides stride{d.rows*d.inner+3,d.inner*d.cols+5,d.rows*d.cols+7};
+        std::vector<complex32> a((batches-1)*stride.a+d.rows*d.inner,guard),
+            b((batches-1)*stride.b+d.inner*d.cols,guard),
+            expected((batches-1)*stride.c+d.rows*d.cols,guard);
+        for (unsigned batch=0; batch<batches; ++batch) {
+            for (unsigned i=0; i<d.rows*d.inner; ++i)
+                a[batch*stride.a+i]={float(int((i+batch)%7)-3),float(int((i*3+batch)%5)-2)};
+            for (unsigned i=0; i<d.inner*d.cols; ++i)
+                b[batch*stride.b+i]={float(int((i*5+batch)%7)-3),float(int((i+batch*3)%5)-2)};
+            for (unsigned r=0; r<d.rows; ++r) for (unsigned c=0; c<d.cols; ++c) {
+                std::complex<double> sum{};
+                for (unsigned k=0; k<d.inner; ++k) {
+                    const auto x=a[batch*stride.a+r*d.inner+k],y=b[batch*stride.b+k*d.cols+c];
+                    sum+=std::complex<double>(x.real,x.imag)*std::complex<double>(y.real,y.imag);
+                }
+                expected[batch*stride.c+r*d.cols+c]={float(sum.real()),float(sum.imag())};
+            }
+        }
+        auto ha=gpu::allocate<complex32>(device,a.size(),memory::upload);
+        auto hb=gpu::allocate<complex32>(device,b.size(),memory::upload);
+        auto hc=gpu::allocate<complex32>(device,expected.size(),memory::upload);
+        auto da=gpu::allocate<complex32>(device,a.size(),memory::device);
+        auto db=gpu::allocate<complex32>(device,b.size(),memory::device);
+        auto dc=gpu::allocate<complex32>(device,expected.size(),memory::device);
+        auto rc=gpu::allocate<complex32>(device,expected.size(),memory::readback);
+        std::vector<complex32> actual(expected.size(),guard);
+        ha.write(a); hb.write(b); hc.write(actual);
+        device.begin();
+        gpu::copy(device,ha.view(),da.view()); gpu::copy(device,hb.view(),db.view());
+        gpu::copy(device,hc.view(),dc.view());
+        gpu::gemm_batch(device,pipeline,d,batches,stride,da.view(),db.view(),dc.view());
+        gpu::gemm_batch(device,pipeline,d,0,stride,decltype(da.view()){},decltype(db.view()){},decltype(dc.view()){});
+        gpu::copy(device,dc.view(),rc.view());
+        device.submit(); rc.read(actual);
+        if (actual!=expected) throw std::runtime_error("complex batch contraction or guard mismatch");
+        std::cout << "Complex GEMM batch: " << batches << " of " << d.rows << "x" << d.cols
+                  << "x" << d.inner << ", independent strides passed\n";
+    }
+}
+
+template<class Device>
 void qualify_complex(Device& device, const std::filesystem::path& shaders) {
     using gpu::memory;
     auto add = device.create_pipeline(gpu::kernel::complex_add, shaders);
@@ -315,5 +362,6 @@ void qualify_complex(Device& device, const std::filesystem::path& shaders) {
     }
     qualify_complex_reductions(device, shaders);
     qualify_complex_matrices(device, shaders);
+    qualify_complex_batch(device, shaders);
 }
 }

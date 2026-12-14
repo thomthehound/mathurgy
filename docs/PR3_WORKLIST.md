@@ -15,8 +15,9 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 
 - [x] Define an explicit interleaved complex FP32 storage contract with independently specified arithmetic precision. Reuse typed storage and borrowed views. Do not require one representation for all operators or targets.
 - [x] Resident elementwise addition, subtraction, multiplication, conjugation, real and complex scaling; linear combinations where composition warrants.
-- [ ] Complex sum, squared norm, unconjugated and Hermitian dot products; hierarchical reduction with no expanded component arrays. Cover empty domains, cancellation, nontrivial imaginary components, offsets and partial tiles.
-- [ ] Pitched complex GEMV/GEMM, including transpose and adjoint semantics; reuse resident output in subsequent operations. Compare fused complex contractions with real-component decompositions as justified.
+- [x] Complex sum, squared norm, unconjugated and Hermitian dot products; hierarchical reduction with no expanded component arrays. Cover empty domains, cancellation, nontrivial imaginary components, offsets and partial tiles.
+- [x] Pitched complex GEMV/GEMM, including transpose and adjoint semantics; reuse resident output in subsequent operations.
+- [ ] Qualify small batched contractions; compare direct complex contractions with materialized or real-component decompositions as justified.
 - [ ] Qualify both GPU APIs against independent higher-precision references, exact cases, inner-product identities and installed consumer composition. Measure small/batched and large resident workloads, storage and recording.
 
 ## T2 — Fourier transforms

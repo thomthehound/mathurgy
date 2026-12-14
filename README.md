@@ -32,7 +32,7 @@ The research objective is to make computation practical even when hardware lacks
 | Parallel primitives | uint32 exclusive and segmented scans, device totals, stable compaction, bounded-key histograms, run encoding; uint32 and FP32 hierarchical, segmented and dynamic segmented reductions and reduce-by-key |
 | Ordering | Stable uint32 key/payload comparison-network and radix sorting |
 | Dense algebra | FP32 GEMM, GEMV, vector arithmetic, sum, dot, matrix sums; bit-preserving pitched copy and transpose |
-| Complex arithmetic | Interleaved binary32 storage; resident addition, subtraction, multiplication, conjugation, real/complex scaling, sum, bilinear/Hermitian dot products, squared norm, pitched GEMM and GEMV with transpose/adjoint |
+| Complex arithmetic | Interleaved binary32 storage; resident addition, subtraction, multiplication, conjugation, real/complex scaling, sum, bilinear/Hermitian dot products, squared norm, pitched GEMM and GEMV with transpose/adjoint, strided small-matrix batches |
 | Sparse algebra | Resident COO-to-CSR construction, CSR transpose, SpMV and SpMM |
 | Solvers | CG, Jacobi PCG, Cholesky factorization and triangular solves |
 | Numerical compositions | Row normalization, bias/activation, residual addition, CSR neighbor mean, masked RMS, history features, column pooling, adaptive step scaling, resident graph optimization and indexed Hookean energy with analytic gradients |
