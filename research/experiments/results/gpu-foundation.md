@@ -274,3 +274,31 @@ Hierarchical reduction wins all six extents on both APIs; last-arrival gathering
 | PCG, 32 terminal slots | 65535 | 85.84 / 71.44 / 58.48 | 88.48 / 69.72 / 57.60 |
 
 Completed iteration counts are identical: ten for 1024-row CG, nine for all other solves, one for active steps and zero for initialization and terminal slots. Full completion reduces recorded scalar CSR dispatches from five to three per iteration and wins all complete-solve medians. Active iteration improvements are small and not consistent. At 65535 rows the full CG terminal batch still records 96 indirect commands, with no completed numerical work. Queue time is nearly size-independent (58.44 and 57.44 µs), or approximately 0.61 and 0.60 µs per recorded command including batch overhead; this is not an isolated native command latency. Host recording is 79.5 and 64.1 µs versus ordinary 105.7 and 76.5 µs. Full CG solve wall medians improve from 332.7 to 298.6 and 298.5 to 273.3 µs. The largest Vulkan full CG solve has process medians 172.20–213.08 µs and a 743.92 µs maximum sample; do not infer uniform active speedup. Preserve ordinary multipass and prefer full completion for further explicit fused-schedule evaluation. Remaining zero-grid command costs require a different execution mechanism or a smaller caller-selected budget, not another arithmetic reduction.
+
+### Solver budget and independent residual
+
+The 18:47 UTC focused campaign on 2026-12-14 passed both fused schedule qualification runs and all 828 timed submissions (46 configurations per API, three processes, three measured submissions); all error logs were empty. Every budget completes ten iterations for order-1024 CG and nine for the remaining CG/PCG fixtures. Medians of process medians in microseconds follow.
+
+| Solver / order | Slots | D3D12 ordinary / full | Vulkan ordinary / full |
+|---|---:|---:|---:|
+| CG / 1024 | 16 | 81.80 / 74.88 | 87.68 / 76.20 |
+| CG / 1024 | 32 | 123.28 / 103.12 | 130.72 / 104.28 |
+| CG / 1024 | 64 | 207.72 / 159.96 | 217.80 / 161.04 |
+| CG / 65535 | 16 | 141.72 / 136.48 | 145.72 / 143.60 |
+| CG / 65535 | 32 | 183.52 / 164.48 | 189.28 / 172.00 |
+| CG / 65535 | 64 | 268.76 / 217.24 | 277.92 / 269.52 |
+| PCG / 65535 | 16 | 152.56 / 146.00 | 157.48 / 195.76 |
+| PCG / 65535 | 32 | 194.28 / 175.36 | 201.80 / 224.20 |
+| PCG / 65535 | 64 | 279.40 / 231.36 | 290.40 / 280.32 |
+
+At 65535 rows ordinary CG wall time decreases from 513.0 to 251.4 µs on D3D12 and 445.7 to 233.9 µs on Vulkan when the budget falls from 64 to 16. Full completion is not uniformly faster: the largest Vulkan PCG fixture loses at 16 and 32 slots, with process medians at 16 slots spanning 152.36–196.20 µs versus 157.20–198.96 for ordinary. Keep completion explicitly selectable; budget is caller-owned. Zero-grid indirect commands retain recorded and queue-processing costs, and another arithmetic reduction cannot remove them. Further device-driven execution research is separate from the current milestone.
+
+| Residual rows | D3D12 scalar / 8 / 128 lanes | Vulkan scalar / 8 / 128 lanes |
+|---:|---:|---:|
+| 1024 | 1.36 / 2.32 / 3.92 | 3.16 / 2.88 / 4.04 |
+| 32768 | 1.32 / 5.52 / 44.08 | 4.12 / 5.28 / 44.72 |
+| 65535 | 7.08 / 9.00 / 85.60 | 6.48 / 12.80 / 168.88 |
+
+Dense residual at 1024 rows takes 10.48 and 10.04 µs. Each independent residual agrees with a double-precision reference, leaves public iteration state and solution unchanged, and permits continued convergence. The scalar CSR schedule retains its fused row residual evaluation; cooperative and dense schedules retain their independent matrix-vector contracts. No new residual kernel is justified by these fixtures.
+
+The 32-row Cholesky panel candidate lost to the 16-row schedule at every previously measured order on both APIs. Remove the wider specialization from the native catalog and active campaign while retaining its historical measurements. The surviving factorization preserves the lower-triangle, partial-factor and status contracts. The cumulative active campaign now contains 253 configurations per API; the original 107 historical comparison cases are unchanged.

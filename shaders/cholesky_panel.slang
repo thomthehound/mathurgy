@@ -5,15 +5,10 @@
     uint n, pitch, first, width;
 };
 
-#ifdef MATHURGY_CHOLESKY_WIDE
-static const uint panel_extent = 32;
-#else
 static const uint panel_extent = 16;
-#endif
 
-// Each lane owns a register microtile; only the pivot and normalized
-// column cross lane boundaries.
-static const uint blocks = panel_extent/16;
+// Each lane owns one lower-triangular element; only the pivot and
+// normalized column cross lane boundaries.
 groupshared float pivot_value;
 groupshared float column[panel_extent];
 
@@ -22,15 +17,10 @@ groupshared float column[panel_extent];
 void main(uint3 lane : SV_GroupThreadID)
 {
     if (status[0] != 0xffffffffu) return;
-    float values[blocks*blocks];
-    [unroll]
-    for (uint i=0; i<blocks*blocks; ++i)
-    {
-        uint row = lane.y+16*(i/blocks), col = lane.x+16*(i%blocks);
-        values[i] = row < width && col <= row ?
-            matrix_values[(first+row)*pitch+first+col] : 0.0f;
-    }
-    if (lane.x == 0 && lane.y == 0) pivot_value = values[0];
+    uint row = lane.y, col = lane.x;
+    float value = row < width && col <= row ?
+        matrix_values[(first+row)*pitch+first+col] : 0.0f;
+    if (col == 0 && row == 0) pivot_value = value;
     GroupMemoryBarrierWithGroupSync();
     for (uint k=0; k<width; ++k)
     {
@@ -40,39 +30,24 @@ void main(uint3 lane : SV_GroupThreadID)
             if (lane.x == 0 && lane.y == 0) status[0] = first+k;
             return;
         }
-        [unroll]
-        for (uint i=0; i<blocks*blocks; ++i)
+        if (row < width && col == k && row >= k)
         {
-            uint row = lane.y+16*(i/blocks), col = lane.x+16*(i%blocks);
-            if (row < width && col == k && row >= k)
+            float root = sqrt(pivot);
+            if (row == k) value = root;
+            else
             {
-                float root = sqrt(pivot);
-                if (row == k) values[i] = root;
-                else
-                {
-                    values[i] /= root;
-                    column[row] = values[i];
-                }
+                value /= root;
+                column[row] = value;
             }
         }
         GroupMemoryBarrierWithGroupSync();
-        [unroll]
-        for (uint i=0; i<blocks*blocks; ++i)
+        if (row < width && col <= row && col > k)
         {
-            uint row = lane.y+16*(i/blocks), col = lane.x+16*(i%blocks);
-            if (row < width && col <= row && col > k)
-            {
-                values[i] -= column[row]*column[col];
-                if (row == k+1 && col == row) pivot_value = values[i];
-            }
+            value -= column[row]*column[col];
+            if (row == k+1 && col == row) pivot_value = value;
         }
         GroupMemoryBarrierWithGroupSync();
     }
-    [unroll]
-    for (uint i=0; i<blocks*blocks; ++i)
-    {
-        uint row = lane.y+16*(i/blocks), col = lane.x+16*(i%blocks);
-        if (row < width && col <= row)
-            matrix_values[(first+row)*pitch+first+col] = values[i];
-    }
+    if (row < width && col <= row)
+        matrix_values[(first+row)*pitch+first+col] = value;
 }

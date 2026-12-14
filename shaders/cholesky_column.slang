@@ -5,11 +5,7 @@
     uint n, pitch, first, width;
 };
 
-#ifdef MATHURGY_CHOLESKY_WIDE
-static const uint panel_extent = 32;
-#else
 static const uint panel_extent = 16;
-#endif
 
 // Cooperative contiguous loads stage the panel column and the common
 // triangular factor. Each lane then owns one independent row solve.

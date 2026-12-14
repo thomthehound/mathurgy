@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
 from qualify_hardware import run_stage
-from benchmark_gpu import FOUNDATION_FIELDS, CAMPAIGN_SUITES, foundation_cases, read_foundation, compare_foundation
+from benchmark_gpu import FOUNDATION_FIELDS, CAMPAIGN_SUITES, RETIRED_FACTOR_CASES, foundation_cases, read_foundation, compare_foundation
 
 with TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -108,18 +108,18 @@ with TemporaryDirectory() as tmp:
     root = Path(tmp)
     cases = foundation_cases("campaign")
     parts = [foundation_cases(suite) for suite in CAMPAIGN_SUITES]
-    if len(cases) != 259 or len(cases) != sum(map(len, parts)) or cases != set.union(*parts):
+    if len(cases) != 253 or len(cases) != sum(map(len, parts)) or cases != set.union(*parts):
         raise AssertionError("incorrect campaign workload matrix")
     baseline = root / "baseline"
     baseline.mkdir()
     manifest = {"complete": True, "passed": True, "experiment": "foundation",
                 "suite": "all", "runs": 1, "host": "test", "configuration": "Release",
                 "adapter": 0, "warmup_submissions_per_case": 1, "measured_submissions_per_case": 3}
-    (baseline / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     for directory in (root, baseline):
         (directory / "vk-capabilities.stdout.log").write_text("test device\n", encoding="utf-8")
     original = foundation_cases("all")
-    for directory, selected in ((root, cases), (baseline, original)):
+
+    def write_cases(directory, selected):
         with (directory / "vk-run-1.csv").open("w", newline="", encoding="utf-8") as out:
             writer = csv.writer(out)
             writer.writerow(FOUNDATION_FIELDS)
@@ -127,12 +127,22 @@ with TemporaryDirectory() as tmp:
                 for sample in range(3):
                     writer.writerow((*key, sample, 0.01, 0.02, 0.03, 0.05,
                                      int(key[0] in ("cg", "pcg", "cg_step", "pcg_step", "cg_resident", "pcg_resident"))))
+
+    write_cases(root, cases)
     groups, _ = read_foundation(root / "vk-run-1.csv", cases)
-    compare_foundation(root, baseline, "vk", dict(manifest, suite="campaign"), [groups])
-    with (root / "vk.comparison.csv").open(newline="", encoding="utf-8") as source:
-        rows = list(csv.DictReader(source))
-    if len(rows) != len(original):
-        raise AssertionError("campaign baseline comparison must cover the original matrix")
+    # Compare the original baseline, the previous campaign with retired
+    # schedules, and the current campaign with an explicit case matrix.
+    for previous, selected in (
+            (manifest, original),
+            (dict(manifest, suite="campaign"), cases | RETIRED_FACTOR_CASES),
+            (dict(manifest, suite="campaign", cases=sorted(cases)), cases)):
+        (baseline / "manifest.json").write_text(json.dumps(previous), encoding="utf-8")
+        write_cases(baseline, selected)
+        compare_foundation(root, baseline, "vk", dict(manifest, suite="campaign"), [groups])
+        with (root / "vk.comparison.csv").open(newline="", encoding="utf-8") as source:
+            rows = list(csv.DictReader(source))
+        if len(rows) != len(original):
+            raise AssertionError("campaign baseline comparison must cover the original matrix")
 print("Full campaign evidence qualification passed")
 
 with TemporaryDirectory() as tmp:
@@ -164,7 +174,7 @@ with TemporaryDirectory() as tmp:
     raw = Path(tmp) / "completion.csv"
     for suite, size in (("solver-completion", 72), ("reduction-completion", 18), ("solver-closeout", 46)):
         cases = foundation_cases(suite)
-        if len(cases) != size or len(foundation_cases("campaign")) != 259:
+        if len(cases) != size or len(foundation_cases("campaign")) != 253:
             raise AssertionError("incorrect completion workload matrix")
         with raw.open("w", newline="", encoding="utf-8") as out:
             writer = csv.writer(out)

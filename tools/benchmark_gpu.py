@@ -75,7 +75,8 @@ CONTRACTION_SCHEDULE_CASES = {
     for variant in (0, 1)
 }
 
-FACTOR_SCHEDULE_CASES = {
+# Retired comparison cases retained only to read earlier campaign evidence.
+RETIRED_FACTOR_CASES = {
     ("cholesky_schedule", n, n, 0, width) for n in (64, 256, 1024) for width in (16, 32)
 }
 
@@ -145,13 +146,12 @@ FOUNDATION_SUITES = {
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
     "direct": {"cholesky", "cholesky_solve"},
-    "factor-schedules": {"cholesky_schedule"},
     "resident-solvers": {"cg_resident", "pcg_resident"},
     "batched-solvers": {"cg_batch", "pcg_batch"},
 }
 
 
-CAMPAIGN_SUITES = ("all", "iterative-phases", "sparse-irregular", "segmented-schedules", "contraction-schedules", "factor-schedules", "resident-solvers")
+CAMPAIGN_SUITES = ("all", "iterative-phases", "sparse-irregular", "segmented-schedules", "contraction-schedules", "resident-solvers")
 FOUNDATION_SUITES["campaign"] = set.union(*(FOUNDATION_SUITES[suite] for suite in CAMPAIGN_SUITES))
 FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in COMPLETION_CASES.items()})
 
@@ -159,7 +159,7 @@ FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in
 def foundation_cases(suite):
     if suite in COMPLETION_CASES:
         return COMPLETION_CASES[suite]
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | FACTOR_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 
@@ -340,7 +340,12 @@ def compare_foundation(directory, baseline, backend, manifest, runs):
     capabilities = backend + "-capabilities.stdout.log"
     if (baseline / capabilities).read_text(encoding="utf-8") != (directory / capabilities).read_text(encoding="utf-8"):
         raise ValueError("baseline capability report differs: " + backend)
-    cases = foundation_cases(previous.get("suite", "all"))
+    if "cases" in previous:
+        cases = {tuple(case) for case in previous["cases"]}
+    elif previous.get("suite") == "campaign":
+        cases = foundation_cases("campaign") | RETIRED_FACTOR_CASES
+    else:
+        cases = foundation_cases(previous.get("suite", "all"))
     keys = FOUNDATION_CASES if manifest.get("suite") == "campaign" else set(runs[0])
     if not keys <= cases or not keys <= set(runs[0]):
         raise ValueError("baseline does not cover requested cases")
@@ -413,6 +418,7 @@ def main():
                 "stages": [], "complete": False}
     if foundation:
         manifest["suite"] = args.suite
+        manifest["cases"] = sorted(selected_cases)
         if args.baseline:
             manifest["baseline"] = str(args.baseline.resolve())
     manifest_path = directory / "manifest.json"

@@ -5,11 +5,7 @@
     uint n, pitch, first, width;
 };
 
-#ifdef MATHURGY_CHOLESKY_WIDE
-static const uint panel_extent = 32;
-#else
 static const uint panel_extent = 16;
-#endif
 
 groupshared float tile[64][panel_extent+1];
 
@@ -42,17 +38,13 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     uint col = first+width+tile_col*32+lane.x;
     uint load_col = first+width+tile_col*32+lane.y;
     const uint right = tile_row == tile_col ? 0u : 32u;
-    [unroll]
-    for (uint block=0; block<panel_extent/16; ++block)
+    uint k = lane.x;
+    tile[lane.y][k] = panel_value(row,k);
+    tile[lane.y+16][k] = panel_value(row+16,k);
+    if (right != 0)
     {
-        uint k = lane.x+16*block;
-        tile[lane.y][k] = panel_value(row,k);
-        tile[lane.y+16][k] = panel_value(row+16,k);
-        if (right != 0)
-        {
-            tile[right+lane.y][k] = panel_value(load_col,k);
-            tile[right+lane.y+16][k] = panel_value(load_col+16,k);
-        }
+        tile[right+lane.y][k] = panel_value(load_col,k);
+        tile[right+lane.y+16][k] = panel_value(load_col+16,k);
     }
     GroupMemoryBarrierWithGroupSync();
 
