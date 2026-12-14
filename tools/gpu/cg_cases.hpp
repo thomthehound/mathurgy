@@ -241,7 +241,8 @@ void qualify_pcg(Device& device, const std::filesystem::path& shaders, gpu::cg_p
         auto doff=gpu::allocate<std::uint32_t>(device,offsets.size(),memory::device),
              di=gpu::allocate<std::uint32_t>(device,columns.size(),memory::device);
         auto rx=gpu::allocate<float>(device,n,memory::readback),
-             rn=gpu::allocate<float>(device,1,memory::readback);
+             rn=gpu::allocate<float>(device,1,memory::readback),
+             ri=gpu::allocate<float>(device,n,memory::readback);
         auto rs=gpu::allocate<iteration_state>(device,1,memory::readback);
         const gpu::csr_view csr(n,doff.view(),di.view(),dv.view());
         const auto dense=da.matrix(layout);
@@ -259,10 +260,22 @@ void qualify_pcg(Device& device, const std::filesystem::path& shaders, gpu::cg_p
                 gpu::diagonal(device,sparse_diag,kernels.fill,matrix,diag.view());
             else gpu::diagonal(device,dense_diag,matrix,diag.view());
             gpu::reciprocal(device,reciprocal,diag.view(),inverse.view());
+            gpu::copy(device,inverse.view(),ri.view());
             solver.record_init(db.view()); device.submit();
+            std::vector<float> observed_inverse(n);
+            ri.read(observed_inverse);
+            for (unsigned i=0;i<n;++i) {
+                const float expected_inverse=1.f/(4*d(i)*d(i));
+                if (observed_inverse[i]!=expected_inverse) {
+                    std::cerr << name << ": diagonal reciprocal mismatch at row " << i
+                              << ", actual " << std::hexfloat << observed_inverse[i]
+                              << ", expected " << expected_inverse << std::defaultfloat << '\n';
+                    throw std::runtime_error("Jacobi inverse diagonal mismatch");
+                }
+            }
             for (unsigned batch=0;batch<(coupled?16u:1u);++batch) {
                 device.begin();
-                for (unsigned i=0;i<4;++i) solver.record_step();
+                for (unsigned i=0;i<(coupled?4u:1u);++i) solver.record_step();
                 device.submit();
             }
             const auto observe=[&] {
@@ -296,7 +309,17 @@ void qualify_pcg(Device& device, const std::filesystem::path& shaders, gpu::cg_p
                 (coupled ? (status.iterations<2 || status.iterations>64 || max_error>2e-4 ||
                             true_squared>4e-12*b_squared) :
                            (status.iterations!=1 || actual!=expected || residual[0]!=0)))
+            {
+                std::cerr << name << ": " << (coupled?"coupled":"diagonal")
+                          << ", status " << static_cast<unsigned>(status.status)
+                          << ", iterations " << status.iterations
+                          << ", coefficient " << std::hexfloat << status.coefficient << std::defaultfloat
+                          << ", recursive residual squared " << status.residual_squared
+                          << ", recomputed FP32 residual squared " << residual[0]
+                          << ", true residual squared " << true_squared
+                          << ", maximum solution error " << max_error << '\n';
                 throw std::runtime_error("Jacobi PCG convergence or residual mismatch");
+            }
             device.begin(); solver.record_step(); device.submit();
             const auto after=observe();
             std::vector<float> repeated(n); rx.read(repeated);

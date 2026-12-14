@@ -249,7 +249,7 @@ void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm,
             ev[start+r]=0;
             for (unsigned j=0;j<n;++j) expected[start+r*cl.row_stride+j]=0;
         }
-        std::fill(et.begin()+start,et.begin()+start+k,0);
+        std::fill(et.begin()+start,et.begin()+start+k,0.f);
         check(rs,expected); check(ry,ev); check(rt,et);
         std::cout << "Dense GEMV / CSR SpMM: " << m << 'x' << k << 'x' << n
                   << ", exact cross-check, pitched guards and empty domains\n";

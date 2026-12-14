@@ -37,17 +37,27 @@ void main(uint3 id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID)
     rhs[row*rhs_pitch+col] -= sum;
 }
 #else
+float panel_value(uint col, uint j)
+{
+    return j < width ? rhs[(first+j)*rhs_pitch+col] : 0.0f;
+}
+
 [shader("compute")]
 [numthreads(128, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
     uint col = id.x;
     if (col >= columns || status[0] != 0xffffffffu) return;
-    float solved[16];
+    float solved[16] = {
+        panel_value(col, 0), panel_value(col, 1), panel_value(col, 2), panel_value(col, 3),
+        panel_value(col, 4), panel_value(col, 5), panel_value(col, 6), panel_value(col, 7),
+        panel_value(col, 8), panel_value(col, 9), panel_value(col, 10), panel_value(col, 11),
+        panel_value(col, 12), panel_value(col, 13), panel_value(col, 14), panel_value(col, 15)
+    };
     for (uint t = 0; t < width; ++t)
     {
         uint k = forward != 0 ? t : width-1-t;
-        float value = rhs[(first+k)*rhs_pitch+col];
+        float value = solved[k];
         for (uint j = 0; j < t; ++j)
         {
             uint prior = forward != 0 ? j : width-1-j;
