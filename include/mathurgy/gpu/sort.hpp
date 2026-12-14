@@ -1,5 +1,6 @@
 #pragma once
 #include <mathurgy/gpu/scan.hpp>
+#include <bit>
 
 namespace mathurgy::gpu {
 
@@ -24,8 +25,6 @@ class radix_sort_uint {
     exclusive_scan<Device> prefix;
 
 public:
-    // Eight digits, each with at most five scan dispatches and two other dispatches.
-
     radix_sort_uint(Device& d, std::uint32_t elements)
         : device(d), count(elements), tiles(scan_tiles(elements)),
           alternate_keys(d.allocate(std::size_t(count) * 4, memory::device)),
@@ -35,9 +34,12 @@ public:
           offsets(d.allocate(counts.size(), memory::device)),
           total(d.allocate(4, memory::device)), prefix(d, tiles * 16) {}
 
+    // maximum_key bounds the resident keys by construction. Round the
+    // significant bit count up to a pair of radix passes so the result
+    // always resides in the original allocations, without a final copy.
     template<class Pipeline>
     void record(Pipeline& rank, Pipeline& scan, Pipeline& add, Pipeline& scatter,
-                buffer& keys, buffer& payloads) {
+                buffer& keys, buffer& payloads, std::uint32_t maximum_key = UINT32_MAX) {
         if (keys.size() != alternate_keys.size() || payloads.size() != keys.size() ||
             &keys == &payloads)
             throw std::invalid_argument("invalid radix sorting buffers");
@@ -46,7 +48,8 @@ public:
         auto* source_payloads = &payloads;
         auto* destination_keys = &alternate_keys;
         auto* destination_payloads = &alternate_payloads;
-        for (unsigned shift = 0; shift < 32; shift += 4) {
+        const unsigned bits = (std::bit_width(maximum_key) + 7u) / 8u * 8u;
+        for (unsigned shift = 0; shift < bits; shift += 4) {
             buffer* rank_reads[]{source_keys};
             buffer* rank_writes[]{&ranks, &counts};
             device.dispatch(rank, {tiles}, rank_reads, rank_writes, {count, shift, tiles, 0});

@@ -84,7 +84,7 @@ void qualify_sparse(Device& device, Pipeline& iota, Pipeline& network, Pipeline&
             if (n <= 256)
                 gpu::sort_network_uint(device, network, n, rows, permutation);
             else
-                radix.record(rank, scan, add, scatter, rows, permutation);
+                radix.record(rank, scan, add, scatter, rows, permutation, d.rows - 1);
             gpu::csr_offsets(device, offsets_kernel, d.rows, n, rows, offsets);
             gpu::gather_uint(device, gather, n, columns, permutation, csr_columns);
             gpu::gather_uint(device, gather, n, coefficients, permutation, csr_values);

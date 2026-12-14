@@ -72,7 +72,7 @@ public:
         if (entries <= 256)
             sort_network_uint(device, network, entries, scratch.keys.native(), permutation.native());
         else
-            scratch.radix->record(rank, scan, add, scatter, scratch.keys.native(), permutation.native());
+            scratch.radix->record(rank, scan, add, scatter, scratch.keys.native(), permutation.native(), source_cols - 1);
         csr_offsets(device, make_offsets, source_cols, entries, scratch.keys.native(), offsets.native());
         const buffer_range<buffer> reads[]{source_offsets.bytes(), permutation.view().bytes()},
                                    writes[]{indices.view().bytes()};
