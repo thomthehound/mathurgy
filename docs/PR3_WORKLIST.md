@@ -60,6 +60,7 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Qualify rectangular separable field basis actions and explicit pass order.
 - [x] Qualify rectangular block CSR contraction, coefficient refresh, empty rows, and dense/scalar CSR agreement.
 - [x] Measure matched block CSR, dense and scalar CSR resident contraction, coefficient refresh, topology preparation and storage.
+- [ ] Qualify grouped and depthwise spatial cross-correlation with explicit window geometry and pitched channels.
 
 - [ ] Establish only the multidimensional view, pitch, indexing, boundary and halo contracts required by field and transform workloads. Represent logical extents separately from allocation and storage layout.
 - [ ] Resident local stencils, periodic and explicit nonperiodic boundary conditions, separable basis actions, grouped/depthwise spatial contractions and quantized spatial contraction with stated accumulator, rounding and saturation behavior.
