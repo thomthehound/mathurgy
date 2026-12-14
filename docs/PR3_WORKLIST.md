@@ -18,7 +18,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Complex sum, squared norm, unconjugated and Hermitian dot products; hierarchical reduction with no expanded component arrays. Cover empty domains, cancellation, nontrivial imaginary components, offsets and partial tiles.
 - [x] Pitched complex GEMV/GEMM, including transpose and adjoint semantics; reuse resident output in subsequent operations.
 - [x] Qualify small batched contractions; compare direct complex contractions with materialized or real-component decompositions as justified.
-- [ ] Qualify and measure split adjoint GEMV against the direct schedule; retain only justified scheduling alternatives.
+- [x] Qualify and measure split adjoint GEMV against the direct schedule; retain only justified scheduling alternatives.
+- [ ] Qualify the final split workspace sizing and empty-domain contract, installed complex composition and retained real-arithmetic regression suite.
 - [ ] Qualify both GPU APIs against independent higher-precision references, exact cases, inner-product identities and installed consumer composition. Measure small/batched and large resident workloads, storage and recording.
 
 ## T2 — Fourier transforms

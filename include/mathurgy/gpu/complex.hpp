@@ -137,24 +137,34 @@ void gemv(Device& device, Pipeline& pipeline, Pipeline& zero,
                      transposed?pitch:1u,op==matrix_op::adjoint?0x80000000u:0u,0,0,0});
 }
 
+// Compact output-major partials for the split complex column contraction.
+constexpr row_major_layout complex_column_partials_layout(row_major_layout source) {
+    return {source.cols, column_partials_layout(source).rows};
+}
+
 // A split transposed contraction gives independent workgroups 256 physical
-// rows each. The caller owns compact output-major partials [cols, tiles].
+// rows each. The caller owns partial storage with the layout above.
 // Both passes are recorded without synchronizing or materializing A^T/A^H.
-// Use the ordinary GEMV for empty domains.
+// Empty domains have the same output semantics as ordinary GEMV.
 template<class Device, class Pipeline, class Buffer>
 void gemv_transpose_split(Device& device, Pipeline& partial_pipeline, Pipeline& sum_pipeline,
-                          matrix_view<complex32,Buffer> a, buffer_view<complex32,Buffer> x,
+                          Pipeline& zero, matrix_view<complex32,Buffer> a, buffer_view<complex32,Buffer> x,
                           buffer_view<complex32,Buffer> y, buffer_view<complex32,Buffer> partials,
                           matrix_op op = matrix_op::transpose) {
     const auto l=a.layout();
-    const auto tiles=l.rows?(l.rows-1)/256+1:0;
+    const auto p=complex_column_partials_layout(l);
     if ((op!=matrix_op::transpose && op!=matrix_op::adjoint) ||
-        !l.cols || l.cols>65535 || !tiles || tiles>65535 ||
-        x.size()!=l.rows || y.size()!=l.cols || partials.size()!=l.cols*tiles)
+        l.cols>65535 || p.cols>65535 ||
+        x.size()!=l.rows || y.size()!=l.cols || partials.size()!=p.span_size())
         throw std::invalid_argument("invalid split complex GEMV extent");
-    validate_matrix_indexing(a);
+    if (!l.cols) return;
     const auto outputs=static_cast<std::uint32_t>(l.cols);
-    const auto blocks=static_cast<std::uint32_t>(tiles);
+    if (!l.rows) {
+        detail::fill_words(device,zero,y.bytes(),outputs,0);
+        return;
+    }
+    validate_matrix_indexing(a);
+    const auto blocks=static_cast<std::uint32_t>(p.cols);
     const buffer_range<Buffer> reads[]{a.bytes(),x.bytes()}, writes[]{partials.bytes()};
     device.dispatch(partial_pipeline,{(outputs+15)/16,blocks},reads,writes,
                     {outputs,static_cast<std::uint32_t>(l.rows),1u,

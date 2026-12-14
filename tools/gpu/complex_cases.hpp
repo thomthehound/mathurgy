@@ -218,12 +218,12 @@ void qualify_complex_matrices(Device& device, const std::filesystem::path& shade
             rc.read(c); ry.read(y);
             check(c,cr,cb); check(y,yr,yb);
             rz.read(y); check(y,zr,zb);
-            if (oa!=matrix_op::none && d.rows && d.inner) {
-                const auto tiles=(d.inner+255)/256;
-                auto partials=gpu::allocate<complex32>(device,std::size_t(d.rows)*tiles,memory::device);
+            if (oa!=matrix_op::none) {
+                const auto layout=gpu::complex_column_partials_layout(al);
+                auto partials=gpu::allocate<complex32>(device,layout.span_size(),memory::device);
                 device.begin();
                 gpu::copy(device,hy.view(),dy.view());
-                gpu::gemv_transpose_split(device,split,sum,da.matrix(al,start),
+                gpu::gemv_transpose_split(device,split,sum,zero,da.matrix(al,start),
                     dx.view(start,d.inner),dy.view(start,d.rows),partials.view(),oa);
                 gpu::copy(device,dy.view(),ry.view());
                 device.submit(); ry.read(y); check(y,yr,yb);

@@ -194,9 +194,10 @@ void benchmark_complex(Device& device, const std::filesystem::path& shaders) {
                           variant?gpu::matrix_op::adjoint:gpu::matrix_op::none);
             });
             if (variant) {
-                auto partials=gpu::allocate<complex32>(device,std::size_t(rows)*((inner+255)/256),memory::device);
+                const auto layout=gpu::complex_column_partials_layout({d.rows,d.cols});
+                auto partials=gpu::allocate<complex32>(device,layout.span_size(),memory::device);
                 measure("complex_gemv",d.rows,d.cols,0,2,dy,expected,[&] {
-                    gpu::gemv_transpose_split(device,split,sums.sum,da.matrix({d.rows,d.cols}),
+                    gpu::gemv_transpose_split(device,split,sums.sum,zero,da.matrix({d.rows,d.cols}),
                         dx.view(),dy.view(),partials.view(),gpu::matrix_op::adjoint);
                 });
             }

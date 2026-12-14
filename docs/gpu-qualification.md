@@ -264,6 +264,10 @@ Device-controlled CG scheduling passed exact full/zero indirect packet checks fo
 
 The final ordinary GPU qualification passed on both APIs, including dense and CSR algebra, all four CSR row schedules, fused CG/PCG, independent residual checks, guarded direct solves and exact arithmetic. The host numerical test and independently installed core, D3D12 and Vulkan consumers passed. Each native backend passed 12 asynchronous batches with cross-submission dependencies and context reuse, 16 batches with two completion-aware workspaces, and both host-visible contraction/reduction cases with three access cycles and exact guards. See the [foundation performance baseline](../research/experiments/results/gpu-foundation.md) for validated resident timing results. The physical qualification covers the tested Radeon adapter and does not establish minimum-device compatibility.
 
+## Complex arithmetic
+
+Both native APIs passed resident complex elementwise arithmetic, hierarchical sums and products including Hermitian symmetry and real squared norms, pitched GEMM/GEMV with transpose and adjoint, split adjoint reduction and strided batches. Independent binary64 references, exact dyadic cases, cancellation, offset views, partial tiles, dependent contractions and guard regions qualify the tested domains. The split schedule retains explicit partial storage and does not transpose the input. The 54-configuration physical campaign passed on each API; see the [complex performance evidence](../research/experiments/results/gpu-foundation.md#complex-arithmetic-initial-physical-performance). The qualification is specific to the measured adapter and does not establish accuracy outside the ordinary FP32 contract.
+
 ## Shader inspection
 
 The initial 16-by-16 output-tile intermediate representations specify 16-by-16 workgroups, two 256-element FP32 shared-memory tiles (2048 bytes total), two workgroup barriers per outer tile iteration, and matching 16-byte dimension layouts. DXIL expands the inner loop into 16 multiply/add pairs with fast-math flags; SPIR-V retains an inner loop with an explicit unroll hint and separate floating-point multiply and add operations.

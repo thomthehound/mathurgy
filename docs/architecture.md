@@ -143,6 +143,18 @@ The ordinary physical GPU suites and the [foundation performance baseline](../re
 
 Performance engineering compares representative workloads under unchanged numerical and ownership contracts. CPU and AIE execution, further arithmetic representation experiments, general FFTs, arbitrary factorizations and heterogeneous scheduling are subsequent milestones.
 
+## Complex numerical execution
+
+Interleaved `complex32` stores two binary32 components, real first, without selecting an arithmetic or accumulator representation. Ordinary FP32 complex operations permit contraction and require finite normal or zero inputs and intermediates without overflow; reductions are not correctly rounded or schedule-independent. Bilinear and Hermitian products are distinct operations, and the squared norm reduces real magnitudes. The common reduction workspace sizes partial storage by accumulator width, not input width. Complex transpose and adjoint retain the physical matrix pitch; conjugation occurs during the load. Independent compact small matrices use explicitly strided batches.
+
+Scheduling and lowering must distinguish three independently useful transformations:
+
+- Fuse pointwise producers with reductions when the intermediate has no independent consumer and its numerical rounding contract permits fusion.
+- Schedule independent populations collectively, respecting physical strides and ownership. Population size and dispatch count are selection inputs, not just individual operation dimensions.
+- Decompose an under-parallelized reduction into independent tiles when the additional scratch, dispatch and dependency cost is smaller than the benefit. The output-major split complex GEMV uses caller-owned partials; the unsplit contraction remains useful for shallow reductions.
+
+Represent these choices independently from storage layout and mathematical shape. Selection requires target capabilities, input and accumulator representation, stride and population geometry, available parallelism, scratch capacity and lifetime, numerical bounds, and measured recording/submission cost. The [physical measurements](../research/experiments/results/gpu-foundation.md#complex-arithmetic-initial-physical-performance) justify both fusion and deliberate materialization, not a universal schedule or fixed hardware-specific threshold.
+
 ## GPU qualification
 
 The initial contraction uses row-major FP32 matrices A[M,K] and B[K,N], with C[M,N] = A B. The shared shader uses 32-by-32 output tiles with a 16-element inner tile and zero-fills out-of-range operands. Every lane participates in the tile barriers. For finite bounded normal inputs, the reference compares against double-precision accumulation with a conservative FP32 rounding bound; binary-exact fixtures require exact output.

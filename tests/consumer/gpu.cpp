@@ -101,7 +101,9 @@ int main(int argc, char** argv) {
         std::cout << "Installed GPU consumer: exact dependent pitched GEMM and reduction passed\n";
 
         {
-            auto product = device.create_pipeline(gpu::kernel::complex_multiply, argv[1]);
+            auto batch = device.create_pipeline(gpu::kernel::complex_gemm_batch, argv[1]);
+            auto split = device.create_pipeline(gpu::kernel::complex_gemv_split, argv[1]);
+            auto zero = device.create_pipeline(gpu::kernel::complex_zero, argv[1]);
             auto conjugate = device.create_pipeline(gpu::kernel::complex_conjugate, argv[1]);
             const std::array<complex32,2> x{{{2.f,3.f},{-1.f,2.f}}}, y{{{1.f,-4.f},{3.f,1.f}}};
             auto hx = upload(x), hy = upload(y);
@@ -113,24 +115,32 @@ int main(int argc, char** argv) {
             gpu::complex_sum complex_reduce(device,2);
             auto inner = gpu::allocate<complex32>(device,1,memory::device);
             auto read_inner = gpu::allocate<complex32>(device,1,memory::readback);
+            auto read_split = gpu::allocate<complex32>(device,1,memory::readback);
+            auto partials = gpu::allocate<complex32>(device,
+                gpu::complex_column_partials_layout({2,1}).span_size(),memory::device);
             device.begin();
             gpu::copy(device, hx.view(), dx.view());
             gpu::copy(device, hy.view(), dy.view());
-            gpu::multiply(device, product, dx.view(), dy.view(), dz.view());
+            gpu::gemm_batch(device,batch,{1,1,1},2,{1,1,1},dx.view(),dy.view(),dz.view());
             gpu::conjugate(device, conjugate, dz.view(), dx.view());
             complex_reduce.record_dotc(reductions, dx.view(), dz.view(), inner.view());
             gpu::copy(device, inner.view(), read_inner.view());
+            gpu::gemv_transpose_split(device,split,reductions.sum,zero,dz.matrix({2,1}),
+                dy.view(),inner.view(),partials.view(),gpu::matrix_op::adjoint);
+            gpu::copy(device,inner.view(),read_split.view());
             gpu::copy(device, dx.view(), out.view());
             device.submit();
             std::array<complex32,2> actual{};
             out.read(actual);
             std::array<complex32,1> observed{};
             read_inner.read(observed);
+            std::array<complex32,1> split_result{};
+            read_split.read(split_result);
             if (actual != std::array<complex32,2>{{{14.f,5.f},{-5.f,-5.f}}} ||
-                observed[0] != complex32{171.f,-190.f})
-                throw std::runtime_error("installed complex arithmetic or Hermitian product mismatch");
+                observed[0] != complex32{171.f,-190.f} || split_result[0] != complex32{24.f,-71.f})
+                throw std::runtime_error("installed complex contraction composition mismatch");
         }
-        std::cout << "Installed GPU consumer: dependent complex arithmetic passed\n";
+        std::cout << "Installed GPU consumer: dependent complex batch, Hermitian product and adjoint passed\n";
 
         // Full-width signed significands and explicit resident exact results.
         const auto qualify_significands = [&]<unsigned Bits, class T, class R>(T maximum, R positive, R negative) {

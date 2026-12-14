@@ -592,4 +592,19 @@ Direct GEMM and GEMV (GPU µs):
 | GEMV physical 4096 x 256 | 10.80 / 10.76–10.92 | 11.48 / 10.76–11.60 |
 | Adjoint GEMV physical 4096 x 256 | 87.68 / 87.16–88.88 | 80.12 / 79.40–80.76 |
 
-The adjoint contraction assigns 16 workgroups to the long physical row extent. A split schedule is a candidate for increasing independent work without rearranging the matrix. The large Vulkan GEMM timings have distinct process populations; no causal implementation defect is established.
+The adjoint contraction assigns 16 workgroups to the long physical row extent. The large Vulkan GEMM timings have distinct process populations; no causal implementation defect is established.
+
+### Split adjoint contraction
+
+The expanded campaign passed all 13 stages and 1620 measured samples across both APIs, with 54 configurations per API. Direct and split adjoint GEMV, GPU and complete resident submission medians (µs):
+
+| Physical matrix | D3D12 GPU direct / split | Vulkan GPU direct / split | D3D12 wall direct / split | Vulkan wall direct / split |
+|---:|---:|---:|---:|---:|
+| 32 x 128 | 1.60 / 1.36 | 1.48 / 2.16 | 49.70 / 51.10 | 44.90 / 45.10 |
+| 256 x 4096 | 9.24 / 12.80 | 10.08 / 15.92 | 65.10 / 67.90 | 62.90 / 64.40 |
+| 2048 x 2048 | 56.48 / 39.28 | 61.04 / 45.92 | 121.20 / 98.10 | 121.30 / 98.10 |
+| 4096 x 256 | 87.64 / 10.64 | 80.16 / 11.08 | 149.10 / 65.00 | 135.70 / 51.50 |
+
+The 4096 x 256 split uses 256 workgroups and 32 KiB of output-major partials; the direct schedule uses 16 workgroups. The split achieves 8.24x/7.23x GPU and 2.29x/2.63x complete resident submission acceleration. Both schedules are justified: splitting benefits the long reduction dimension and square case, but increases cost for shallow reductions. Scratch allocation and host delivery are outside these timing boundaries; partial production and final reduction are inside.
+
+Vulkan GEMM variability recurs: at 512 cubed the process medians are 112.40–207.76 µs and at 1024 cubed 854.88–1636.68 µs. The first process is fast for both extents, and the other four are slower. D3D12 medians are 160.72 and 1074.64 µs with narrow ranges. This is reproducible timing variability, not a demonstrated kernel defect. Retain the qualified direct GEMM implementation pending evidence of a causal mechanism.
