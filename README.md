@@ -2,7 +2,9 @@
 
 Numerical computing and compilation for heterogeneous architectures.
 
-Mathurgy separates numerical semantics from execution representation and physical placement for scientific computing, graphics, machine learning and numerical optimization. Direct3D 12, Vulkan, AIE2 (XDNA1), AIE2P (XDNA2) and CPU execution are first-class targets. Mathematical contracts are shared; execution strategies are native to each architecture. The research objective is to make numerical computations practical even on hardware without direct support for their required precision or operations, using representation transformations, mathematical reformulation and hardware-native execution. Mathurgy seeks to exploit the full set of available computational resources, including older instruction sets and specialized accelerators, wherever their measured contribution improves the chosen workload. See [architecture](docs/architecture.md) for library boundaries and implementation milestones.
+Mathurgy separates numerical semantics from execution representation and physical placement for scientific computing, graphics, machine learning and numerical optimization. Direct3D 12, Vulkan, AIE2 (XDNA1), AIE2P (XDNA2) and CPU execution are first-class targets. Mathematical contracts are shared; execution strategies are native.
+
+The research objective is to make computation practical even when hardware lacks the required arithmetic, through representation transformations, mathematical reformulation and native execution. Resource selection is guided by measured workload performance. See [architecture](docs/architecture.md) for library boundaries and implementation milestones.
 
 ## Goals
 
@@ -15,15 +17,29 @@ Mathurgy separates numerical semantics from execution representation and physica
 
 ## Implemented
 
+### Numerical core
+
 - Binary16, bfloat16, binary32, binary64 and binary80 format descriptors and canonical split encodings.
 - Exact unsigned 64-bit significand multiplication using 16-bit limbs.
-- Reference addition, subtraction, multiplication, fused multiply-add and interformat conversion with round-to-nearest-even, gradual underflow, signed zeros, infinities, canonical quiet NaNs and per-operation exception flags.
+- Reference addition, subtraction, multiplication, fused multiply-add and interformat conversion: nearest-even rounding, gradual underflow, signed zeros, infinities, canonical quiet NaNs and per-operation exception flags.
 - AIE architecture capability selection for block-floating-point execution.
-- Native Direct3D 12 and Vulkan compute libraries with persistent buffers, explicit staging copies, pipeline-specific bindings and batched dispatch; tiled FP32 contraction, plain and affine row normalization, bias/activation, residual addition, CSR neighbor mean, masked RMS, history feature assembly, column pooling, adaptive step scaling and a resident single-block graph optimizer.
-- Full-range FP16/BF16 encoding conversion on both GPU APIs; hierarchical uint32 exclusive scan with device total and stable stream compaction, physically qualified on both APIs; hierarchical and segmented uint32 reductions and bounded-key histograms also physically qualified; stable key/payload comparison-network and radix sorting also physically qualified. Device-resident COO-to-row-grouped-CSR construction and FP32 SpMV are physically qualified; segmented exclusive scan and adjacent-key run encoding are physically qualified. Native indirect dispatch with device-generated dimensions is physically qualified; dynamic segmented reduction and composed uint32 reduce-by-key are physically qualified. FP32 sum, dot product, segmented sum and reduce-by-key are physically qualified. Resident indexed Hookean energy and analytic gradient evaluation are physically qualified on both APIs.
-- Exact finite FP16, BF16 and FP32 dot products with resident FP32 rounding. Exact compact signed 24-bit and 53-bit significand contractions produce INT64 and 128-bit results respectively; explicit limb32 or native INT64 execution uses no global scratch. See [numerical research results](research/experiments/results/gpu-arithmetic.md) for measured strategy tradeoffs.
 
-The reference implementation runs on the host. The host reference and device kernels are qualified separately. Initial FP32 contraction qualification passed on the Radeon 8060S using both GPU APIs; see [GPU qualification results](docs/gpu-qualification.md). General numerical compiler lowering is not implemented.
+### Native GPU libraries
+
+| Area | Operations |
+|---|---|
+| Representation | Full-range FP16/BF16 encoding conversion |
+| Parallel primitives | uint32 exclusive and segmented scans, device totals, stable compaction, bounded-key histograms, run encoding; uint32 and FP32 hierarchical, segmented and dynamic segmented reductions and reduce-by-key |
+| Ordering | Stable uint32 key/payload comparison-network and radix sorting |
+| Dense algebra | FP32 GEMM, GEMV, vector arithmetic, sum, dot, matrix sums; bit-preserving pitched copy and transpose |
+| Sparse algebra | Resident COO-to-CSR construction, CSR transpose, SpMV and SpMM |
+| Solvers | CG, Jacobi PCG, Cholesky factorization and triangular solves |
+| Numerical compositions | Row normalization, bias/activation, residual addition, CSR neighbor mean, masked RMS, history features, column pooling, adaptive step scaling, resident graph optimization and indexed Hookean energy with analytic gradients |
+| Execution | Persistent buffers, explicit placement and transfers, pipeline-specific bindings, batched and device-generated indirect dispatch |
+
+Exact finite FP16, BF16 and FP32 dot products support resident FP32 rounding. Exact compact signed 24-bit and 53-bit significand contractions produce INT64 and 128-bit results respectively, using explicit limb32 or native INT64 execution without global scratch. See [numerical research results](research/experiments/results/gpu-arithmetic.md).
+
+The host reference and device implementations are qualified independently. Physical qualification of established kernels and composed workloads on both GPU APIs uses the Radeon 8060S; see [GPU qualification results](docs/gpu-qualification.md) for tested cases, numerical bounds and limitations. General numerical compiler lowering is not implemented.
 
 ## Build and qualify
 
@@ -54,7 +70,9 @@ cmake -S . -B build-d3d12 -A x64 -DBUILD_TESTING=OFF -DMATHURGY_D3D12=ON
 cmake --build build-d3d12 --config Release --target mathurgy-d3d12 --parallel
 ```
 
-The D3D12 build does not require the Vulkan SDK. The default DXIL profile is Shader Model 6.6. Shader Model 6.4 can be selected with `-DMATHURGY_DXIL_PROFILE=sm_6_4` in a separate build directory for compatibility qualification; it is not yet a qualified minimum. Select `MATHURGY_VK=ON` instead for a Vulkan-only library build (Vulkan 1.4 SDK required; runtime requires Vulkan 1.3 with VK_KHR_push_descriptor or Vulkan 1.4). Both options may be enabled. With `MATHURGY_GPU_QUALIFICATION=ON`, the backend options default to ON on a fresh configuration; only selected backends build qualification executables.
+The D3D12 build does not require the Vulkan SDK. The default DXIL profile is Shader Model 6.6; `-DMATHURGY_DXIL_PROFILE=sm_6_4` selects a compatibility experiment, not a qualified minimum.
+
+Select `MATHURGY_VK=ON` for Vulkan (Vulkan 1.4 SDK; runtime Vulkan 1.3 with VK_KHR_push_descriptor or Vulkan 1.4). Both backends may be enabled. On a fresh configuration, `MATHURGY_GPU_QUALIFICATION=ON` defaults both backend options to ON; only selected backends build qualification executables.
 
 For a source-tree CMake consumer, set the desired options before `add_subdirectory` and link `mathurgy-d3d12` or `mathurgy-vk`. Each library builds its corresponding shader artifacts in its binary directory's `shaders` subdirectory. Deploy the required artifacts alongside the application and supply that directory at pipeline creation:
 
@@ -84,7 +102,9 @@ find_package(mathurgy CONFIG REQUIRED COMPONENTS d3d12)
 target_link_libraries(my_application PRIVATE mathurgy::d3d12)
 ```
 
-Set `CMAKE_PREFIX_PATH` to the installation prefix. Request `vk` instead for that backend, or both when needed. The core and AIE interface targets are available independently; a core-only or D3D12-only consumer does not discover Vulkan, even when the package includes Vulkan. A Vulkan consumer needs the Vulkan loader development files for linking. The installation exposes `mathurgy_SHADER_DIR` when a GPU component is requested. It contains precompiled numerical artifacts, not qualification controls. Use this directory during development or deploy the required artifacts with the application and pass their directory when creating pipelines. No shader compiler is needed by the installed consumer.
+Set `CMAKE_PREFIX_PATH` to the installation prefix and request `d3d12`, `vk`, or both. Core and AIE interface targets are independently available. Core-only and D3D12-only consumers do not discover Vulkan; Vulkan consumers require loader development files for linking.
+
+`mathurgy_SHADER_DIR` points to installed precompiled GPU artifacts. Deploy the required artifacts alongside the application and pass their directory at pipeline creation. Installed consumers do not need a shader compiler.
 
 The independent consumer fixture builds against the installation rather than the source tree and exercises dependent contraction/reduction, exact significand contraction and resident CG:
 
@@ -96,7 +116,20 @@ cmake --build build-consumer --config Release --parallel
 ctest --test-dir build-consumer -C Release --output-on-failure
 ```
 
-Select `vk` or `core` with a separate consumer build directory to exercise those components. Contiguous typed views borrow existing allocations and expose logical subranges for GEMM, native dispatch and partial copies. Explicit `gpu::memory::host_visible` allocations support scoped native CPU mappings (`buffer.map<gpu::host_access::write>(offset, bytes)`, `read` or `read_write`). Complete host access before recording. After the last GPU write, call `device.publish_host(buffer)` and complete submission before mapping for CPU access. The allocation requires compatible native memory properties and fails if unavailable. Vulkan requires host-visible coherent memory; use its capability report and the buffer's `memory_type_index()` to inspect actual locality and CPU caching. Ordinary device memory remains independently selectable. Vulkan accepts an optional exact native memory-type index at allocation; unspecified readback placement prefers host-cached compatible memory. D3D12 exposes `allocate_host_visible(bytes, host_cache::write_back)` and `host_cache::write_combine` for explicit L0 cache selection. Unsupported requests fail at native allocation; no substitution occurs. Both native devices accept an adapter index and optional in-flight recording context count. Vulkan uses push descriptors and push constants; neither backend requires an application-provided dispatch or descriptor budget. The default is one context; request more at device creation for overlapping CPU recording and GPU execution. `submit_async()` returns a queue-local submission number, `ready(number)` polls completion, and `wait(number)` waits explicitly. `try_begin()` returns false when all contexts are occupied; `begin()` reports exhaustion as an error, never a hidden wait. `submit()` remains the blocking convenience. Retain allocations and pipelines and avoid conflicting host access until the corresponding submissions complete. Optional `gpu::workspace_pool` constructs a fixed number of caller-defined workspaces (individual buffers or compound numerical scratch) once. `try_acquire()` borrows available storage without waiting or allocating; `retire(workspace, submission)` returns it for reuse after its last dependent submission. Supply zero only when there are no recorded or outstanding uses. Persistent allocations need no pool. The shared `row_major_layout` describes logical rows, columns and row pitch independently of the execution target. GPU matrix views use it for bit-preserving 32-bit strided copy and tiled transpose, and direct FP32 row reduction. Padding remains untouched; no contiguous temporary is required. Native `device.allocate_group(sizes)` creates independently bindable device buffers in one native allocation. Each buffer retains the shared heap lifetime; buffers occupy disjoint native-aligned ranges and use ordinary resource synchronization. No pool, aliasing or per-dispatch reference counting is involved. FP32 `gpu::axpby` and `gpu::axpby_inplace` accept typed vector views and either immediate coefficients or single-element device views. Resident dot products and reductions can feed vector updates directly; in-place updates need no temporary vector. The initial unpreconditioned FP32 CSR conjugate-gradient recurrence keeps solution, search direction, residual and coefficients resident. Callers record initialization and bounded iteration batches, then inspect the resident iteration state after completion. Terminal convergence or breakdown preserves the solution and disables subsequent numerical dispatches within the recorded iteration budget. Convergence refers to the recursive residual. An explicit resident recomputation of the squared FP32 residual is available without restarting the recurrence; this is a diagnostic, not residual certification. Additional strided operators and multiple native queues are subsequent integration work.
+Select `vk` or `core` in a separate consumer build directory.
+
+### Execution and memory
+
+- **Placement:** Device, staging and host-visible allocations are explicit. Vulkan accepts a native memory-type index and exposes the chosen index via `memory_type_index()`; unspecified readback placement prefers compatible host-cached memory. D3D12 supports explicit L0 write-back and write-combine allocation via `allocate_host_visible`. Unsupported explicit requests fail without substitution.
+- **Host access:** Scoped native mappings require compatible memory (host-visible coherent memory on Vulkan). Complete host access before recording; call `device.publish_host(buffer)` after the last GPU write and complete submission before CPU access.
+- **Recording:** Devices accept an adapter index and in-flight context count (default one). Vulkan uses push descriptors and push constants; no application-supplied dispatch or descriptor budget is needed.
+- **Completion:** `submit_async()` returns a queue-local submission number; `ready(number)` polls and `wait(number)` waits. `try_begin()` reports exhaustion without waiting; `begin()` fails. `submit()` is the blocking convenience. Retain allocations and pipelines until completion.
+- **Scratch:** `gpu::workspace_pool` preallocates caller-defined workspaces. `try_acquire()` never allocates or waits; `retire(workspace, submission)` releases storage after its last dependent submission (zero only if no recorded or outstanding uses exist). Persistent storage needs no pool.
+- **Grouped allocation:** `device.allocate_group(sizes)` creates independently bindable buffers in disjoint native-aligned ranges of one shared allocation, with ordinary resource synchronization.
+
+### Typed storage and views
+
+The shared `row_major_layout` describes rows, columns and pitch. Views support bit-preserving strided copy and tiled transpose, direct FP32 sums and contractions without contiguous temporaries. FP32 `axpby` and `axpby_inplace` accept immediate or resident scalar coefficients; resident reductions can feed vector updates directly.
 
 Typed GPU storage is available in `<mathurgy/gpu/storage.hpp>`. Allocation sizes, views and host transfers use elements rather than bytes; placement and submission remain explicit.
 
@@ -161,7 +194,11 @@ solver.record_residual_sq(b, norm_squared);
 device.submit();
 ```
 
-The collection owns the recurrence pipelines; multiple solvers and other operations can share them. Dense matrices use a pitched matrix view and the `gemv_fp32` pipeline instead. Optional Jacobi preconditioning borrows a resident positive inverse diagonal and the `pcg_init`, `pcg_control` and `pcg_update` pipelines. For short CSR rows, supply the `csr_cg_scalar` pipeline and select `gpu::csr_row_lanes::scalar` as the solver's optional schedule argument. Wider CSR rows use `csr_spmv` with `eight`, `thirty_two` or `workgroup` (default). The Jacobi preconditioner argument follows the schedule. The caller retains the collection, borrowed pipelines, buffers and solver through completion. See the installed consumer fixture for upload, readback and convergence checks.
+The collection owns the recurrence pipelines, which multiple solvers can share. Convergence uses the recursive residual; explicit recomputation is a diagnostic, not residual certification. Terminal convergence or breakdown preserves the solution and disables subsequent numerical dispatches.
+
+Dense matrices use a pitched matrix view and the `gemv_fp32` pipeline instead. Optional Jacobi preconditioning borrows a resident positive inverse diagonal and the `pcg_init`, `pcg_control` and `pcg_update` pipelines. For short CSR rows, supply the `csr_cg_scalar` pipeline and select `gpu::csr_row_lanes::scalar` as the solver's optional schedule argument. Wider CSR rows use `csr_spmv` with `eight`, `thirty_two` or `workgroup` (default). The Jacobi preconditioner argument follows the schedule.
+
+The caller retains the collection, borrowed pipelines, buffers and solver through completion. See the installed consumer fixture for upload, readback and convergence checks.
 
 The direct solver interface in `mathurgy/gpu/direct_solve.hpp` provides in-place lower Cholesky factorization, repeated SPD solves using the resident factor, and standalone lower/upper triangular solves with optional transposition. Both factor and RHS accept independent row pitches. A resident `uint32_t` status reports the first invalid pivot; `gpu::no_invalid_pivot` denotes success. Failed factorization does not regularize the input and suppresses subsequent solves using that status.
 
@@ -181,7 +218,9 @@ if ($LASTEXITCODE -ne 0) { throw "GPU build failed" }
 .\build-gpu\Release\mathurgy-qualify-vk.exe build-gpu/shaders 0
 ```
 
-Select the adapter indices reported for the intended physical GPU; the indices are API-specific. Each executable checks all output elements against an independent double-precision reference with exact fixtures and bounded-error cases. Dependent contractions with persistent weights passed on both physical GPU backends. Mixed-pipeline contraction and row normalization also passed on both APIs. The residual graph block, activations and optimizer-specific operators also passed. Three successive complete graph optimizer inferences passed on both physical APIs using deterministic weights. Checkpoint-backed inference passed on both physical APIs with fused epilogues. Specialized three-column and single-row contractions passed physical qualification through 16385 vertices. The dense FP32 contraction uses a 32-by-32 register-blocked output tile on both APIs. Strided operands load along their physical contiguous dimension. Use either executable with `--capabilities <adapter-index>` to inspect native arithmetic and matrix capability exposure. Optional native timestamp profiling measures resident inference separately from host recording and completion. Qualification supports either selected GPU backend or both; the reference-only build has no GPU SDK dependency.
+Select the API-specific adapter indices for the intended physical device. Qualification checks every output against independent references, using exact fixtures and bounded-error cases. See [GPU qualification results](docs/gpu-qualification.md) for numerical and performance evidence, including dependent contractions, graph operators, checkpoint inference and narrow contractions.
+
+Use `--capabilities <adapter-index>` to inspect arithmetic and matrix capabilities. Optional native timestamps separate GPU execution from host recording and completion. A reference-only build has no GPU SDK dependency.
 
 To qualify checkpoint-backed inference, export a CPU reference trajectory with the optional PyTorch tool. See [checkpoint qualification](docs/checkpoint-qualification.md). Native execution does not require Python.
 
@@ -200,7 +239,15 @@ foreach ($shader in @("cooperative_fp16", "cooperative_fp16_reference", "coopera
 .\build-gpu\Release\mathurgy-qualify-vk.exe --matrix-packed build-gpu/shaders 0
 ```
 
-This experiment requires the detected FP16/FP32 cooperative matrix configuration and explicitly enables its device features. It compares exact contractions of representable FP16 values with equivalent FP32 contractions, including resident execution timings. It excludes input conversion and upload, and does not change the optimizer precision contract. The experiment uses Slang and an independent GLSL control compiled with glslang from the Vulkan SDK. The exact diagnostic contract failed on the physical adapter. Use `--matrix-bounded` in place of `--matrix` to explicitly test a separate FP32-style componentwise error envelope before timing. Exact discrepancies are still reported; the exact contract remains unchanged. Bounded cooperative execution passed on the physical adapter; exact floating-point execution remains unqualified. The separate signed INT8/INT32 experiment passed exact integer qualification. Both matrix experiments also compare a register-blocked variant on compatible dimensions; both variants passed on the physical adapter. The resident packing and cropping experiment exercises arbitrary logical extents with explicit FP16 conversion; the initial FP16 resident conversion path passed on Vulkan. Full-range FP16/BF16 packing and unpacking use integer encodings and passed physical qualification on both APIs.
+The experiment explicitly enables the detected FP16/FP32 cooperative matrix configuration. Resident contraction timing excludes conversion and upload; it does not change the optimizer precision contract.
+
+Physical results:
+
+- FP16/FP32 cooperative contraction passed the bounded-error contract (`--matrix-bounded`), but not the exact contract (`--matrix`). Both Slang and independent GLSL controls are included.
+- Signed INT8/INT32 contraction and the register-blocked variants passed their respective exact or bounded contracts.
+- Resident packing/cropping with arbitrary logical extents passed on Vulkan. Integer-based full-range FP16/BF16 encoding conversion passed on both APIs.
+
+See the [qualification results](docs/gpu-qualification.md) for bounds and measurements.
 
 ## Physical AIE qualification
 
@@ -226,6 +273,17 @@ python tools/benchmark_gpu.py --experiment foundation --backend both --runs 3
 
 Select `--suite vector`, `ordering`, `gemm`, `gemv`, `sparse`, `iterative` or `direct` to run only that workload group; the default `all` retains the complete matrix. Add `--baseline <evidence-directory>` to compare matching workloads with a successful previous foundation campaign. Comparison CSVs include queue and host wall speedups, recording times and completed iteration ranges. Configuration and capability reports must match; identical reports do not establish identical clocks or system load.
 
-The resident benchmark covers FP32 vector combinations, dots, exclusive scans, bounded and full-width radix sorts, GEMM, GEMV in both orientations, all four CSR SpMV schedules, CSR SpMM, CG/PCG, Cholesky factorization and repeated-factor solves. Every sample checks the numerical output; input preparation, allocation and validation are outside the measured interval. The CSV separates native GPU queue time, CPU recording, submission/completion and total host wall time. Raw logs, capability reports and per-run/aggregate summaries are retained under `build-evidence`. The `variant` field identifies radix key width, GEMV transpose (0 or 1), or SpMV lanes per row. For standalone CSR contractions, `inner` is the number of stored entries per row. CG/PCG uses initialization and a fixed 32-step recording budget (the `inner` field); `variant` selects dense (0) or CSR lanes per row. Actual completed iterations are recorded separately; terminal packets are included in the measured batch. Cholesky factorization and solves use separate timings with the factor retained for subsequent right-hand sides.
+Every sample checks numerical output. Preparation, allocation and validation are outside the measured interval. CSVs separate GPU queue execution, CPU recording, submission/completion and wall time; raw evidence and summaries are retained under `build-evidence`.
 
-The separate `--suite iterative-phases` measures initialization, one active iteration and 32 terminal iteration slots independently for the same CG/PCG configurations. Preparation and observation are outside the measured interval. The phase samples validate the zero initial solution and residual, the first iteration against an independent reference, or exact preservation of the converged solution and public state. The iteration field reports iterations completed during the measured phase (0, 1 or 0 respectively). This suite is excluded from `all` to retain compatibility with the foundation baseline.
+| Suite | Workloads |
+|---|---|
+| `vector` | FP32 vector combinations and dots |
+| `ordering` | Exclusive scan and bounded/full-width radix sort |
+| `gemm`, `gemv` | Dense contractions, including both GEMV orientations |
+| `sparse` | All four CSR SpMV schedules and CSR SpMM |
+| `iterative` | CG/PCG initialization plus 32 recorded steps |
+| `direct` | Cholesky factorization and repeated-factor solves, timed separately |
+
+The CSV `variant` identifies radix key width, GEMV orientation (0/1), CSR lanes per row or dense CG/PCG (0). For CSR contractions, `inner` is stored entries per row; for CG/PCG it is the recording budget. Completed iterations are reported separately from terminal slots.
+
+The separate `iterative-phases` suite measures initialization, one active iteration and 32 terminal slots independently. Each phase validates the initial state, the first iteration against an independent reference, or exact preservation of terminal state and solution. The iteration field counts completed iterations in the measured interval. This suite is excluded from `all` to preserve baseline compatibility.

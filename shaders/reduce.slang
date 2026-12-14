@@ -74,12 +74,14 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
         }
         partial[lane.x] = column_sum;
         GroupMemoryBarrierWithGroupSync();
-        if (lane.x < 32)
-            partial[lane.x] = (partial[lane.x] + partial[lane.x + 64]) +
-                              (partial[lane.x + 32] + partial[lane.x + 96]);
-        GroupMemoryBarrierWithGroupSync();
         if (lane.x < 16 && output < count)
-            output_values[output_base + output] = partial[lane.x] + partial[lane.x + 16];
+        {
+            Value even = (partial[lane.x] + partial[lane.x + 64]) +
+                         (partial[lane.x + 32] + partial[lane.x + 96]);
+            Value odd = (partial[lane.x + 16] + partial[lane.x + 80]) +
+                        (partial[lane.x + 48] + partial[lane.x + 112]);
+            output_values[output_base + output] = even + odd;
+        }
         return;
     }
     uint first = segment * row_stride;
