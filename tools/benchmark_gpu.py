@@ -84,6 +84,12 @@ RESIDENT_SOLVER_CASES = {
     for n in (64, 129, 256) for variant in (0, 1)
 }
 
+PREPARED_SPARSE_CASES = {
+    ("spmv_prepared", n, n, pattern, variant)
+    for n in (1024, 32768, 65535) for pattern in range(4)
+    for variant in (0, 1, 8, 32, 128, 256)
+}
+
 FOUNDATION_SUITES = {
     "all": {case[0] for case in FOUNDATION_CASES},
     "vector": {"axpby", "dot"},
@@ -92,6 +98,7 @@ FOUNDATION_SUITES = {
     "gemv": {"gemv"},
     "sparse": {"spmv", "spmm"},
     "sparse-irregular": {"spmv_irregular"},
+    "prepared-sparse": {"spmv_prepared"},
     "segmented-schedules": {case[0] for case in SEGMENTED_SCHEDULE_CASES},
     "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
@@ -107,7 +114,7 @@ FOUNDATION_SUITES["campaign"] = set.union(*(FOUNDATION_SUITES[suite] for suite i
 
 
 def foundation_cases(suite):
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | FACTOR_SCHEDULE_CASES | RESIDENT_SOLVER_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | FACTOR_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 

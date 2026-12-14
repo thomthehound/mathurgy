@@ -2,6 +2,7 @@
 #include <mathurgy/gpu/storage.hpp>
 #include <mathurgy/gpu/gemm.hpp>
 #include <mathurgy/gpu/csr.hpp>
+#include <mathurgy/gpu/sliced_csr.hpp>
 #include <mathurgy/gpu/reduction.hpp>
 #include <mathurgy/gpu/sort.hpp>
 #include <mathurgy/gpu/conjugate_gradient.hpp>
@@ -605,6 +606,42 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
             });
         }
     }
+    if (suite == "prepared-sparse") {
+        auto sliced=device.create_pipeline(gpu::kernel::csr_spmv_sliced,shaders);
+        auto adaptive=device.create_pipeline(gpu::kernel::csr_spmv_adaptive,shaders);
+        for (unsigned n : {1024u,32768u,65535u}) for (unsigned pattern : {0u,1u,2u,3u}) {
+            std::vector<std::uint32_t> offsets(n+1),indices;
+            std::vector<float> values,x(n),expected(n);
+            for (unsigned i=0;i<n;++i) x[i]=float(int(i%13)-6);
+            for (unsigned row=0;row<n;++row) {
+                const unsigned width=pattern==0 ? 3u : pattern==1 ? 17u :
+                    pattern==2 ? row%9 : row%127==0 ? 129u : row%9;
+                for (unsigned j=0;j<width;++j) {
+                    const auto col=(row*17u+j*31u)%n;
+                    const float v=float(int((row+j)%7)-3);
+                    indices.push_back(col); values.push_back(v); expected[row]+=v*x[col];
+                }
+                offsets[row+1]=static_cast<unsigned>(indices.size());
+            }
+            auto o=foundation_upload(device,offsets),i=foundation_upload(device,indices);
+            auto v=foundation_upload(device,values),dx=foundation_upload(device,x);
+            auto dy=gpu::allocate<float>(device,n,memory::device);
+            const gpu::csr_view csr(n,o.view(),i.view(),v.view());
+            const gpu::sliced_csr_data data(n,n,offsets,indices,values);
+            gpu::sliced_csr_storage staging(device,data,gpu::memory::upload), prepared(device,data,gpu::memory::device);
+            device.begin(); prepared.record_copy_from(device,staging); device.submit();
+            for (auto schedule : {gpu::csr_row_lanes::scalar,gpu::csr_row_lanes::eight,gpu::csr_row_lanes::thirty_two,gpu::csr_row_lanes::workgroup})
+                foundation_exact(device,fill,"spmv_prepared",n,n,pattern,static_cast<unsigned>(schedule),dy,expected,[&] {
+                    gpu::spmv(device,spmv,fill,csr,dx.view(),dy.view(),nullptr,schedule);
+                });
+            foundation_exact(device,fill,"spmv_prepared",n,n,pattern,0,dy,expected,[&] {
+                prepared.record_spmv(device,sliced,fill,dx.view(),dy.view());
+            });
+            foundation_exact(device,fill,"spmv_prepared",n,n,pattern,256,dy,expected,[&] {
+                gpu::spmv_adaptive(device,adaptive,fill,csr,dx.view(),dy.view());
+            });
+        }
+    }
     if (suite == "sparse-irregular") {
         auto adaptive = device.create_pipeline(gpu::kernel::csr_spmv_adaptive,shaders);
         for (unsigned n : {32768u,65535u}) for (unsigned pattern : {0u,1u,2u}) {
@@ -642,9 +679,9 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
 }
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,15> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse",
+    constexpr std::array<std::string_view,16> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
-        "contraction-schedules", "factor-schedules", "resident-solvers", "campaign"};
+        "contraction-schedules", "factor-schedules", "resident-solvers", "prepared-sparse", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)

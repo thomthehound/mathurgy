@@ -180,6 +180,7 @@ int main(int argc, char** argv) {
         auto cg = gpu::make_cg_pipelines(device, shaders, fill);
         auto spmv = device.create_pipeline(gpu::kernel::csr_spmv, shaders);
         qualify_sparse(device, iota, network, rank, scan, scan_add, scatter, offsets_kernel, gather, spmv, fill);
+        qualify_sliced_csr(device, shaders, fill);
         auto transpose_rows = device.create_pipeline(gpu::kernel::csr_transpose_rows, shaders);
         qualify_csr_transpose(device,iota,network,rank,scan,scan_add,scatter,offsets_kernel,transpose_rows,gather,spmv,fill);
         auto segmented_scan = device.create_pipeline(gpu::kernel::segmented_scan_uint, shaders);
