@@ -482,8 +482,138 @@ void qualify_real_fourier(Device& device, const std::filesystem::path& shaders) 
     }
 }
 
+// Two-dimensional axis composition with a transposed resident spectrum.
+// The inverse consumes that layout directly. Real packing applies only
+// to the contiguous signal axis, before the other complex transform.
+template<class T, class Device>
+void qualify_fourier_2d(Device& device, const std::filesystem::path& shaders) {
+    using gpu::memory;
+    constexpr bool real=std::is_same_v<T,float>;
+    constexpr unsigned batches=3;
+    constexpr complex32 guard{-12345.f,98765.f};
+    const T signal_guard=[] {
+        if constexpr (real) return -12345.f;
+        else return complex32{-12345.f,98765.f};
+    }();
+    const auto wide=[](auto z) -> std::complex<double> {
+        if constexpr (std::is_same_v<decltype(z),complex32>) return {z.real,z.imag};
+        else return {double(z),0.0};
+    };
+    const auto start=std::max<std::size_t>(1,device.storage_alignment()/sizeof(T));
+    const auto cs=std::max<std::size_t>(1,device.storage_alignment()/sizeof(complex32));
+    auto mixed=device.create_pipeline(gpu::kernel::fft_mixed,shaders);
+    auto transpose=device.create_pipeline(gpu::kernel::matrix_transpose_64,shaders);
+    auto rfft=device.create_pipeline(gpu::kernel::fft_real_forward,shaders);
+    auto irfft=device.create_pipeline(gpu::kernel::fft_real_inverse,shaders);
+    constexpr auto fwd=fft_direction::forward, inv=fft_direction::inverse;
+    constexpr auto none=fft_normalization::none, normalized=fft_normalization::by_length;
+    for (const auto shape:{row_major_layout{3,5},row_major_layout{8,12},row_major_layout{25,60},
+                           row_major_layout{27,32},row_major_layout{32,16}}) {
+        const auto rows=static_cast<unsigned>(shape.rows), cols=static_cast<unsigned>(shape.cols);
+        const unsigned bins=real?cols/2+1:cols;
+        const row_major_layout signal{batches*rows,cols,cols+3};
+        const row_major_layout spectrum{batches*bins,rows,rows+5};
+        const row_major_layout a{batches*rows,bins}, b{batches*bins,rows};
+        const mixed_radix_fft_plan px(cols), py(rows);
+        const real_fft_plan pr(cols);
+        const auto rx=px.coefficients(), ry=py.coefficients();
+        std::vector<T> input(start+signal.span_size()+3,signal_guard), seed(input.size(),signal_guard);
+        std::vector<complex32> spectral_seed(cs+spectrum.span_size()+3,guard), expected=spectral_seed;
+        for (unsigned batch=0;batch<batches;++batch) {
+            const unsigned ys[]{0,rows/2,rows-1}, xs[]{0,cols/3,cols-1};
+            const complex32 amplitudes[]{{1.f+float(batch)/4.f,real?0.f:0.25f},
+                                         {-0.5f,real?0.f:-0.125f},{0.125f,real?0.f:0.5f}};
+            for (unsigned y=0;y<rows;++y)
+                for (unsigned x=0;x<cols;++x)
+                    input[start+(batch*rows+y)*signal.row_stride+x]=T{};
+            for (unsigned j=0;j<3;++j) {
+                const auto i=start+(batch*rows+ys[j])*signal.row_stride+xs[j];
+                if constexpr (real) input[i]=amplitudes[j].real;
+                else input[i]=amplitudes[j];
+            }
+            for (unsigned k=0;k<bins;++k)
+                for (unsigned l=0;l<rows;++l) {
+                    std::complex<double> z{};
+                    for (unsigned j=0;j<3;++j) {
+                        const double phase=-2*std::numbers::pi_v<double>*
+                            (double(xs[j])*k/cols+double(ys[j])*l/rows);
+                        z+=wide(amplitudes[j])*std::complex<double>(std::cos(phase),std::sin(phase));
+                    }
+                    expected[cs+(batch*bins+k)*spectrum.row_stride+l]={float(z.real()),float(z.imag())};
+                }
+        }
+        auto hx=gpu::allocate<T>(device,input.size(),memory::upload);
+        auto hz=gpu::allocate<T>(device,seed.size(),memory::upload);
+        auto hs=gpu::allocate<complex32>(device,spectral_seed.size(),memory::upload);
+        auto he=gpu::allocate<complex32>(device,expected.size(),memory::upload);
+        auto hcx=gpu::allocate<complex32>(device,rx.size(),memory::upload);
+        auto hcy=gpu::allocate<complex32>(device,ry.size(),memory::upload);
+        auto dx=gpu::allocate<T>(device,input.size(),memory::device);
+        auto dz=gpu::allocate<T>(device,seed.size(),memory::device);
+        auto ds=gpu::allocate<complex32>(device,expected.size(),memory::device);
+        auto dcx=gpu::allocate<complex32>(device,rx.size(),memory::device);
+        auto dcy=gpu::allocate<complex32>(device,ry.size(),memory::device);
+        auto da=gpu::allocate<complex32>(device,a.span_size(),memory::device);
+        auto db=gpu::allocate<complex32>(device,b.span_size(),memory::device);
+        auto rs=gpu::allocate<complex32>(device,expected.size(),memory::readback);
+        auto rz=gpu::allocate<T>(device,seed.size(),memory::readback);
+        hx.write(input); hz.write(seed); hs.write(spectral_seed); he.write(expected);
+        hcx.write(rx); hcy.write(ry);
+        device.begin();
+        gpu::copy(device,hx.view(),dx.view()); gpu::copy(device,hcx.view(),dcx.view());
+        gpu::copy(device,hcy.view(),dcy.view()); gpu::copy(device,hs.view(),ds.view());
+        if constexpr (real)
+            gpu::rfft_local(device,rfft,pr,dcx.view(),dx.matrix(signal,start),da.matrix(a),none);
+        else
+            gpu::fft_local(device,mixed,px,dcx.view(),dx.matrix(signal,start),da.matrix(a),fwd,none);
+        gpu::transpose_matrices_64(device,transpose,da.matrix(a),db.matrix(b),batches);
+        gpu::fft_local(device,mixed,py,dcy.view(),db.matrix(b),ds.matrix(spectrum,cs),fwd,none);
+        gpu::copy(device,ds.view(),rs.view());
+        device.submit();
+        std::vector<complex32> actual(expected.size());
+        rs.read(actual);
+        for (unsigned batch=0;batch<batches;++batch)
+            for (unsigned k=0;k<bins;++k)
+                for (unsigned l=0;l<rows;++l) {
+                    const auto i=cs+(batch*bins+k)*spectrum.row_stride+l;
+                    const auto err=std::abs(wide(actual[i])-wide(expected[i]));
+                    if (!std::isfinite(err) || err>5e-5)
+                        throw std::runtime_error("2D Fourier spectrum mismatch");
+                    actual[i]=guard;
+                }
+        if (actual!=spectral_seed) throw std::runtime_error("2D Fourier spectrum guard modified");
+        // Independent host spectrum, not the output of the tested forward.
+        device.begin();
+        gpu::copy(device,he.view(),ds.view()); gpu::copy(device,hz.view(),dz.view());
+        gpu::fft_local(device,mixed,py,dcy.view(),ds.matrix(spectrum,cs),db.matrix(b),inv,normalized);
+        gpu::transpose_matrices_64(device,transpose,db.matrix(b),da.matrix(a),batches);
+        if constexpr (real)
+            gpu::irfft_local(device,irfft,pr,dcx.view(),da.matrix(a),dz.matrix(signal,start),normalized);
+        else
+            gpu::fft_local(device,mixed,px,dcx.view(),da.matrix(a),dz.matrix(signal,start),inv,normalized);
+        gpu::copy(device,dz.view(),rz.view());
+        device.submit();
+        std::vector<T> result(seed.size());
+        rz.read(result);
+        for (unsigned batch=0;batch<batches;++batch)
+            for (unsigned y=0;y<rows;++y)
+                for (unsigned x=0;x<cols;++x) {
+                    const auto i=start+(batch*rows+y)*signal.row_stride+x;
+                    const auto err=std::abs(wide(result[i])-wide(input[i]));
+                    if (!std::isfinite(err) || err>5e-5)
+                        throw std::runtime_error("2D Fourier independent inverse mismatch");
+                    result[i]=signal_guard;
+                }
+        if (result!=seed) throw std::runtime_error("2D Fourier signal guard modified");
+        std::cout << (real?"Real":"Complex") << " 2D FFT: " << rows << " x " << cols
+                  << " x " << batches << ", transposed spectrum and independent inverse passed\n";
+    }
+}
+
 template<class Device>
 void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
+    qualify_fourier_2d<complex32>(device,shaders);
+    qualify_fourier_2d<float>(device,shaders);
     qualify_real_fourier(device,shaders);
     using gpu::memory;
     auto local=device.create_pipeline(gpu::kernel::fft_local,shaders);

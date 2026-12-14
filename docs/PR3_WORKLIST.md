@@ -34,13 +34,14 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Measure same-length local versus staged radix-2 and tiled staged access.
 - [x] Qualify and measure four-pass fused Bluestein against seven-pass staging.
 - [x] Evaluate tiled fusion and retire the superseded seven-pass Bluestein schedule.
-- [ ] Measure coefficient and convolution-spectrum preparation costs.
+- [x] Measure coefficient and convolution-spectrum preparation costs.
 - [x] Qualify local real transforms with Hermitian half-spectrum storage, half-length complex packing for even smooth lengths, and direct odd smooth transforms.
 - [x] Qualify staged even real transforms using half-length smooth FFTs.
 - [x] Qualify odd staged smooth and real Bluestein transforms with fused Hermitian boundaries.
 - [x] Qualify half-length packed Bluestein with independent and tiled convolution schedules.
-- [ ] Collect matched forward/inverse real-versus-complex and coefficient-preparation performance evidence; prune unjustified schedules.
-- [ ] Compose independent axis transforms for 2D and 3D with explicit striding, transpose and workspace decisions. Include rectangular grids and batches. Avoid materializing intermediate permutations when a profitable native schedule can consume the existing layout.
+- [x] Collect matched forward/inverse real-versus-complex and coefficient-preparation performance evidence; retain justified schedules.
+- [ ] Qualify rectangular batched 2D complex and real axis composition with an explicitly transposed resident spectrum.
+- [ ] Extend to 3D and compare axis striding against materialized transpose schedules. Avoid permutations when a profitable native schedule consumes the existing layout.
 - [ ] Qualify direct DFT agreement, impulse and frequency fixtures, round trip, Parseval, conjugate symmetry, normalization, nontrivial pitches and repeat invocation. Measure coefficient preparation, transform throughput, global passes and workspace.
 - [ ] Resident periodic Poisson solve, with specified mean-zero/nullspace and continuous spectral operator; compare analytic manufactured solution and a separately discretized matrix-free solve when available.
 

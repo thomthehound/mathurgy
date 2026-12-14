@@ -710,3 +710,36 @@ GPU execution (µs), seven-pass / independent four-pass / tiled four-pass:
 Tiled fusion improves 23/37 and 22/37 GPU medians against independent fusion. At 96000 x 8 complete submission falls from 2429.3 to 1939.5 µs on D3D12 and 2967.6 to 2522.8 µs on Vulkan relative to seven-pass staging. The results support improving locality when fusing adjacent operations, without establishing a specific hardware-level cause.
 
 Retain the two fused schedules: independent staging exposes more workgroups and uses 8 KiB shared storage; tiled staging improves access locality at 32 KiB. Local Bluestein remains useful for short batched transforms (512 x 64: 16.16/10.80 µs local versus 41.28/32.48 µs tiled fused). Remove the standalone chirp, spectral-product and truncation kernels and the seven-pass recording path. Preserve their measurements; the resident regression suite contains the 162 remaining configurations. These findings characterize the tested device and workload matrix, not a universal schedule-selection threshold.
+
+### Real Fourier execution and preparation
+
+The real-fourier campaign passed 13 stages, 254 configurations per API and 7620 measured samples. All stderr logs are empty. Raw per-process GPU and complete-submission medians reproduce the summaries. Forward transforms are unnormalized; inverse transforms are length-normalized and consume independently prepared frequency data. Complex baselines already have resident complex input.
+
+For 36 matched smooth real/complex comparisons, the real schedules improve 26/36 and 28/36 GPU medians, with median complex/real speed ratios of 1.125/1.118 (D3D12/Vulkan). Complete-submission ratios are 1.018/1.049. The local even forward reconstruction can offset the arithmetic savings at small populations; the inverse does not require that final pairing. Odd real boundaries reduce external storage without halving the internal transform.
+
+For 40 matched Bluestein boundary comparisons, the best full-length real/complex GPU-time ratios (complex/real) have medians of 1.001/1.009. Boundary specialization alone does not substantially reduce the convolution arithmetic. Large-case improvements are workload-specific.
+
+For 22 matched even-length forward/inverse comparisons, the best packed schedule beats the best full-length real schedule in 21/22 and 22/22 GPU medians, with median speed ratios 1.965/1.712. Complete submission improves 20/22 on both APIs, with median ratios 1.298/1.263. Tiled packing improves 14/22 GPU medians against independent packing on each API; retain both.
+
+Selected single forward transforms, GPU time (µs), full-length real / independent packed / tiled packed:
+
+| Length | D3D12 | Vulkan |
+|---:|---:|---:|
+| 1018 | 6.96 / 7.00 / 7.36 | 7.04 / 6.80 / 7.36 |
+| 131042 | 179.72 / 86.68 / 56.52 | 256.92 / 136.64 / 113.72 |
+| 524286 | 1140.00 / 464.00 / 335.92 | 1519.32 / 622.00 / 465.56 |
+
+At 524286, complete submission falls from 1261.3 to 414.4 µs on D3D12 and from 1629.5 to 533.3 µs on Vulkan. The staged packed forward uses five passes instead of four, but half the convolution extent and invocation scratch. At 1018 x 1 the schedules are close, and full-length staging remains competitive. Keep the full-length real boundary variants for arbitrary odd lengths and the small-population comparison; there is no distinct even-only full-length implementation to remove. The local packed schedule also wins where staging overhead dominates. No universal selection threshold follows from these measurements.
+
+Preparation wall time (ms), excluding allocation, pipeline creation and verification:
+
+| Preparation | D3D12 | Vulkan |
+|---|---:|---:|
+| Full roots 65536 | 0.413 | 0.338 |
+| Full roots 192000 | 1.118 | 1.150 |
+| Full Bluestein 131042 | 3.751 | 3.713 |
+| Packed Bluestein 131042 | 2.283 | 2.294 |
+| Full Bluestein 524286 | 13.767 | 14.056 |
+| Packed Bluestein 524286 | 9.656 | 9.678 |
+
+At 524286 the packed preparation recording medians are 8.350/8.350 ms; GPU medians are 1.069/1.109 ms. Host generation and upload-memory writes dominate this timing boundary. Preparation costs about 23/18 times the corresponding tiled packed forward submission, so preparation must be reusable independently of invocation storage. This ratio expresses relative cost, not a break-even count against an alternative. Packed preparation is already cheaper than full preparation at this length. Retain explicit coefficient ownership and schedule selection; do not regenerate coefficients during resident execution. Host generation optimization is a separate measured opportunity, not a prerequisite for multidimensional composition.
