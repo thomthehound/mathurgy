@@ -8,7 +8,7 @@ namespace mathurgy {
 // Row-major logical shape with a row pitch in elements, not bytes.
 // The backing span includes inter-row padding but not trailing row padding.
 struct row_major_layout {
-    std::size_t rows, cols, row_stride;
+    std::size_t rows, cols, row_stride = cols;
 
     constexpr std::size_t span_size() const {
         if (!rows || !cols) return 0;

@@ -57,7 +57,10 @@ void qualify_views(Device& device, Pipeline& contraction, Pipeline& reduce) {
         device.copy(gpu::view<float>(source, 0, a.size()).bytes(), av.bytes());
         device.copy(gpu::view<float>(source, a.size(), b.size()).bytes(), bv.bytes());
         device.copy(gpu::buffer_range(source, 0, 0), empty.bytes());
-        gpu::gemm(device, contraction, d, av, bv, cv);
+        gpu::gemm(device, contraction,
+            gpu::matrix<float>(arena, {d.rows, d.inner}, a_start),
+            gpu::matrix<float>(arena, {d.inner, d.cols}, b_start),
+            gpu::matrix<float>(result, {d.rows, d.cols}, c_start));
         const auto reads = std::array{cv.bytes()};
         const auto writes = std::array{total.bytes()};
         device.dispatch(reduce, {1}, reads, writes, {d.rows * d.cols, 256, 0, 0});
@@ -73,6 +76,20 @@ void qualify_views(Device& device, Pipeline& contraction, Pipeline& reduce) {
     try { (void)av.subview(av.size(), 1); }
     catch (const std::out_of_range&) { rejected = true; }
     if (!rejected) throw std::runtime_error("out-of-range typed subview accepted");
+    // Equal element counts do not imply compatible matrix shapes.
+    const auto ma = gpu::matrix<float>(arena, {d.rows, d.inner}, a_start);
+    const auto mb = gpu::matrix<float>(arena, {d.inner, d.cols}, b_start);
+    const auto mc = gpu::matrix<float>(result, {d.rows, d.cols}, c_start);
+    rejected = false;
+    try { gpu::gemm(device, contraction, ma,
+              gpu::matrix<float>(arena, {d.cols, d.inner}, b_start), mc); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    if (!rejected) throw std::runtime_error("incompatible GEMM shape accepted");
+    rejected = false;
+    try { gpu::gemm(device, contraction,
+              gpu::matrix<float>(arena, {d.rows, d.inner, d.inner + 1}, a_start), mb, mc); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    if (!rejected) throw std::runtime_error("pitched GEMM input accepted");
     std::cout << "Resident typed views: partial copies, shared input allocation, dependent GEMM/reduction, exact guards\n";
 }
 }

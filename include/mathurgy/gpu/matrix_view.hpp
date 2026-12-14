@@ -13,7 +13,7 @@ class matrix_view {
     row_major_layout shape;
 
 public:
-    matrix_view(Buffer& allocation, std::size_t first, row_major_layout layout)
+    matrix_view(Buffer& allocation, row_major_layout layout, std::size_t first = 0)
         : storage(allocation, first, layout.span_size()), shape(layout) {}
 
     row_major_layout layout() const noexcept { return shape; }
@@ -21,8 +21,8 @@ public:
 };
 
 template<class T, class Buffer>
-matrix_view<T, Buffer> matrix(Buffer& allocation, std::size_t first, row_major_layout layout) {
-    return {allocation, first, layout};
+matrix_view<T, Buffer> matrix(Buffer& allocation, row_major_layout layout, std::size_t first = 0) {
+    return {allocation, layout, first};
 }
 
 // The shader consumes 32-bit element indices. The logical shape and pitch

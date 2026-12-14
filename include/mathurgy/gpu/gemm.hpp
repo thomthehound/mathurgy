@@ -1,7 +1,7 @@
 #pragma once
 #include <mathurgy/gpu/runtime.hpp>
 #include <mathurgy/gpu/matrix.hpp>
-#include <mathurgy/gpu/view.hpp>
+#include <mathurgy/gpu/matrix_view.hpp>
 
 namespace mathurgy::gpu {
 struct dimensions {
@@ -23,9 +23,18 @@ void validate_gemm(dimensions d, unsigned tile, const Buffer& a, const Buffer& b
         throw std::invalid_argument("invalid contraction dimensions");
 }
 
+// Compact row-major FP32 contraction, C = A*B. Shape belongs to the views.
+// Pitched matrices require a distinct numerical implementation.
 template<class Device, class Pipeline, class Buffer>
-void gemm(Device& device, Pipeline& pipeline, dimensions d, buffer_view<float, Buffer> a,
-          buffer_view<float, Buffer> b, buffer_view<float, Buffer> c) {
+void gemm(Device& device, Pipeline& pipeline, matrix_view<float, Buffer> a,
+          matrix_view<float, Buffer> b, matrix_view<float, Buffer> c) {
+    const auto al = a.layout(), bl = b.layout(), cl = c.layout();
+    if (al.cols != bl.rows || cl.rows != al.rows || cl.cols != bl.cols ||
+        al.row_stride != al.cols || bl.row_stride != bl.cols || cl.row_stride != cl.cols ||
+        al.rows > UINT32_MAX || al.cols > UINT32_MAX || bl.cols > UINT32_MAX)
+        throw std::invalid_argument("invalid compact GEMM shape");
+    const dimensions d{static_cast<std::uint32_t>(al.rows), static_cast<std::uint32_t>(bl.cols),
+                       static_cast<std::uint32_t>(al.cols)};
     const auto ar = a.bytes(), br = b.bytes(), cr = c.bytes();
     validate_gemm(d, Device::gemm_tile, ar, br, cr);
     const buffer_range<Buffer> reads[]{ar, br}, writes[]{cr};

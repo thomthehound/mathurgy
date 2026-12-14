@@ -61,7 +61,10 @@ int main(int argc, char** argv) {
         device.begin();
         device.copy(ha, da);
         device.copy(hb, db);
-        gpu::gemm(device, gemm, d, da, db, dc);
+        gpu::gemm(device, gemm,
+            gpu::matrix<float>(da, {d.rows, d.inner}),
+            gpu::matrix<float>(db, {d.inner, d.cols}),
+            gpu::matrix<float>(dc, {d.rows, d.cols}));
         sum.record(cg.reduce, dc, total);
         device.copy(dc, read_matrix);
         device.copy(total, read_total);

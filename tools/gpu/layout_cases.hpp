@@ -45,9 +45,9 @@ void qualify_layouts(Device& device, Pipeline& copy, Pipeline& transpose, Pipeli
         auto rb = device.allocate(hb.size(), memory::readback);
         auto rt = device.allocate(ht.size(), memory::readback);
         auto rs = device.allocate(hs.size(), memory::readback);
-        const auto av = gpu::matrix<float>(da, start, a);
-        const auto bv = gpu::matrix<float>(db, start, b);
-        const auto tv = gpu::matrix<float>(dt, start, t);
+        const auto av = gpu::matrix<float>(da, a, start);
+        const auto bv = gpu::matrix<float>(db, b, start);
+        const auto tv = gpu::matrix<float>(dt, t, start);
         const auto sv = gpu::view<float>(ds, start, a.rows);
         device.begin();
         device.copy(ha, da); device.copy(hb, db); device.copy(ht, dt); device.copy(hs, ds);
@@ -56,8 +56,8 @@ void qualify_layouts(Device& device, Pipeline& copy, Pipeline& transpose, Pipeli
         gpu::sum_matrix_rows(device, row_sum, bv, sv);
         // A zero-sized view is valid and produces no dispatch.
         gpu::transform_matrix_32(device, copy, gpu::layout_operation::copy,
-            gpu::matrix<float>(da, start, {0, a.cols, a.row_stride}),
-            gpu::matrix<float>(db, start, {0, b.cols, b.row_stride}));
+            gpu::matrix<float>(da, {0, a.cols, a.row_stride}, start),
+            gpu::matrix<float>(db, {0, b.cols, b.row_stride}, start));
         device.copy(da, ra); device.copy(db, rb); device.copy(dt, rt); device.copy(ds, rs);
         device.submit();
         auto original = input;

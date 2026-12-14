@@ -45,9 +45,9 @@ void qualify_host_visible(Device& device, const std::filesystem::path& shaders) 
         try { (void)a.template map<host_access::read>(a.size(), sizeof(float)); }
         catch (const std::invalid_argument&) { rejected = true; }
         if (!rejected) throw std::runtime_error("out-of-range host mapping accepted");
-        const auto a_view = gpu::view<float>(a, start, size_a);
-        const auto b_view = gpu::view<float>(b, 0, size_b);
-        const auto c_view = gpu::view<float>(c, start, size_c);
+        const auto a_view = gpu::matrix<float>(a, {d.rows, d.inner}, start);
+        const auto b_view = gpu::matrix<float>(b, {d.inner, d.cols});
+        const auto c_view = gpu::matrix<float>(c, {d.rows, d.cols}, start);
         for (unsigned pass = 0; pass < 3; ++pass) {
             for (unsigned i = 0; i < size_a; ++i) av[i] = float(int((i + pass) % 7) - 3);
             for (unsigned i = 0; i < size_b; ++i) bv[i] = float(int((i + 2 * pass) % 11) - 5);
@@ -66,7 +66,7 @@ void qualify_host_visible(Device& device, const std::filesystem::path& shaders) 
                 }
 
             device.begin();
-            gpu::gemm(device, gemm, d, a_view, b_view, c_view);
+            gpu::gemm(device, gemm, a_view, b_view, c_view);
             const auto reads = std::array{c_view.bytes()};
             const auto writes = std::array{gpu::buffer_range(total)};
             device.dispatch(reduce, {1}, reads, writes, {size_c, 256, 0, 0});
