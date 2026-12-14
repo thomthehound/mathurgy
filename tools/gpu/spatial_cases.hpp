@@ -4,9 +4,130 @@
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
+#include <iterator>
 #include <vector>
 
 namespace mathurgy::qualification {
+
+template<class Device>
+void qualify_quantized_spatial(Device& device,const std::filesystem::path& shaders) {
+    using gpu::memory;
+    using enum field_boundary;
+    auto spatial=device.create_pipeline(gpu::kernel::spatial_contract_i8,shaders);
+    auto quant=device.create_pipeline(gpu::kernel::requantize_i8,shaders);
+    constexpr std::uint32_t guard=0xdeadbeefu;
+    constexpr std::int32_t sentinel=-987654321;
+    const auto start=std::max<std::size_t>(1,device.storage_alignment()/4);
+    const auto put=[](std::vector<std::uint32_t>& data,std::size_t i,std::int32_t v) {
+        const auto shift=unsigned(i%4)*8;
+        data[i/4]=(data[i/4]&~(255u<<shift))|((static_cast<std::uint32_t>(v)&255u)<<shift);
+    };
+    const auto code=[](std::int32_t v,std::uint32_t multiplier,unsigned shift,std::int32_t zero_point) {
+        const auto product=std::int64_t(v)*multiplier;
+        const auto divisor=std::int64_t(1)<<shift;
+        auto q=product/divisor;
+        const auto remainder=std::abs(product%divisor);
+        if (2*remainder>divisor || (2*remainder==divisor && q%2!=0))
+            q+=product<0?-1:1;
+        return static_cast<std::int32_t>(std::clamp(q+zero_point,std::int64_t(-128),std::int64_t(127)));
+    };
+    const auto upload=[&](const auto& values) {
+        using T=typename std::decay_t<decltype(values)>::value_type;
+        auto h=gpu::allocate<T>(device,values.size(),memory::upload);
+        auto d=gpu::allocate<T>(device,values.size(),memory::device);
+        h.write(values);
+        device.begin(); gpu::copy(device,h.view(),d.view()); device.submit();
+        return d;
+    };
+    // Requantization consumes the whole INT32 domain, not only values
+    // produced by spatial contraction.
+    const auto verify_quant=[&](auto& input,field_layout a,const std::vector<std::int32_t>& reference) {
+        const auto [nx,ny,nz]=a.extent;
+        const auto words=(nx+3)/4;
+        const field_layout b{{words,ny,nz},words+3,(words+3)*ny+5};
+        std::vector<std::uint32_t> seed(start+b.span_size()+3,guard);
+        auto h=gpu::allocate<std::uint32_t>(device,seed.size(),memory::upload);
+        auto d=gpu::allocate<std::uint32_t>(device,seed.size(),memory::device);
+        auto r=gpu::allocate<std::uint32_t>(device,seed.size(),memory::readback);
+        h.write(seed);
+        struct scale { std::uint32_t multiplier; unsigned shift; std::int32_t zero_point; };
+        constexpr scale scales[]{{1,1,0},{3,3,-7},{1,24,127},{UINT32_MAX,24,-128},{17,0,13}};
+        for (auto s:scales) {
+            auto expected=seed;
+            for (std::size_t z=0;z<nz;++z) for (std::size_t y=0;y<ny;++y)
+                for (std::size_t w=0;w<words;++w) {
+                    std::uint32_t packed=0;
+                    for (unsigned j=0;j<4;++j) if (4*w+j<nx) {
+                        const auto value=reference[start+z*a.plane_stride+y*a.row_stride+4*w+j];
+                        packed|=(static_cast<std::uint32_t>(code(value,s.multiplier,s.shift,s.zero_point))&255u)<<(8*j);
+                    }
+                    expected[start+z*b.plane_stride+y*b.row_stride+w]=packed;
+                }
+            device.begin(); gpu::copy(device,h.view(),d.view());
+            gpu::requantize_i8(device,quant,gpu::field(input.view(start,a.span_size()),a),
+                gpu::field(d.view(start,b.span_size()),b),s.multiplier,s.shift,s.zero_point);
+            gpu::copy(device,d.view(),r.view()); device.submit();
+            auto actual=seed; r.read(actual);
+            if (actual!=expected) throw std::runtime_error("exact INT8 requantization mismatch");
+        }
+    };
+    {
+        constexpr std::int32_t values[]{INT32_MIN,INT32_MAX,-16777217,16777217,-255,-253,-5,-3,-1,
+            0,1,3,5,253,255,-256,256,127,-128};
+        const field_layout l{{std::size(values),1,1},std::size(values),std::size(values)};
+        std::vector<std::int32_t> reference(start+l.span_size()+3,sentinel);
+        std::copy(std::begin(values),std::end(values),reference.begin()+start);
+        auto input=upload(reference);
+        verify_quant(input,l,reference);
+    }
+    for (unsigned groups:{2u,4u}) {
+        constexpr std::size_t ix=9,iy=5,ic=4,ox=7,oy=6,oc=8,kx=3,ky=2;
+        const gpu::spatial_window window{{3,2},{2,1},{1,2},{2,1},{periodic,zero},groups};
+        const auto inner=ic/groups*kx*ky;
+        const field_layout a{{ix,iy,ic},ix+2,(ix+2)*iy+3},b{{ox,oy,oc},ox+3,(ox+3)*oy+5};
+        const row_major_layout w{oc,inner,inner+1};
+        std::vector<std::uint32_t> source(start+(a.span_size()+3)/4+3,guard),
+                                   weights(start+(w.span_size()+3)/4+3,guard);
+        const auto sample=[](std::size_t x,std::size_t y,std::size_t c) {
+            return int((13*x+71*y+43*c)%256)-128;
+        };
+        const auto weight=[](std::size_t c,std::size_t i) {
+            return int((97*c+31*i)%256)-128;
+        };
+        for (std::size_t c=0;c<ic;++c) for (std::size_t y=0;y<iy;++y)
+            for (std::size_t x=0;x<ix;++x)
+                put(source,4*start+c*a.plane_stride+y*a.row_stride+x,sample(x,y,c));
+        for (std::size_t c=0;c<oc;++c) for (std::size_t i=0;i<inner;++i)
+            put(weights,4*start+c*w.row_stride+i,weight(c,i));
+        std::vector<std::int32_t> seed(start+b.span_size()+3,sentinel),expected=seed;
+        for (std::size_t c=0;c<oc;++c) for (std::size_t y=0;y<oy;++y)
+            for (std::size_t x=0;x<ox;++x) {
+                std::int64_t sum=0;
+                for (std::size_t i=0;i<ic;++i) {
+                    if (i/(ic/groups)!=c/(oc/groups)) continue;
+                    for (std::size_t j=0;j<ky;++j) for (std::size_t k=0;k<kx;++k) {
+                        auto px=std::int64_t(2*x+k)-2,py=std::int64_t(y+2*j)-1;
+                        px=(px%std::int64_t(ix)+std::int64_t(ix))%std::int64_t(ix);
+                        if (py>=0 && py<std::int64_t(iy))
+                            sum+=std::int64_t(sample(std::size_t(px),std::size_t(py),i))*
+                                weight(c,((i%(ic/groups))*ky+j)*kx+k);
+                    }
+                }
+                expected[start+c*b.plane_stride+y*b.row_stride+x]=static_cast<std::int32_t>(sum);
+            }
+        auto da=upload(source),dw=upload(weights);
+        auto db=upload(seed);
+        auto rb=gpu::allocate<std::int32_t>(device,seed.size(),memory::readback);
+        device.begin();
+        gpu::spatial_contract_i8(device,spatial,da.view(start,(a.span_size()+3)/4),a,
+            dw.view(start,(w.span_size()+3)/4),w,gpu::field(db.view(start,b.span_size()),b),window);
+        gpu::copy(device,db.view(),rb.view()); device.submit();
+        auto actual=seed; rb.read(actual);
+        if (actual!=expected) throw std::runtime_error("exact spatial INT8 accumulator mismatch");
+        verify_quant(db,b,expected);
+    }
+    std::cout << "Quantized spatial: exact INT32 accumulation, byte pitches, rounding ties, saturation and guards passed\n";
+}
 
 template<class Device>
 void qualify_spatial(Device& device,const std::filesystem::path& shaders) {
@@ -97,6 +218,7 @@ void qualify_spatial(Device& device,const std::filesystem::path& shaders) {
         }
     }
     std::cout << "Spatial contraction: grouped, depthwise multiplier, pointwise, stride, dilation, boundaries and guards passed\n";
+    qualify_quantized_spatial(device,shaders);
 }
 
 }

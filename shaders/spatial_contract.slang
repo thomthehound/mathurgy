@@ -1,6 +1,17 @@
+#ifdef MATHURGY_SPATIAL_INT8
+[[vk::binding(0, 0)]] StructuredBuffer<uint> source : register(t0);
+[[vk::binding(1, 0)]] StructuredBuffer<uint> weights : register(t1);
+[[vk::binding(2, 0)]] RWStructuredBuffer<int> destination : register(u0);
+
+int unpack_byte(uint word,uint index)
+{
+    return asint(word << (24-8*(index&3u))) >> 24;
+}
+#else
 [[vk::binding(0, 0)]] StructuredBuffer<float> source : register(t0);
 [[vk::binding(1, 0)]] StructuredBuffer<float> weights : register(t1);
 [[vk::binding(2, 0)]] RWStructuredBuffer<float> destination : register(u0);
+#endif
 [[vk::push_constant]] cbuffer Parameters
 {
     uint ix, iy, ox, oy;
@@ -25,7 +36,11 @@ void main(uint3 id : SV_DispatchThreadID)
 {
     if (id.x>=ox || id.y>=oy) return;
     uint first_channel=(id.z/out_group)*in_group;
+#ifdef MATHURGY_SPATIAL_INT8
+    int sum=0;
+#else
     float sum=0.0;
+#endif
     for (uint c=0;c<in_group;++c)
         for (uint y=0;y<ky;++y)
         {
@@ -37,7 +52,14 @@ void main(uint3 id : SV_DispatchThreadID)
             {
                 int px=int(id.x*sx+x*dx)-int(origin_x);
                 if (sample_coordinate(px,ix,periodic&1))
-                    sum+=weights[w+x]*source[base+uint(px)];
+                {
+                    uint a=base+uint(px),b=w+x;
+#ifdef MATHURGY_SPATIAL_INT8
+                    sum+=unpack_byte(source[a>>2],a)*unpack_byte(weights[b>>2],b);
+#else
+                    sum+=weights[b]*source[a];
+#endif
+                }
             }
         }
     destination[id.z*output_plane+id.y*output_row+id.x]=sum;
