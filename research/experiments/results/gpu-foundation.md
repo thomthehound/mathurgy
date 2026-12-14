@@ -116,3 +116,70 @@ The 256-row tiled column reduction was measured against the focused 06:02 founda
 | 2048 × 2048 | Vulkan | 41.28 | 26.28 | 26.08 |
 
 Both passes are included in the timing; the tall case uses 16 KiB of reusable partial storage. Its D3D12 individual samples span 2.08–8.04 microseconds in both campaigns, with an unresolved bimodal distribution. The repeat campaign establishes approximately 11-fold median GPU acceleration on both APIs, with wall-time acceleration of 2.48 and 2.85 respectively. Other GEMV configurations retain their original schedule and comparable GPU timing. The measurements do not establish a general tile-size optimum or automatic strategy-selection threshold.
+
+## Cumulative optimization campaign
+
+The 07:18 campaign completed physical numerical and asynchronous qualification on both APIs, followed by 253 configurations per API, three independent processes and 4,554 validated timed submissions. The same adapter and capability reports matched the 05:32 baseline. Both asynchronous fixtures passed cross-submission dependencies and workspace reuse. No standard-error logs were nonempty. Times below are medians of process medians in microseconds.
+
+| Workload | D3D12 baseline → current | Vulkan baseline → current |
+|---|---:|---:|
+| GEMV transpose, 4096 × 256 | 86.00 → 7.68 | 78.00 → 7.08 |
+| GEMV transpose, 2048 × 2048 | 45.36 → 26.76 | 40.88 → 26.52 |
+| GEMM, 1024³ | 452.64 → 422.48 | 368.52 → 275.48 |
+| SpMM, 1024 rows, 16 RHS, 17 entries/row | 5.04 → 3.92 | 7.92 → 4.28 |
+| Cholesky solve, 1024 rows, 1 RHS | 957.92 → 510.52 | 1107.40 → 520.12 |
+| Cholesky solve, 1024 rows, 32 RHS | 986.00 → 987.08 | 1145.04 → 1145.72 |
+| Cholesky factor, 1024 rows | 1237.96 → 1236.68 | 1319.40 → 1319.32 |
+
+For the narrow 1024-row solve, recording time fell from 62.6 to 16.4 µs on D3D12 and 58.8 to 15.7 µs on Vulkan; wall time fell from 1111.2 to 612.2 and 1236.1 to 590.7 µs. Factorization was unchanged. The tall transposed GEMV again exhibited D3D12 timing variation (process medians 2.12, 7.68, 7.96 µs); the median acceleration is approximately 11-fold on both APIs.
+
+### Schedule comparisons
+
+Paired measurements within the current campaign, GPU time in µs:
+
+| Workload / schedule | D3D12 | Vulkan |
+|---|---:|---:|
+| GEMM 128³, 32 / 64 tile | 6.28 / 13.28 | 6.20 / 11.32 |
+| GEMM 512³, 32 / 64 tile | 65.96 / 60.08 | 104.88 / 68.08 |
+| GEMM 1024³, 32 / 64 tile | 441.20 / 420.64 | 756.84 / 477.96 |
+| Matrix column sum 4096 × 256, direct / split | 86.08 / 7.92 | 78.00 / 6.92 |
+| Matrix column sum 2048², direct / split | 44.80 / 25.04 | 40.92 / 26.20 |
+| Matrix column sum 256 × 4096, direct / split | 6.48 / 7.16 | 6.36 / 6.96 |
+| uint32 sum 8.39M, shared / subgroup | 48.40 / 49.84 | 77.20 / 83.28 |
+| FP32 sum 8.39M, shared / subgroup | 48.00 / 49.84 | 78.04 / 82.24 |
+| FP32 dot 8.39M, shared / subgroup | 285.72 / 284.32 | 274.72 / 275.04 |
+| Exclusive scan 1.05M, shared / subgroup | 29.68 / 41.28 | 42.08 / 64.92 |
+
+The wider GEMM tile is useful for large square contractions but loses on small and narrow shapes. The Vulkan 1024³ paired timings differ substantially from the same shapes in the foundation portion of this campaign; exact acceleration is execution-condition dependent. Split column reductions give consistent gains for tall and square matrices, not for the wide 256 × 4096 case.
+
+The subgroup reduction implementation does not improve bulk throughput on this adapter. The ordered native scan is consistently slower at 1.05M elements despite eliminating workgroup barriers; segmented scan performance was not isolated. These measurements do not support making the new subgroup schedules defaults. Reduced synchronization alone is not evidence of increased throughput.
+
+### Irregular sparse scheduling
+
+65,535 rows, GPU time in µs. The fixed-width column lists the fastest measured fixed-width schedule.
+
+| Distribution | D3D12 adaptive / best fixed | Vulkan adaptive / best fixed |
+|---|---:|---:|
+| Isolated 1024-entry rows | 32.68 / 35.52 (32 lanes) | 47.60 / 64.32 (32 lanes) |
+| Clustered 129-entry rows | 145.20 / 26.76 (32 lanes) | 171.12 / 44.16 (8 lanes) |
+| Alternating empty and 129-entry rows | 119.96 / 85.36 (32 lanes) | 301.44 / 153.08 (32 lanes) |
+
+At 32,768 rows with isolated long rows, adaptive execution takes 13.96 and 23.20 µs versus 21.08 and 37.16 µs for the best fixed-width schedule. Its local serial handling of multiple long rows limits performance on clustered and alternating distributions. It remains a specialized schedule, not a universal replacement.
+
+### Iteration phases
+
+Scalar CSR at 65,535 rows, GPU time in µs:
+
+| Phase | CG D3D12 / Vulkan | PCG D3D12 / Vulkan |
+|---|---:|---:|
+| Initialization | 8.28 / 12.88 | 9.40 / 13.48 |
+| First active step | 12.40 / 17.88 | 13.44 / 19.72 |
+| 32 terminal slots | 83.48 / 87.08 | 83.56 / 87.08 |
+
+The terminal batch completes zero iterations and preserves the solution and public state exactly. CG terminal recording costs 104.4 and 74.4 µs; terminal wall times are 247.8 and 219.9 µs. All foundation CG/PCG iteration counts remain identical to the baseline. Terminal dispatch and recording costs remain a substantial optimization target.
+
+### Regressions and repeatability
+
+The 257-column, 17-entry SpMM case on D3D12 regressed from 15.96 to 21.00 µs, with separated sample ranges (15.88–16.16 vs 20.56–21.32). The changed wide schedule needs investigation. Vulkan does not exhibit the same consistent regression. The shared-memory exclusive scan is slightly slower than the historical baseline despite fewer barriers; the large D3D12 scan changes from 31.32 to 32.40 µs.
+
+The apparent five-fold D3D12 regression for 65,536-key 16-bit radix sort is not a uniform change: both campaigns contain fast samples near 29–30 µs and slow samples near 140–147 µs. Their population frequencies differ. Treat the timing modes as unresolved, not as evidence of a five-fold algorithmic slowdown. Small vector timings also exhibit distinct timing populations. The campaign establishes numerical qualification and workload-specific performance on one adapter, not a general hardware selection policy.

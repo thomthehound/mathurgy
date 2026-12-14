@@ -4,10 +4,10 @@ The [foundation baseline](../research/experiments/results/gpu-foundation.md) sup
 
 | Priority | Target | Measurement and acceptance |
 |---|---|---|
-| 1 | Column reductions and parallel primitives | Measure split column sums, subgroup arithmetic and scans; preserve coalesced accesses and account for partial storage. Qualify representative shapes and explicit scheduling choices. |
-| 2 | Solver dependencies | Isolate initialization, useful iterations and terminal slots. Reduce triangular panel latency and narrow-RHS underutilization; retain correct pivot, breakdown and residual contracts. |
-| 3 | Dense contractions | Measure microtiles, register pressure, shared-memory traffic and native subgroup/matrix arithmetic. Compare ordinary, pitched/transposed and fused epilogues at equal numerical accuracy. |
-| 4 | Sparse and ordering primitives | Measure irregular row lengths and locality, stable radix ranking/scatter, transpose and compaction. Preserve duplicate semantics and stable ordering; include topology preparation costs. |
+| 1 | Solver dependencies | Eliminate terminal CG/PCG recording and dispatch costs through explicit device-owned execution. Improve Cholesky factorization panels and trailing updates. |
+| 2 | Sparse and parallel primitive regressions | Resolve D3D12 wide SpMM regression; simplify unsuccessful subgroup sum/dot and scan schedules or demonstrate a distinct benefit. Measure segmented scan separately before retaining its native schedule. |
+| 3 | Dense contractions | Retain measured tile and split-column strategies; improve large contractions and fused epilogues at equal numerical accuracy. |
+| 4 | Sparse and ordering primitives | Improve locality and mixed row scheduling without penalizing clustered long rows. Investigate distinct radix timing modes. Preserve duplicates and stable ordering. |
 | 5 | Native execution overhead | Measure resident batches, recording, submission, allocation and resource reuse. Compare repeated dependent and independent workloads without introducing hidden waits or copies. |
 
 Use focused foundation suites while tuning; run the complete campaign on both APIs before accepting cumulative changes. Extend representative workloads when the current fixtures cannot distinguish competing designs. Compare multiple independent process medians and ranges, not isolated best samples. Additional hardware and instruction-specific variants require their own qualification; no arbitrary throughput threshold or implicit precision downgrade.
