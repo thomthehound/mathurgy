@@ -10,6 +10,6 @@
 [numthreads(256, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x >= count || state[0] != 0) return;
+    if (id.x >= count) return;
     direction[id.x] = residual[id.x] + asfloat(state[3]) * direction[id.x];
 }

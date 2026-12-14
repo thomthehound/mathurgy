@@ -5,7 +5,6 @@
 #include <mathurgy/gpu/kernels.hpp>
 #include <filesystem>
 #include <mathurgy/gpu/reduction.hpp>
-#include <mathurgy/gpu/vector.hpp>
 #include <bit>
 #include <cmath>
 #include <optional>
@@ -16,7 +15,7 @@ namespace mathurgy::gpu {
 
 template<class Pipeline>
 struct cg_pipelines {
-    Pipeline init, dot, reduce, control, update, direction, combine_inplace;
+    Pipeline init, dot, reduce, control, update, direction, squared_distance;
     Pipeline& fill;
 };
 
@@ -31,7 +30,7 @@ auto make_cg_pipelines(Device& device, const std::filesystem::path& shaders, Pip
         device.create_pipeline(kernel::cg_control, shaders),
         device.create_pipeline(kernel::cg_update, shaders),
         device.create_pipeline(kernel::cg_direction, shaders),
-        device.create_pipeline(kernel::vector_update_fp32, shaders), fill};
+        device.create_pipeline(kernel::squared_distance_fp32, shaders), fill};
 }
 
 // Optional Jacobi preconditioning. The producer establishes that inverse
@@ -203,19 +202,18 @@ public:
     }
 
     // Independently recompute ||b - A*x||^2 in ordinary FP32, without changing
-    // the recurrence or its status. Product and reduction scratch are reused.
+    // the recurrence or its status. Subtraction and squaring share one pass;
+    // the product is read directly and reduction scratch is reused.
     // The caller supplies the same RHS and an independent scalar destination.
     void record_residual_sq(vector rhs, vector total) {
         if (rhs.size() != rows || total.size() != 1)
             throw std::invalid_argument("invalid CG residual buffers");
         multiply(solution);
-        const auto difference = view<float>(scratch[product_slot], 0, rows);
-        axpby_inplace(device, kernels.combine_inplace, 1.0f, rhs, -1.0f, difference);
-        if (tiles == 1) dot_first(difference.bytes(),difference.bytes(),total.bytes());
-        else {
-            dot_first(difference.bytes(),difference.bytes(),range(scratch[partials_slot]));
+        const range reads[]{rhs.bytes(), range(scratch[product_slot])};
+        const range partial_output[]{tiles == 1 ? total.bytes() : range(scratch[partials_slot])};
+        device.dispatch(kernels.squared_distance,{tiles},reads,partial_output,{rows,256,0,0});
+        if (tiles > 1)
             reduce_blocks_32(device,kernels.reduce,tiles,256,range(scratch[partials_slot]),total.bytes());
-        }
     }
 
     // Copy the public state prefix after any recorded batch. The optional
