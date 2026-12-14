@@ -370,3 +370,39 @@ For the concentrated tiled case host preparation takes 0.8146/0.8253 ms, device 
 | Outlier-heavy | 1.6864 / 3.7051 | 1.2695 / 3.1883 | 0.8604 / 2.8652 | 0.7441 / 2.6921 |
 
 The outlier-heavy population expands logical coefficient storage from 1307064 to 10103932 bytes (7.73x), and resident sliced contraction loses to ordinary CSR. For uniform 3 and 17 rows, comparison with the best direct contraction in the tiled packing campaign gives approximate setup amortization of 118/172 and 466/493 GPU executions respectively, assuming unchanged values. Repeated host packing and placement adds further cost if coefficients change. Native allocation dominates many placement measurements; retain owners and reuse staging rather than conceal preparation or allocation inside numerical execution. No universal conversion or mixed-row layout change is justified by these data.
+
+### Short segmented reductions and ordering/vector repeat
+
+Four focused campaigns at revision 48a02a4b (2026-12-14, 19:20–19:21 UTC) passed all builds and 900 timed samples (50 configurations per API across the four suites). All error logs were empty. Each measured result passed its numerical reference check; these focused suites did not repeat the full numerical/asynchronous qualification. GPU times are medians of process medians, in microseconds.
+
+| Segment width | D3D12 uint ordinary / packed | Vulkan uint ordinary / packed | D3D12 FP32 ordinary / packed | Vulkan FP32 ordinary / packed |
+|---:|---:|---:|---:|---:|
+| 32 | 30.80 / 9.68 | 29.68 / 9.08 | 32.36 / 9.72 | 30.20 / 9.20 |
+| 256 | 7.44 / 12.24 | 6.84 / 11.48 | 7.36 / 12.24 | 6.72 / 10.52 |
+| 4096 | 8.16 / 24.44 | 7.20 / 20.00 | 8.24 / 24.32 | 7.04 / 20.00 |
+
+Packing four 32-lane owners into a 128-lane workgroup reduces short-segment times by 3.18–3.33x without additional global scratch or dispatches. The original 128-lane owner is faster for longer segments. Both schedules are justified. The native subgroup sums have no material advantage over the ordinary tree in the repeat; subgroup scans lose at all three widths on both APIs. For width 256, ordinary/subgroup scan medians are 18.72/30.32 and 14.80/29.60 µs. Review the remaining native variants for retention.
+
+| Ordering workload | D3D12 | Vulkan |
+|---|---:|---:|
+| Scan 1024 | 2.16 | 2.60 |
+| Scan 65536 | 2.52 | 4.12 |
+| Scan 1048576 | 32.24 | 26.84 |
+| Radix 65536, 8 bits | 14.76 | 15.12 |
+| Radix 65536, 16 bits | 30.40 | 137.20 |
+| Radix 65536, 32 bits | 60.80 | 58.56 |
+| Radix 1048576, 16 bits | 234.32 | 233.80 |
+| Radix 1048576, 32 bits | 479.68 | 472.64 |
+
+The recurring Vulkan 65536-key 16-bit timing modes remain: process medians 137.24, 137.20 and 30.24 µs. The eight- and 32-bit cases and the larger 16-bit case do not show the same behavior. Sorting scratch and resident buffers are provisioned outside the timed loop, so fresh native allocation is not part of these measurements. The cause is unresolved.
+
+| Vector workload | D3D12 | Vulkan |
+|---|---:|---:|
+| axpby 65536 | 1.12 | 1.48 |
+| axpby 1048576 | 15.76 | 12.76 |
+| axpby 8388608 | 457.88 | 461.60 |
+| dot 65536 | 2.36 | 2.40 |
+| dot 1048576 | 13.48 | 11.44 |
+| dot 8388608 | 287.36 | 288.40 |
+
+D3D12 65536-element axpby returns to the earlier approximately 1.1 µs timing; 1048576-element axpby process medians remain 12.20, 15.84, 15.76 µs and dot medians 12.04, 13.56, 13.48 µs. These measurements warrant matched storage and repeat characterization, not a change to numerical semantics. Lifecycle setup costs are separate from these resident timings.
