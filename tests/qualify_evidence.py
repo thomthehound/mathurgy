@@ -108,7 +108,7 @@ with TemporaryDirectory() as tmp:
     root = Path(tmp)
     cases = foundation_cases("campaign")
     parts = [foundation_cases(suite) for suite in CAMPAIGN_SUITES]
-    if len(cases) != 241 or len(cases) != sum(map(len, parts)) or cases != set.union(*parts):
+    if len(cases) != 247 or len(cases) != sum(map(len, parts)) or cases != set.union(*parts):
         raise AssertionError("incorrect campaign workload matrix")
     baseline = root / "baseline"
     baseline.mkdir()

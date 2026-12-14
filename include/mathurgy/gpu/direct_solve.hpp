@@ -25,18 +25,20 @@ auto make_triangular_pipelines(Device& device, const std::filesystem::path& shad
         device.create_pipeline(kernel::triangular_narrow_update, shaders), fill};
 }
 
-template<class Pipeline>
+template<class Pipeline, unsigned Width = 16>
 struct cholesky_pipelines {
+    static_assert(Width == 16 || Width == 32);
     Pipeline panel, column, update;
     Pipeline& fill;
 };
 
-template<class Device, class Pipeline>
+template<unsigned Width = 16, class Device, class Pipeline>
 auto make_cholesky_pipelines(Device& device, const std::filesystem::path& shaders, Pipeline& fill) {
-    return cholesky_pipelines{
-        device.create_pipeline(kernel::cholesky_panel, shaders),
-        device.create_pipeline(kernel::cholesky_column, shaders),
-        device.create_pipeline(kernel::cholesky_update, shaders), fill};
+    static_assert(Width == 16 || Width == 32);
+    return cholesky_pipelines<Pipeline, Width>{
+        device.create_pipeline(Width == 32 ? kernel::cholesky_wide_panel : kernel::cholesky_panel, shaders),
+        device.create_pipeline(Width == 32 ? kernel::cholesky_wide_column : kernel::cholesky_column, shaders),
+        device.create_pipeline(Width == 32 ? kernel::cholesky_wide_update : kernel::cholesky_update, shaders), fill};
 }
 
 namespace detail {
@@ -115,8 +117,8 @@ void triangular_solve(Device& device, triangular_pipelines<Pipeline>& pipelines,
 // matrix supplied through its lower triangle. The upper triangle and pitch
 // padding are untouched. Failed pivots leave a partial factor; no recovery
 // or regularization is performed. No global scratch is allocated.
-template<class Device, class Pipeline, class Buffer>
-void cholesky_factor(Device& device, cholesky_pipelines<Pipeline>& pipelines,
+template<class Device, class Pipeline, unsigned Width, class Buffer>
+void cholesky_factor(Device& device, cholesky_pipelines<Pipeline, Width>& pipelines,
                      matrix_view<float, Buffer> factor, buffer_view<std::uint32_t, Buffer> status) {
     detail::validate_direct_factor(factor,status);
     fill32(device,pipelines.fill,status,no_invalid_pivot);
@@ -124,8 +126,8 @@ void cholesky_factor(Device& device, cholesky_pipelines<Pipeline>& pipelines,
     const auto n = static_cast<std::uint32_t>(a.rows);
     const buffer_range<Buffer> panel_writes[]{factor.bytes(),status.bytes()},
                                reads[]{status.bytes()}, writes[]{factor.bytes()};
-    for (std::uint32_t first = 0; first < n; first += 16) {
-        const auto width = std::min(16u,n-first), remaining = n-first-width;
+    for (std::uint32_t first = 0; first < n; first += Width) {
+        const auto width = std::min(Width,n-first), remaining = n-first-width;
         const constants params{n,static_cast<std::uint32_t>(a.row_stride),first,width};
         device.dispatch(pipelines.panel,{1},{},panel_writes,params);
         if (remaining) {

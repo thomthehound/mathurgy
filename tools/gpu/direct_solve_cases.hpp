@@ -10,6 +10,7 @@ void qualify_direct_solve(Device& device, const std::filesystem::path& shaders, 
     using gpu::memory;
     auto triangular = gpu::make_triangular_pipelines(device,shaders,fill);
     auto cholesky = gpu::make_cholesky_pipelines(device,shaders,fill);
+    auto wide = gpu::make_cholesky_pipelines<32>(device,shaders,fill);
     const auto start = device.storage_alignment()/sizeof(float);
     constexpr float guard = -12345.f;
     const auto upload = [&](const auto& values) {
@@ -53,112 +54,120 @@ void qualify_direct_solve(Device& device, const std::filesystem::path& shaders, 
         auto status=gpu::allocate<std::uint32_t>(device,1,memory::device),
              rs=gpu::allocate<std::uint32_t>(device,1,memory::readback);
         const auto av=da.matrix(al,start), bv=db.matrix(bl,start);
-        device.begin();
-        gpu::copy(device,ha.view(),da.view()); gpu::copy(device,hb.view(),db.view());
-        gpu::cholesky_factor(device,cholesky,av,status.view());
-        gpu::cholesky_solve(device,triangular,av,bv,status.view());
-        gpu::copy(device,da.view(),ra.view()); gpu::copy(device,db.view(),rb.view());
-        gpu::copy(device,status.view(),rs.view()); device.submit();
-        std::array<std::uint32_t,1> result{}; rs.read(result);
-        if (result[0]!=gpu::no_invalid_pivot) throw std::runtime_error("SPD factorization failed");
-        std::vector<float> actual(a.size()), solution(b.size());
-        ra.read(actual); rb.read(solution);
-        const double eps=std::numeric_limits<float>::epsilon();
-        double factor_error=0, solve_error=0, residual_error=0;
-        for (std::size_t i=0;i<a.size();++i) {
-            const bool logical=i>=start && i-start<al.span_size() &&
-                (i-start)%al.row_stride<= (i-start)/al.row_stride &&
-                (i-start)%al.row_stride<n;
-            if (!logical && actual[i]!=a[i]) throw std::runtime_error("factor guard or upper triangle changed");
-        }
-        for (unsigned i=0;i<n;++i)
-            for (unsigned j=0;j<=i;++j) {
-                double reconstructed=0,magnitude=0;
-                for (unsigned k=0;k<=j;++k) {
-                    const double p=double(actual[start+i*al.row_stride+k])*actual[start+j*al.row_stride+k];
-                    reconstructed+=p; magnitude+=std::abs(p);
-                }
-                const double error=std::abs(reconstructed-a[start+i*al.row_stride+j]);
-                if (!std::isfinite(error) || !(actual[start+i*al.row_stride+i]>0) ||
-                    error>(d.exact?0.:12*n*eps*magnitude))
-                    throw std::runtime_error("Cholesky reconstruction mismatch");
-                factor_error=std::max(factor_error,error);
+        for (bool wider : {false,true}) {
+            device.begin();
+            gpu::copy(device,ha.view(),da.view()); gpu::copy(device,hb.view(),db.view());
+            if (wider) gpu::cholesky_factor(device,wide,av,status.view());
+            else gpu::cholesky_factor(device,cholesky,av,status.view());
+            gpu::cholesky_solve(device,triangular,av,bv,status.view());
+            gpu::copy(device,da.view(),ra.view()); gpu::copy(device,db.view(),rb.view());
+            gpu::copy(device,status.view(),rs.view()); device.submit();
+            std::array<std::uint32_t,1> result{}; rs.read(result);
+            if (result[0]!=gpu::no_invalid_pivot) throw std::runtime_error("SPD factorization failed");
+            std::vector<float> actual(a.size()), solution(b.size());
+            ra.read(actual); rb.read(solution);
+            const double eps=std::numeric_limits<float>::epsilon();
+            double factor_error=0, solve_error=0, residual_error=0;
+            for (std::size_t i=0;i<a.size();++i) {
+                const bool logical=i>=start && i-start<al.span_size() &&
+                    (i-start)%al.row_stride<= (i-start)/al.row_stride &&
+                    (i-start)%al.row_stride<n;
+                if (!logical && actual[i]!=a[i]) throw std::runtime_error("factor guard or upper triangle changed");
             }
-        const auto verify_solution=[&](const std::vector<float>& rhs, const std::vector<float>& expected,
-                                       bool spd, bool transposed) {
-            rb.read(solution);
-            for (std::size_t i=0;i<solution.size();++i) {
-                if (i<start || i-start>=bl.span_size() || (i-start)%bl.row_stride>=cols) {
-                    if (solution[i]!=rhs[i]) throw std::runtime_error("solve padding changed");
-                    continue;
-                }
-                const auto row=(i-start)/bl.row_stride,col=(i-start)%bl.row_stride;
-                const double error=std::abs(double(solution[i])-expected[row*cols+col]);
-                if (!std::isfinite(error) || error>(d.exact?0.:3e-4))
-                    throw std::runtime_error("direct solve solution mismatch");
-                double sum=0,magnitude=std::abs(double(rhs[i]));
-                for (unsigned k=0;k<n;++k) {
-                    double c=0;
-                    if (spd) c=a[start+std::max(row,std::size_t(k))*al.row_stride+std::min(row,std::size_t(k))];
-                    else if ((!transposed && k<=row)||(transposed && row<=k))
-                        c=lower[transposed?k*n+row:row*n+k];
-                    const double term=c*solution[start+k*bl.row_stride+col];
-                    sum+=term; magnitude+=std::abs(term);
-                }
-                const double r=std::abs(sum-rhs[i]);
-                if (!std::isfinite(r)||r>(d.exact?0.:12*n*eps*magnitude))
-                    throw std::runtime_error("direct solve residual mismatch");
-                solve_error=std::max(solve_error,error); residual_error=std::max(residual_error,r);
-            }
-        };
-        verify_solution(b,x,true,false);
-        // Reuse the factor for a different RHS in a later submission.
-        for (auto& v:x) v*=-0.5f;
-        auto second=b;
-        for (unsigned i=0;i<n;++i)
-            for (unsigned j=0;j<cols;++j) second[start+i*bl.row_stride+j]*=-0.5f;
-        hb.write(second);
-        device.begin(); gpu::copy(device,hb.view(),db.view());
-        gpu::cholesky_solve(device,triangular,av,bv,status.view());
-        gpu::copy(device,db.view(),rb.view()); device.submit();
-        verify_solution(second,x,true,false);
-        // Independent triangular matrices exercise both physical triangles
-        // and transposed access, with the opposite triangle poisoned.
-        for (bool upper:{false,true}) {
-            auto t=a;
             for (unsigned i=0;i<n;++i)
-                for (unsigned j=0;j<n;++j)
-                    t[start+i*al.row_stride+j] = upper ?
-                        (j>=i?lower[j*n+i]:guard) : (j<=i?lower[i*n+j]:guard);
-            ha.write(t);
-            for (bool transpose:{false,true}) {
-                const bool transposed=upper!=transpose;
-                auto rhs=b;
-                for (unsigned i=0;i<n;++i)
-                    for (unsigned j=0;j<cols;++j) {
-                        double sum=0;
-                        for (unsigned k=0;k<n;++k)
-                            if ((!transposed&&k<=i)||(transposed&&i<=k))
-                                sum+=double(lower[transposed?k*n+i:i*n+k])*x[k*cols+j];
-                        rhs[start+i*bl.row_stride+j]=static_cast<float>(sum);
+                for (unsigned j=0;j<=i;++j) {
+                    double reconstructed=0,magnitude=0;
+                    for (unsigned k=0;k<=j;++k) {
+                        const double p=double(actual[start+i*al.row_stride+k])*actual[start+j*al.row_stride+k];
+                        reconstructed+=p; magnitude+=std::abs(p);
                     }
-                hb.write(rhs);
-                device.begin();
-                gpu::copy(device,ha.view(),da.view()); gpu::copy(device,hb.view(),db.view());
-                gpu::triangular_solve(device,triangular,av,bv,status.view(),
-                    upper?gpu::triangle::upper:gpu::triangle::lower,
-                    transpose?gpu::matrix_op::transpose:gpu::matrix_op::none);
-                gpu::copy(device,db.view(),rb.view()); gpu::copy(device,da.view(),ra.view());
-                gpu::copy(device,status.view(),rs.view()); device.submit();
-                rs.read(result); ra.read(actual);
-                if (result[0]!=gpu::no_invalid_pivot || actual!=t)
-                    throw std::runtime_error("triangular factor changed or failed");
-                verify_solution(rhs,x,false,transposed);
+                    const double error=std::abs(reconstructed-a[start+i*al.row_stride+j]);
+                    if (!std::isfinite(error) || !(actual[start+i*al.row_stride+i]>0) ||
+                        error>(d.exact?0.:12*n*eps*magnitude))
+                        throw std::runtime_error("Cholesky reconstruction mismatch");
+                    factor_error=std::max(factor_error,error);
+                }
+            const auto verify_solution=[&](const std::vector<float>& rhs, const std::vector<float>& expected,
+                                           bool spd, bool transposed) {
+                rb.read(solution);
+                for (std::size_t i=0;i<solution.size();++i) {
+                    if (i<start || i-start>=bl.span_size() || (i-start)%bl.row_stride>=cols) {
+                        if (solution[i]!=rhs[i]) throw std::runtime_error("solve padding changed");
+                        continue;
+                    }
+                    const auto row=(i-start)/bl.row_stride,col=(i-start)%bl.row_stride;
+                    const double error=std::abs(double(solution[i])-expected[row*cols+col]);
+                    if (!std::isfinite(error) || error>(d.exact?0.:3e-4))
+                        throw std::runtime_error("direct solve solution mismatch");
+                    double sum=0,magnitude=std::abs(double(rhs[i]));
+                    for (unsigned k=0;k<n;++k) {
+                        double c=0;
+                        if (spd) c=a[start+std::max(row,std::size_t(k))*al.row_stride+std::min(row,std::size_t(k))];
+                        else if ((!transposed && k<=row)||(transposed && row<=k))
+                            c=lower[transposed?k*n+row:row*n+k];
+                        const double term=c*solution[start+k*bl.row_stride+col];
+                        sum+=term; magnitude+=std::abs(term);
+                    }
+                    const double r=std::abs(sum-rhs[i]);
+                    if (!std::isfinite(r)||r>(d.exact?0.:12*n*eps*magnitude))
+                        throw std::runtime_error("direct solve residual mismatch");
+                    solve_error=std::max(solve_error,error); residual_error=std::max(residual_error,r);
+                }
+            };
+            verify_solution(b,x,true,false);
+            // Reuse the factor for a different RHS in a later submission.
+            for (auto& v:x) v*=-0.5f;
+            auto second=b;
+            for (unsigned i=0;i<n;++i)
+                for (unsigned j=0;j<cols;++j) second[start+i*bl.row_stride+j]*=-0.5f;
+            hb.write(second);
+            device.begin(); gpu::copy(device,hb.view(),db.view());
+            gpu::cholesky_solve(device,triangular,av,bv,status.view());
+            gpu::copy(device,db.view(),rb.view()); device.submit();
+            verify_solution(second,x,true,false);
+            if (!wider) {
+                for (auto& v:x) v*=-2.f;
+                hb.write(b);
+                continue;
             }
+            // Independent triangular matrices exercise both physical triangles
+            // and transposed access, with the opposite triangle poisoned.
+            for (bool upper:{false,true}) {
+                auto t=a;
+                for (unsigned i=0;i<n;++i)
+                    for (unsigned j=0;j<n;++j)
+                        t[start+i*al.row_stride+j] = upper ?
+                            (j>=i?lower[j*n+i]:guard) : (j<=i?lower[i*n+j]:guard);
+                ha.write(t);
+                for (bool transpose:{false,true}) {
+                    const bool transposed=upper!=transpose;
+                    auto rhs=b;
+                    for (unsigned i=0;i<n;++i)
+                        for (unsigned j=0;j<cols;++j) {
+                            double sum=0;
+                            for (unsigned k=0;k<n;++k)
+                                if ((!transposed&&k<=i)||(transposed&&i<=k))
+                                    sum+=double(lower[transposed?k*n+i:i*n+k])*x[k*cols+j];
+                            rhs[start+i*bl.row_stride+j]=static_cast<float>(sum);
+                        }
+                    hb.write(rhs);
+                    device.begin();
+                    gpu::copy(device,ha.view(),da.view()); gpu::copy(device,hb.view(),db.view());
+                    gpu::triangular_solve(device,triangular,av,bv,status.view(),
+                        upper?gpu::triangle::upper:gpu::triangle::lower,
+                        transpose?gpu::matrix_op::transpose:gpu::matrix_op::none);
+                    gpu::copy(device,db.view(),rb.view()); gpu::copy(device,da.view(),ra.view());
+                    gpu::copy(device,status.view(),rs.view()); device.submit();
+                    rs.read(result); ra.read(actual);
+                    if (result[0]!=gpu::no_invalid_pivot || actual!=t)
+                        throw std::runtime_error("triangular factor changed or failed");
+                    verify_solution(rhs,x,false,transposed);
+                }
+            }
+            std::cout<<"Direct SPD / triangular solve: "<<n<<" rows, "<<cols
+                     <<" RHS, factor error "<<factor_error<<", solution error "<<solve_error
+                     <<", residual error "<<residual_error<<'\n';
         }
-        std::cout<<"Direct SPD / triangular solve: "<<n<<" rows, "<<cols
-                 <<" RHS, factor error "<<factor_error<<", solution error "<<solve_error
-                 <<", residual error "<<residual_error<<'\n';
     }
 
     // A failed second panel must publish the first bad pivot and suppress
@@ -189,6 +198,13 @@ void qualify_direct_solve(Device& device, const std::filesystem::path& shaders, 
     std::vector<float> observed_factor(a.size()); ra.read(observed_factor);
     if (result[0]!=19 || actual!=b || observed_factor!=partial_factor)
         throw std::runtime_error("Cholesky breakdown or incomplete panel publication");
+    device.begin();
+    gpu::copy(device,ha.view(),da.view());
+    gpu::cholesky_factor(device,wide,av,status.view());
+    gpu::copy(device,da.view(),ra.view()); gpu::copy(device,status.view(),rs.view()); device.submit();
+    rs.read(result); ra.read(observed_factor);
+    if (result[0]!=19 || observed_factor!=a)
+        throw std::runtime_error("wide Cholesky incomplete panel publication");
     a[19*n+19]=-0.f; a[27*n+27]=std::numeric_limits<float>::infinity();
     ha.write(a);
     device.begin();

@@ -240,7 +240,8 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
         }
 
     }
-    if (suite == "all" || suite == "direct") {
+    if (suite == "all" || suite == "direct" || suite == "factor-schedules") {
+        auto wide=gpu::make_cholesky_pipelines<32>(device,shaders,fill);
         auto chol=gpu::make_cholesky_pipelines(device,shaders,fill);
         auto tri=gpu::make_triangular_pipelines(device,shaders,fill);
         for (unsigned n : {64u,256u,1024u}) {
@@ -258,19 +259,27 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
                  read_status=gpu::allocate<std::uint32_t>(device,1,memory::readback);
             std::vector<float> actual(a.size());
             const auto av=resident.matrix({n,n});
-            foundation_samples(device,"cholesky",n,n,0,0,[&] {
-                device.begin(); gpu::copy(device,source.view(),resident.view()); device.submit();
-            },[&] {
-                gpu::cholesky_factor(device,chol,av,status.view());
-            },[&] {
-                device.begin();
-                gpu::copy(device,resident.view(),read_factor.view());
-                gpu::copy(device,status.view(),read_status.view()); device.submit();
-                std::array<std::uint32_t,1> result{}; read_status.read(result); read_factor.read(actual);
-                if (result[0]!=gpu::no_invalid_pivot || actual!=factor)
-                    throw std::runtime_error("foundation Cholesky factor mismatch");
-                return 0u;
-            });
+            const auto measure_factor = [&](auto& pipelines, std::string_view op, unsigned variant) {
+                foundation_samples(device,op,n,n,0,variant,[&] {
+                    device.begin(); gpu::copy(device,source.view(),resident.view()); device.submit();
+                },[&] {
+                    gpu::cholesky_factor(device,pipelines,av,status.view());
+                },[&] {
+                    device.begin();
+                    gpu::copy(device,resident.view(),read_factor.view());
+                    gpu::copy(device,status.view(),read_status.view()); device.submit();
+                    std::array<std::uint32_t,1> result{}; read_status.read(result); read_factor.read(actual);
+                    if (result[0]!=gpu::no_invalid_pivot || actual!=factor)
+                        throw std::runtime_error("foundation Cholesky factor mismatch");
+                    return 0u;
+                });
+            };
+            if (suite == "factor-schedules") {
+                measure_factor(chol,"cholesky_schedule",16);
+                measure_factor(wide,"cholesky_schedule",32);
+                continue;
+            }
+            measure_factor(chol,"cholesky",0);
             for (unsigned cols : {1u,32u,128u}) {
                 std::vector<float> expected(std::size_t(n)*cols),rhs(expected.size()),observed(expected.size());
                 for (unsigned r=0;r<n;++r) for (unsigned c=0;c<cols;++c)
@@ -596,21 +605,21 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
             });
         }
     }
-    if (suite == "all" || suite == "iterative" || suite == "direct" || suite == "iterative-phases")
+    if (suite == "all" || suite == "iterative" || suite == "direct" || suite == "iterative-phases" || suite == "factor-schedules")
         benchmark_solvers(device,shaders,fill,spmv,gemv,suite);
 }
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,13> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse",
+    constexpr std::array<std::string_view,14> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
-        "contraction-schedules", "campaign"};
+        "contraction-schedules", "factor-schedules", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
               << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
     if (suite == "campaign") {
         for (std::string_view part : {"all", "iterative-phases", "sparse-irregular",
-                                     "segmented-schedules", "contraction-schedules"})
+                                     "segmented-schedules", "contraction-schedules", "factor-schedules"})
             benchmark_foundation_suite(device,shaders,part);
     } else benchmark_foundation_suite(device,shaders,suite);
 }

@@ -75,6 +75,10 @@ CONTRACTION_SCHEDULE_CASES = {
     for variant in (0, 1)
 }
 
+FACTOR_SCHEDULE_CASES = {
+    ("cholesky_schedule", n, n, 0, width) for n in (64, 256, 1024) for width in (16, 32)
+}
+
 FOUNDATION_SUITES = {
     "all": {case[0] for case in FOUNDATION_CASES},
     "vector": {"axpby", "dot"},
@@ -88,15 +92,16 @@ FOUNDATION_SUITES = {
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
     "direct": {"cholesky", "cholesky_solve"},
+    "factor-schedules": {"cholesky_schedule"},
 }
 
 
-CAMPAIGN_SUITES = ("all", "iterative-phases", "sparse-irregular", "segmented-schedules", "contraction-schedules")
+CAMPAIGN_SUITES = ("all", "iterative-phases", "sparse-irregular", "segmented-schedules", "contraction-schedules", "factor-schedules")
 FOUNDATION_SUITES["campaign"] = set.union(*(FOUNDATION_SUITES[suite] for suite in CAMPAIGN_SUITES))
 
 
 def foundation_cases(suite):
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | FACTOR_SCHEDULE_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 
