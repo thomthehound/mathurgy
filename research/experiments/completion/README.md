@@ -21,4 +21,6 @@ cmake --build build-completion --target mathurgy-qualify-d3d12 mathurgy-qualify-
 & .\build-completion\mathurgy-qualify-vk.exe --completion .\build-completion\shaders 0
 ```
 
+For paired timing, run the same executables with `--bench-completion` in place of `--completion`. Six sizes from 1 to 8,388,608 elements compare the production hierarchical sum (variant 0), serial last-arrival gather (1), and cooperative last-arrival gather (2). Each records one warmup and three measured submissions, with the same resident input, no timed allocation or readback, and independent exact verification after every submission. The join variants additionally verify all partials, counter reuse and guards. The CSV uses the foundation timing fields; the benchmark is separate from the historical foundation matrix.
+
 Vulkan explicitly requires device-scope shader memory model features for this mode. Common kernels retain their existing requirements. Neither probe is installed with the production shader catalog.

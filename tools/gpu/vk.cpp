@@ -39,10 +39,13 @@ int main(int argc, char** argv) {
     using namespace mathurgy;
     using namespace mathurgy::qualification;
     try {
-        if (argc == 4 && std::string_view(argv[1]) == "--completion") {
+        if (argc == 4 && (std::string_view(argv[1]) == "--completion" ||
+                          std::string_view(argv[1]) == "--bench-completion")) {
             vk::device device(adapter_index(argv[3]), 1, vk::matrix_arithmetic::none, {}, vk::shader_memory::device_scope);
             auto probe = device.create_pipeline(read_shader(std::filesystem::path(argv[2]) / "completion_probe.spv"), {1,1});
-            qualify_completion(device, probe);
+            if (std::string_view(argv[1]) == "--bench-completion")
+                benchmark_completion(device, probe, argv[2]);
+            else qualify_completion(device, probe);
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--list") {
