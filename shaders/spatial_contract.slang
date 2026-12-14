@@ -13,7 +13,7 @@
 bool sample_coordinate(inout int p,uint extent,uint wrap)
 {
     if (p>=0 && p<int(extent)) return true;
-    if (!wrap) return false;
+    if (wrap==0) return false;
     p%=int(extent);
     if (p<0) p+=int(extent);
     return true;

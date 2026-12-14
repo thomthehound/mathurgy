@@ -106,6 +106,9 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
         set(dxil_tile_${kernel_name} "${CMAKE_MATCH_2}")
         set(spirv_tile_${kernel_name} "${CMAKE_MATCH_3}")
         list(APPEND ${CMAKE_MATCH_5}_kernels "${kernel_name}")
+        # Only changes to this entry invalidate its compiled shaders.
+        set(kernel_entry_${kernel_name} "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/kernel-entries/${kernel_name}.txt")
+        file(CONFIGURE OUTPUT "${kernel_entry_${kernel_name}}" CONTENT "${row}\n" @ONLY)
     endforeach()
     if(MATHURGY_GPU_QUALIFICATION)
         list(APPEND common_kernels indirect_probe_uint bandwidth_probe_uint)
@@ -434,7 +437,7 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
                 COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
                 COMMAND "${SLANGC_EXECUTABLE}" -warnings-as-errors all "${source}" ${dxil_defines} -entry main -stage compute
                         -target dxil -profile "${dxil_profile}" -o "${dxil}"
-                DEPENDS ${shader_dependencies} "${kernel_catalog}"
+                DEPENDS ${shader_dependencies} ${kernel_entry_${shader}}
                 VERBATIM)
             list(APPEND dxil_outputs "${dxil}")
             if(NOT shader MATCHES "^(indirect|bandwidth)_probe_uint$")
@@ -452,7 +455,7 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
                 COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
                 COMMAND "${SLANGC_EXECUTABLE}" -warnings-as-errors all "${source}" ${defines} -entry main -stage compute
                         -target spirv -profile spirv_1_5 ${spirv_options} -o "${spirv}"
-                DEPENDS ${shader_dependencies} "${kernel_catalog}"
+                DEPENDS ${shader_dependencies} ${kernel_entry_${shader}}
                 VERBATIM)
             list(APPEND spirv_outputs "${spirv}")
             if(NOT shader MATCHES "^(indirect|bandwidth)_probe_uint$")
@@ -566,7 +569,7 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
                 COMMAND "${SLANGC_EXECUTABLE}" -warnings-as-errors all "${matrix_source}" -entry main -stage compute
                         -target spirv -profile spirv_1_6 ${matrix_options}
                         -o "${matrix_spirv}"
-                DEPENDS "${matrix_source}" "${kernel_catalog}"
+                DEPENDS "${matrix_source}" "${kernel_entry_${matrix_shader}}"
                 VERBATIM)
             list(APPEND spirv_outputs "${matrix_spirv}")
             list(APPEND spirv_install "${matrix_spirv}")
