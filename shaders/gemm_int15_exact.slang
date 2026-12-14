@@ -1,6 +1,6 @@
-[[vk::binding(0, 0)]] StructuredBuffer<uint> a;
-[[vk::binding(1, 0)]] StructuredBuffer<uint> b;
-[[vk::binding(2, 0)]] RWStructuredBuffer<uint2> c;
+[[vk::binding(0, 0)]] StructuredBuffer<uint> a : register(t0);
+[[vk::binding(1, 0)]] StructuredBuffer<uint> b : register(t1);
+[[vk::binding(2, 0)]] RWStructuredBuffer<uint2> c : register(u0);
 [[vk::push_constant]] cbuffer Dimensions
 {
     uint rows, cols, inner, padding;

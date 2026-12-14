@@ -32,9 +32,17 @@ Identical finite dyadic inputs across FP16, BF16 and FP32 permit an exact indepe
 python tools/benchmark_gpu.py --experiment wide-matrix
 ```
 
-Requires native signed INT8 cooperative matrix support. The instrument compares a tiled integer scalar contraction, four balanced-byte contractions, and incremental mixed-radix CRT on identical signed 15-bit operands in packed int16 storage. All results are exact signed int64, independently verified for every submission. K is at most 16384; each signed byte contraction fits int32, and the odd modulus product exceeds twice the maximum absolute result. No quantization is involved.
+The common experiment runs on D3D12 and Vulkan using packed signed bytes and tiled general-purpose integer arithmetic. The instrument compares a direct tiled integer contraction, four balanced-byte contractions, and incremental mixed-radix CRT on identical signed 15-bit operands in packed int16 storage. All results are exact signed int64, independently verified for every submission. K is at most 16384; each signed byte contraction fits int32, and the odd modulus product exceeds twice the maximum absolute result. No quantization is involved.
 
-Encoding, all native contractions and resident reconstruction are timed together; upload, allocation, poisoning and readback are excluded. Scratch excludes original operands and the common int64 result. The digit path retains two byte planes per operand and one reusable int32 output plane. CRT retains only one byte plane per operand and one reusable int32 output plane regardless of channel count. The output itself holds the incremental reconstruction. This is a baseline for H3, not full floating-point GEMM emulation. The collector enables the optional matrix shaders, records capabilities and runs the instrument in three fresh processes by default. Each case uses one warmup and three measured submissions. Per-process and aggregate summaries include exact-contraction throughput and peak explicit scratch bytes.
+Encoding, all byte contractions and resident reconstruction are timed together; upload, allocation, poisoning and readback are excluded. Scratch excludes original operands and the common int64 result. The digit path retains two byte planes per operand and one reusable int32 output plane. CRT retains only one byte plane per operand and one reusable int32 output plane regardless of channel count. The output itself holds the incremental reconstruction. This is a baseline for H3, not full floating-point GEMM emulation. The collector records capabilities and runs the instrument in three fresh processes per backend by default. Each case uses one warmup and three measured submissions. Per-process and aggregate summaries include exact-contraction throughput and peak explicit scratch bytes.
+
+To measure the same decomposition and reconstruction with native cooperative INT8 matrix instructions on Vulkan:
+
+```powershell
+python tools/benchmark_gpu.py --experiment wide-matrix-cooperative
+```
+
+This separate experiment enables the optional matrix shaders and requires physical cooperative INT8 support. It retains the same scalar baseline, input sets, output contract and scratch accounting; only the byte contraction changes.
 
 ## Numerical studies
 

@@ -1,5 +1,4 @@
 #pragma once
-#include <mathurgy/vk/runtime.hpp>
 #include "gemm_cases.hpp"
 #include <chrono>
 #include <random>
@@ -9,13 +8,15 @@ namespace mathurgy::qualification {
 
 // H3: equal exact integer contracts with bounded temporary storage.
 // Signed 15-bit operands in packed int16 storage, complete matrix tiles.
-inline void benchmark_wide_matrix(unsigned adapter, const std::filesystem::path& shaders) {
+template<class Device>
+void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
+                           gpu::kernel byte_kernel, unsigned tile) {
     using gpu::memory;
     using clock = std::chrono::steady_clock;
-    vk::device device(adapter, 1, vk::matrix_arithmetic::int8);
+    using buffer = decltype(device.allocate(4, memory::device));
     auto encode = device.create_pipeline(gpu::kernel::matrix_encode_int8, shaders);
     auto scalar = device.create_pipeline(gpu::kernel::gemm_int15_exact, shaders);
-    auto matrix = device.create_pipeline(gpu::kernel::cooperative_int8_blocked, shaders);
+    auto matrix = device.create_pipeline(byte_kernel, shaders);
     auto digits = device.create_pipeline(gpu::kernel::matrix_accumulate_digit, shaders);
     auto residues = device.create_pipeline(gpu::kernel::matrix_accumulate_residue, shaders);
     std::cout << std::setprecision(17)
@@ -69,17 +70,17 @@ inline void benchmark_wide_matrix(unsigned adapter, const std::filesystem::path&
                               << ',' << gpu << ',' << wall << '\n';
             }
         };
-        const auto pack = [&](vk::buffer& input, vk::buffer& packed, unsigned n, unsigned mod, unsigned high) {
-            vk::buffer* reads[]{&input}; vk::buffer* writes[]{&packed};
+        const auto pack = [&](buffer& input, buffer& packed, unsigned n, unsigned mod, unsigned high) {
+            buffer* reads[]{&input}; buffer* writes[]{&packed};
             device.dispatch(encode, {(n/4+255)/256}, reads, writes, {n/4, mod, high, 0});
         };
-        const auto multiply = [&](vk::buffer& x, vk::buffer& y, vk::buffer& partial) {
-            vk::buffer* reads[]{&x,&y}; vk::buffer* writes[]{&partial};
-            device.dispatch(matrix, {(d.cols+63)/64, (d.rows+63)/64}, reads, writes,
+        const auto multiply = [&](buffer& x, buffer& y, buffer& partial) {
+            buffer* reads[]{&x,&y}; buffer* writes[]{&partial};
+            device.dispatch(matrix, {(d.cols+tile-1)/tile, (d.rows+tile-1)/tile}, reads, writes,
                             {d.rows,d.cols,d.inner,0});
         };
         measure("scalar", 1, 0, [&] {
-            vk::buffer* reads[]{&da,&db}; vk::buffer* writes[]{&output};
+            buffer* reads[]{&da,&db}; buffer* writes[]{&output};
             device.dispatch(scalar, {d.cols/16,d.rows/16}, reads,writes,{d.rows,d.cols,d.inner,0});
         });
         {
@@ -89,11 +90,11 @@ inline void benchmark_wide_matrix(unsigned adapter, const std::filesystem::path&
             measure("digits", 4, 2ull*(na+nb)+4ull*nc, [&] {
                 pack(da,a0,na,0,0); pack(da,a1,na,0,1);
                 pack(db,b0,nb,0,0); pack(db,b1,nb,0,1);
-                vk::buffer* aa[]{&a0,&a1}, *bb[]{&b0,&b1};
+                buffer* aa[]{&a0,&a1}, *bb[]{&b0,&b1};
                 for (unsigned i = 0; i < 2; ++i)
                     for (unsigned j = 0; j < 2; ++j) {
                         multiply(*aa[i],*bb[j],partial);
-                        vk::buffer* reads[]{&partial}; vk::buffer* writes[]{&output};
+                        buffer* reads[]{&partial}; buffer* writes[]{&output};
                         device.dispatch(digits,{(nc+255)/256},reads,writes,{nc,8*(i+j),unsigned(i+j==0),0});
                     }
             });
@@ -119,7 +120,7 @@ inline void benchmark_wide_matrix(unsigned adapter, const std::filesystem::path&
                     pack(da,ar,na,ch.m,0); pack(db,br,nb,ch.m,0);
                     multiply(ar,br,partial);
                     const auto final_product = ch.prefix*ch.m == product ? product : 0ull;
-                    vk::buffer* reads[]{&partial}; vk::buffer* writes[]{&output};
+                    buffer* reads[]{&partial}; buffer* writes[]{&output};
                     device.dispatch(residues,{(nc+255)/256},reads,writes,
                                     {nc,ch.m,ch.inverse,unsigned(ch.prefix==1),
                                      std::uint32_t(ch.prefix),std::uint32_t(ch.prefix>>32),

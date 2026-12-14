@@ -1,5 +1,5 @@
-[[vk::binding(0, 0)]] StructuredBuffer<uint> input_words;
-[[vk::binding(1, 0)]] RWStructuredBuffer<uint> output_words;
+[[vk::binding(0, 0)]] StructuredBuffer<uint> input_words : register(t0);
+[[vk::binding(1, 0)]] RWStructuredBuffer<uint> output_words : register(u0);
 [[vk::push_constant]] cbuffer Parameters
 {
     uint words, modulus, high_digit, padding;

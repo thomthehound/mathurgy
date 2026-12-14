@@ -1,5 +1,5 @@
-[[vk::binding(0, 0)]] StructuredBuffer<int> partial;
-[[vk::binding(1, 0)]] RWStructuredBuffer<uint2> result;
+[[vk::binding(0, 0)]] StructuredBuffer<int> partial : register(t0);
+[[vk::binding(1, 0)]] RWStructuredBuffer<uint2> result : register(u0);
 [[vk::push_constant]] cbuffer Parameters
 {
     uint count, modulus, inverse, first;

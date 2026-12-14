@@ -1,4 +1,4 @@
-"""Build and measure resident GPU dot products; retain raw and summarized evidence."""
+"""Build and measure resident GPU contractions; retain raw and summarized evidence."""
 import argparse
 import csv
 import itertools
@@ -100,7 +100,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-gpu")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--experiment", choices=("dot", "wide-matrix"), default="dot")
+    parser.add_argument("--experiment", choices=("dot", "wide-matrix", "wide-matrix-cooperative"), default="dot")
     parser.add_argument("--backend", choices=("d3d12", "vk", "both"))
     parser.add_argument("--adapter", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=1800)
@@ -108,10 +108,11 @@ def main():
     args = parser.parse_args()
     if args.adapter < 0 or args.timeout < 1 or args.runs < 1:
         parser.error("adapter must be nonnegative; timeout and runs must be positive")
-    matrix = args.experiment == "wide-matrix"
-    args.backend = args.backend or ("vk" if matrix else "both")
-    if matrix and args.backend != "vk":
-        parser.error("wide-matrix requires Vulkan cooperative INT8")
+    matrix = args.experiment != "dot"
+    cooperative = args.experiment == "wide-matrix-cooperative"
+    args.backend = args.backend or ("vk" if cooperative else "both")
+    if cooperative and args.backend != "vk":
+        parser.error("wide-matrix-cooperative requires Vulkan cooperative INT8")
     build = args.build_dir.resolve()
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     directory = (args.output or ROOT / "build-evidence" / (args.experiment + "-" + stamp)).resolve()
@@ -145,7 +146,7 @@ def main():
         print(name + (": PASS" if result["passed"] else ": FAIL (see logs)"), flush=True)
         return result["passed"], groups
 
-    configured = not matrix or stage("configure", ["cmake", "-S", str(ROOT), "-B", str(build),
+    configured = not cooperative or stage("configure", ["cmake", "-S", str(ROOT), "-B", str(build),
         "-DMATHURGY_COOPERATIVE_MATRIX_QUALIFICATION=ON"])[0]
     if configured and stage("build", ["cmake", "--build", str(build), "--config", "Release", "--parallel"])[0]:
         backends = ("d3d12", "vk") if args.backend == "both" else (args.backend,)
@@ -158,7 +159,7 @@ def main():
             order = backends if run % 2 == 0 else backends[::-1]
             for backend in order:
                 passed, groups = stage(f"{backend}-run-{run + 1}",
-                    [executables[backend], "--bench-wide-matrix" if matrix else "--bench-dot",
+                    [executables[backend], "--bench-" + args.experiment,
                      str(build / "shaders"), str(args.adapter)], True)
                 if passed:
                     results[backend].append(groups)

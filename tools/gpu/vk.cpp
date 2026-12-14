@@ -43,7 +43,15 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-wide-matrix") {
-            benchmark_wide_matrix(adapter_index(argv[3]), argv[2]);
+            vk::device device(adapter_index(argv[3]));
+            benchmark_wide_matrix(device, argv[2], gpu::kernel::gemm_int8,
+                                  gpu::specification(gpu::kernel::gemm_int8).spirv_tile);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--bench-wide-matrix-cooperative") {
+            vk::device device(adapter_index(argv[3]), 1, vk::matrix_arithmetic::int8);
+            benchmark_wide_matrix(device, argv[2], gpu::kernel::cooperative_int8_blocked,
+                                  gpu::specification(gpu::kernel::cooperative_int8_blocked).spirv_tile);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--matrix-int8") {
@@ -86,7 +94,7 @@ int main(int argc, char** argv) {
             vk::report_capabilities(adapter_index(argv[2]));
             return 0;
         }
-        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vk <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --memory <shader-directory> <adapter-index> <memory-type-index> | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --bench-dot <shader-directory> <adapter-index> | --list | --capabilities <adapter-index> | --matrix/--matrix-bounded/--matrix-int8/--matrix-packed/--bench-wide-matrix <shader-directory> <adapter-index>");
+        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vk <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --memory <shader-directory> <adapter-index> <memory-type-index> | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --bench-dot <shader-directory> <adapter-index> | --list | --capabilities <adapter-index> | --matrix/--matrix-bounded/--matrix-int8/--matrix-packed/--bench-wide-matrix/--bench-wide-matrix-cooperative <shader-directory> <adapter-index>");
         const std::filesystem::path shaders(argv[1]);
         vk::device device(adapter_index(argv[2]));
         auto pack_fp16 = device.create_pipeline(gpu::kernel::pack_fp16, shaders);
