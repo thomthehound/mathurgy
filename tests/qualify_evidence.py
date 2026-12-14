@@ -292,3 +292,7 @@ for cases, count in ((INFLIGHT_CASES, 18), (INFLIGHT_PLACEMENT_CASES, 36), (INFL
         else:
             raise AssertionError("incomplete in-flight evidence accepted")
 print("In-flight execution evidence qualification passed")
+
+bandwidth = foundation_cases("bandwidth")
+if len(bandwidth) != 28 or bandwidth & foundation_cases("campaign"):
+    raise AssertionError("incorrect bandwidth workload matrix")

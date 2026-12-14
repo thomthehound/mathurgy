@@ -489,3 +489,15 @@ The 20:06 UTC campaign on 2026-12-14 passed all 13 stages and 1080 measured batc
 | Matrix 1024 square | 9.6978 / 9.6569 | 15.6456 / 15.4494 |
 
 Largest direct vector queue medians are 16.3535/16.8788 ms and CPU consumption 9.7645/9.6983 ms. Vulkan direct delivery improves from 1298.0035 to 26.6781 ms. Host read payload throughput is approximately 27.5/27.7 GB/s; direct delivery payload throughput is 10.3/10.1 GB/s. The four-dispatch vector chain has 3 GiB of logical numerical operand reads and writes for 256 MiB of useful output, giving effective logical operand throughput of 197/191 GB/s over the queue completion interval. These are not DRAM-controller measurements. CPU consumption includes a host memcpy to the reference comparison array and is not a pure read-only bandwidth test. Eliminate unnecessary intermediate materializations before interpreting useful result throughput as a hardware bandwidth limit.
+
+### Fused vector delivery
+
+The 20:12 UTC campaign on 2026-12-14 passed all 21 stages and 972 measured batches (18 configurations per API, nine processes, three samples), with empty error logs. Outputs matched the exact reference; full physical qualification was not repeated. Each batch executes eight jobs with two submissions per job. Both paths directly publish host-visible output. With two workspaces, medians of process medians in milliseconds:
+
+| Vector elements | D3D12 queue ordinary / fused | Vulkan queue ordinary / fused | D3D12 delivery ordinary / fused | Vulkan delivery ordinary / fused |
+|---:|---:|---:|---:|---:|
+| 65536 | 0.3010 / 0.2727 | 0.3795 / 0.3621 | 0.3447 / 0.3219 | 0.4160 / 0.4005 |
+| 1048576 | 1.6102 / 1.2758 | 1.8937 / 1.6648 | 2.5814 / 2.1842 | 2.9111 / 2.6395 |
+| 8388608 | 16.0248 / 10.9534 | 16.7020 / 11.8546 | 24.9144 / 20.7181 | 26.4472 / 21.4015 |
+
+Delivery is the sample-wise sum of queue completion and CPU consumption; reference verification is excluded. Largest-case queue process medians span 14.9584–16.3186 / 10.1370–11.4733 ms on D3D12 and 16.3188–17.0077 / 10.8512–12.1548 ms on Vulkan. Logical operand traffic decreases from 3 GiB to 2 GiB and provisioned numerical storage from 224 to 160 MiB, with unchanged output capacity and submission count. The fused operation is justified by reduced materialization and measured execution benefit. Host consumption remains approximately 9.7–9.8 ms. Establish operation-specific bandwidth with the existing resident kernels rather than infer physical traffic from result delivery.

@@ -71,6 +71,12 @@ RETIRED_SUBGROUP_CASES = {
     for op in ("segmented_uint_sum", "segmented_fp32_sum", "segmented_scan")
     for width in (32, 256, 4096)
 }
+BANDWIDTH_CASES = {
+    (f"bandwidth_{op}", n, 1, 0, 0)
+    for op in ("copy", "fill", "scale", "axpby", "fused", "sum", "dot")
+    for n in (65536, 1048576, 8388608, 65535*256)
+}
+
 RADIX_DIAGNOSTIC_CASES = {
     ("radix_repeat", 65536, 1, rotation, bits)
     for rotation in range(3) for bits in (8, 16, 32)
@@ -167,6 +173,7 @@ FOUNDATION_SUITES = {
     "prepared-sparse": {"spmv_prepared", "sliced_pack", "spmv_pack_sliced"},
     "segmented-schedules": {case[0] for case in SEGMENTED_SCHEDULE_CASES},
     "radix-diagnostic": {case[0] for case in RADIX_DIAGNOSTIC_CASES},
+    "bandwidth": {case[0] for case in BANDWIDTH_CASES},
     "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
@@ -185,7 +192,7 @@ FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in
 def foundation_cases(suite):
     if suite in COMPLETION_CASES:
         return COMPLETION_CASES[suite]
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 

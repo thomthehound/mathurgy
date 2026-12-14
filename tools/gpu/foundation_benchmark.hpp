@@ -419,6 +419,51 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
         });
     }
 
+    if (suite == "bandwidth") {
+        auto scale=device.create_pipeline(gpu::kernel::vector_scale_fp32,shaders);
+        auto fused=device.create_pipeline(gpu::kernel::vector_combine_add_fp32,shaders);
+        for (unsigned n : {65536u,1048576u,8388608u,65535u*256u}) {
+            std::vector<float> a(n),b(n),c(n),expected(n);
+            std::int64_t sum=0, product=0;
+            for (unsigned i=0;i<n;++i) {
+                a[i]=float(int(i%7)-3);
+                b[i]=float(int((i/7)%3)-1);
+                c[i]=float(int((i/11)%5)-2);
+                sum+=static_cast<int>(a[i]);
+                product+=static_cast<int>(a[i]*b[i]);
+            }
+            auto da=foundation_upload(device,a),db=foundation_upload(device,b),dc=foundation_upload(device,c);
+            auto out=gpu::allocate<float>(device,n,memory::device);
+            foundation_exact(device,fill,"bandwidth_copy",n,1,0,0,out,a,[&] {
+                gpu::copy(device,da.view(),out.view());
+            });
+            std::fill(expected.begin(),expected.end(),3.f);
+            foundation_exact(device,fill,"bandwidth_fill",n,1,0,0,out,expected,[&] {
+                gpu::fill32(device,fill,out.view(),3.f);
+            });
+            for (unsigned i=0;i<n;++i) expected[i]=2.f*a[i];
+            foundation_exact(device,fill,"bandwidth_scale",n,1,0,0,out,expected,[&] {
+                gpu::scale(device,scale,2.f,da.view(),out.view());
+            });
+            for (unsigned i=0;i<n;++i) expected[i]=2.f*a[i]-b[i];
+            foundation_exact(device,fill,"bandwidth_axpby",n,1,0,0,out,expected,[&] {
+                gpu::axpby(device,combine,2.f,da.view(),-1.f,db.view(),out.view());
+            });
+            for (unsigned i=0;i<n;++i) expected[i]+=c[i];
+            foundation_exact(device,fill,"bandwidth_fused",n,1,0,0,out,expected,[&] {
+                gpu::axpby_add(device,fused,2.f,da.view(),-1.f,db.view(),dc.view(),out.view());
+            });
+            auto total=gpu::allocate<float>(device,1,memory::device);
+            gpu::sum32 workspace(device,n);
+            foundation_exact(device,fill,"bandwidth_sum",n,1,0,0,total,std::vector<float>{float(sum)},[&] {
+                workspace.record(reduce,fill,da.view(),total.view());
+            });
+            foundation_exact(device,fill,"bandwidth_dot",n,1,0,0,total,std::vector<float>{float(product)},[&] {
+                workspace.record_dot(dot,reduce,fill,da.view(),db.view(),total.view());
+            });
+        }
+    }
+
     if (suite == "indexed-reductions") {
         using op=gpu::indexed_operation;
         auto atomic=device.create_pipeline(gpu::kernel::indexed_atomic_uint,shaders);
@@ -889,9 +934,9 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
 }
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,18> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse",
+    constexpr std::array<std::string_view,19> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
-        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "campaign"};
+        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
