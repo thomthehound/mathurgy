@@ -21,6 +21,7 @@ MATRIX_FIELDS = "operation,rows,cols,inner,pattern,method,channels,scratch_bytes
 MATRIX_CASES = set()
 SIGNIFICAND_CASES = set()
 SIGNIFICAND53_CASES = set()
+SIGNIFICAND53_NATIVE_CASES = set()
 NATIVE_CASES = set()
 FUSED_CASES = set()
 DOT4_CASES = set()
@@ -58,6 +59,7 @@ for rows, cols, inner, pattern in (
     for method, count, scratch in (("scalar", 1, 0), ("digits", 49, 7*inputs+plane),
                                     ("crt", channels, inputs+plane)):
         SIGNIFICAND53_CASES.add((rows, cols, inner, pattern, method, count, scratch))
+    SIGNIFICAND53_NATIVE_CASES.add((rows, cols, inner, pattern, "native_int64", 1, 0))
     for method in ("native_int64", "native_int64_blocked", "native_fp64_int64"):
         NATIVE_CASES.add((rows, cols, inner, pattern, method, 1, 0))
 
@@ -130,7 +132,8 @@ def main():
     parser.add_argument("--experiment", choices=("dot", "wide-matrix", "wide-matrix-cooperative",
                                                 "significand-matrix", "significand-matrix-cooperative",
                                                 "significand-matrix-native", "significand-matrix-native-cooperative",
-                                                "significand53-matrix", "significand53-matrix-cooperative"), default="dot")
+                                                "significand53-matrix", "significand53-matrix-cooperative",
+                                                "significand53-matrix-native", "significand53-matrix-native-cooperative"), default="dot")
     parser.add_argument("--backend", choices=("d3d12", "vk", "both"))
     parser.add_argument("--adapter", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=1800)
@@ -142,7 +145,7 @@ def main():
     cooperative = args.experiment.endswith("-cooperative")
     full = args.experiment.startswith("significand-")
     wide = args.experiment.startswith("significand53-")
-    native = args.experiment in ("significand-matrix-native", "significand-matrix-native-cooperative")
+    native = args.experiment.endswith(("-native", "-native-cooperative"))
     args.backend = args.backend or ("vk" if cooperative else "both")
     if cooperative and args.backend != "vk":
         parser.error("cooperative matrix experiments require Vulkan cooperative INT8")
@@ -191,7 +194,7 @@ def main():
         for run in range(args.runs):
             order = backends if run % 2 == 0 else backends[::-1]
             for backend in order:
-                cases = SIGNIFICAND53_CASES if wide else SIGNIFICAND_CASES.union(NATIVE_CASES if native else ()) if full else MATRIX_CASES.union(
+                cases = SIGNIFICAND53_CASES.union(SIGNIFICAND53_NATIVE_CASES if native else ()) if wide else SIGNIFICAND_CASES.union(NATIVE_CASES if native else ()) if full else MATRIX_CASES.union(
                     FUSED_CASES if cooperative else DOT4_CASES if matrix and backend == "d3d12" else ())
                 passed, groups = stage(f"{backend}-run-{run + 1}",
                     [executables[backend], "--bench-" + args.experiment,

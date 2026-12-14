@@ -83,6 +83,8 @@ python tools/benchmark_gpu.py --experiment significand53-matrix-cooperative
 
 The signed 53-bit significand experiment uses INT64 input storage and exact four-word two's-complement outputs. At K <= 16384 the magnitude is below 2^120, requiring up to 121 signed bits. Direct 32-bit arithmetic deposits 16x16-bit products into signed radix-65536 coefficients, propagating carries every 256 terms. Seven balanced bytes require 49 byte contractions; streamed CRT uses enough pairwise coprime odd moduli to exceed 2^(107 + ceil(log2(K))). Both reuse one INT32 partial plane, with seven encoded planes per operand for digits and one for CRT. The host reference uses independent 16-bit-limb multiplication and signed addition. No native INT64 or FP64 shader arithmetic is required. The common and cooperative variants use the same input distributions and numerical contract. Exponent variation and final floating-point rounding are separate research targets.
 
+The `significand53-matrix-native` and `significand53-matrix-native-cooperative` experiments additionally compare a signed radix-2^27 decomposition using native INT64 accumulation. Each operand has two balanced digits; four products feed three coefficients, normalized every 512 terms into the 128-bit output. Both use the same exact reference and zero global scratch for the direct INT64 path. Native FP64 is not required.
+
 ## Numerical studies
 
 ```sh

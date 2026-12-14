@@ -17,7 +17,7 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
                            gpu::kernel byte_kernel, unsigned tile,
                            std::optional<gpu::kernel> direct_packed = std::nullopt) {
     static_assert(Bits == 15 || Bits == 24 || Bits == 53);
-    static_assert(!Native || Bits == 24);
+    static_assert(!Native || Bits != 15);
     constexpr bool Full = Bits != 15, Wide = Bits == 53;
     using gpu::memory;
     using clock = std::chrono::steady_clock;
@@ -36,7 +36,9 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
     auto residues = device.create_pipeline(Wide ? gpu::kernel::matrix_accumulate_residue128 : gpu::kernel::matrix_accumulate_residue, shaders);
     std::optional<decltype(matrix)> packed, packed_blocked, fused, fused_blocked;
     std::optional<decltype(matrix)> native_int64, native_int64_blocked, native_fp64;
-    if constexpr (Native) {
+    if constexpr (Native && Wide) {
+        native_int64.emplace(device.create_pipeline(gpu::kernel::gemm_significand53_int64, shaders));
+    } else if constexpr (Native) {
         native_int64.emplace(device.create_pipeline(gpu::kernel::gemm_significand_int64, shaders));
         native_int64_blocked.emplace(device.create_pipeline(gpu::kernel::gemm_significand_int64_blocked, shaders));
         native_fp64.emplace(device.create_pipeline(gpu::kernel::gemm_significand_fp64, shaders));
@@ -167,8 +169,10 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
         direct("scalar", scalar);
         if constexpr (Native) {
             direct("native_int64", *native_int64);
-            direct("native_int64_blocked", *native_int64_blocked, 32);
-            direct("native_fp64_int64", *native_fp64);
+            if constexpr (!Wide) {
+                direct("native_int64_blocked", *native_int64_blocked, 32);
+                direct("native_fp64_int64", *native_fp64);
+            }
         }
         if (packed) {
             const auto run_packed = [&](const char* name, auto& pipeline, unsigned width) {

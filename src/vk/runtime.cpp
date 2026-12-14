@@ -699,7 +699,8 @@ pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& sh
     const auto spec = gpu::specification(id);
     if (spec.family == gpu::kernel_family::dxil)
         throw std::invalid_argument("kernel unavailable on Vulkan");
-    if (((id == gpu::kernel::gemm_significand_int64 || id == gpu::kernel::gemm_significand_int64_blocked) && !impl->wide.int64) ||
+    if (((id == gpu::kernel::gemm_significand_int64 || id == gpu::kernel::gemm_significand_int64_blocked ||
+          id == gpu::kernel::gemm_significand53_int64) && !impl->wide.int64) ||
         (id == gpu::kernel::gemm_significand_fp64 && (!impl->wide.int64 || !impl->wide.fp64)))
         throw std::invalid_argument("kernel requires enabled wide shader arithmetic");
     const auto code = gpu::detail::read_shader(shaders / (std::string(spec.name) + ".spv"));
