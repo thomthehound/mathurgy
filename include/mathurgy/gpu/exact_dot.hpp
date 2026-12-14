@@ -16,6 +16,19 @@ auto make_exact_fp16_dot_pipelines(Device& device, const std::filesystem::path& 
                                     device.create_pipeline(kernel::reduce_fp16_exact, shaders), fill};
 }
 
+// Round resident exact accumulators directly to FP32, nearest even.
+// Every nonzero accumulator is in the normal finite FP32 range.
+template<class Device, class Pipeline, class Buffer>
+void round_fp32(Device& device, Pipeline& pipeline,
+                buffer_view<fp16_dot_accumulator, Buffer> input, buffer_view<float, Buffer> output) {
+    if (input.size() != output.size() || input.size() > 65535u * 256)
+        throw std::invalid_argument("invalid accumulator conversion extent");
+    if (!input.size()) return;
+    const auto count = static_cast<std::uint32_t>(input.size());
+    const buffer_range<Buffer> reads[]{input.bytes()}, writes[]{output.bytes()};
+    device.dispatch(pipeline, {(count + 255) / 256}, reads, writes, {count, 0, 0, 0});
+}
+
 // Exact sum of products of finite binary16 values, with no floating-point
 // operations or rounding. Nonfinite logical inputs are outside the contract.
 // Every product has magnitude < 2^80 in units of 2^-48; fewer than 2^24

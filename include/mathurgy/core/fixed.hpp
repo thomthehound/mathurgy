@@ -1,4 +1,5 @@
 #pragma once
+#include <mathurgy/core/binary.hpp>
 #include <array>
 #include <cstdint>
 
@@ -12,4 +13,7 @@ struct fp16_dot_accumulator {
     constexpr bool operator==(const fp16_dot_accumulator&) const = default;
 };
 static_assert(sizeof(fp16_dot_accumulator) == 16);
+
+// Round once, to nearest even, with tininess detected after rounding.
+arithmetic_result convert(format to, fp16_dot_accumulator x);
 }

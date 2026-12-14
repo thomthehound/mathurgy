@@ -1,4 +1,4 @@
-#include <mathurgy/core/binary.hpp>
+#include <mathurgy/core/fixed.hpp>
 #include <mathurgy/core/wide.hpp>
 #include <mathurgy/aie/target.hpp>
 #include <bit>
@@ -42,10 +42,43 @@ void native_products(format f, std::mt19937_64& rng) {
     }
 }
 
+void fixed_conversion() {
+    for (auto f : {format::fp16,format::bf16,format::fp32,format::fp64,format::fp80}) {
+        const auto t = traits(f);
+        const auto bias = static_cast<std::uint16_t>(t.bias());
+        const auto zero = convert(f, fp16_dot_accumulator{});
+        require(zero.value == binary{} && !zero.flags.inexact,"fixed zero");
+        const auto one = convert(f, fp16_dot_accumulator{{0,65536,0,0}});
+        require(one.value == binary{false,bias,0} && !one.flags.inexact,"fixed one");
+        const auto negative = convert(f, fp16_dot_accumulator{{0,0xffff0000u,~0u,~0u}});
+        require(negative.value == binary{true,bias,0} && !negative.flags.inexact,"fixed negative one");
+    }
+    const auto tiny = convert(format::fp16,fp16_dot_accumulator{{1,0,0,0}});
+    require(tiny.value == binary{} && tiny.flags.inexact && tiny.flags.underflow,"fixed underflow");
+    const auto subnormal_tie = convert(format::fp16,fp16_dot_accumulator{{1u<<23,0,0,0}});
+    require(subnormal_tie.value == binary{} && subnormal_tie.flags.inexact && subnormal_tie.flags.underflow,"fixed subnormal tie");
+    const auto normal_boundary = convert(format::fp16,fp16_dot_accumulator{{0xff800000u,3,0,0}});
+    require(normal_boundary.value == binary{false,1,0} && normal_boundary.flags.inexact &&
+            !normal_boundary.flags.underflow,"fixed normal boundary");
+    const auto overflow = convert(format::fp16,fp16_dot_accumulator{{0,0xfff00000u,0,0}});
+    require(overflow.value == binary{false,31,0} && overflow.flags.overflow && overflow.flags.inexact,"fixed overflow tie");
+    const auto even = convert(format::fp32,fp16_dot_accumulator{{1u<<24,65536,0,0}});
+    const auto odd = convert(format::fp32,fp16_dot_accumulator{{3u<<24,65536,0,0}});
+    const auto above = convert(format::fp32,fp16_dot_accumulator{{(1u<<24)+1,65536,0,0}});
+    require(even.value == binary{false,127,0} && even.flags.inexact,"fixed even tie");
+    require(odd.value == binary{false,127,2} && odd.flags.inexact,"fixed odd tie");
+    require(above.value == binary{false,127,1} && above.flags.inexact,"fixed sticky bit");
+    const auto carry = convert(format::fp32,fp16_dot_accumulator{{0xff000000u,0x1ffffu,0,0}});
+    require(carry.value == binary{false,128,0} && carry.flags.inexact,"fixed rounding carry");
+    const auto minimum = convert(format::fp80,fp16_dot_accumulator{{0,0,0,0x80000000u}});
+    require(minimum.value == binary{true,16383+79,0} && !minimum.flags.inexact,"fixed minimum");
+}
+
 int main() {
     try {
         require(multiply_wide(~std::uint64_t{0},~std::uint64_t{0}) ==
                 limbs128{1,0,0,0,65534,65535,65535,65535},"wide product");
+        fixed_conversion();
         std::mt19937_64 rng(42);
         native_products<float,std::uint32_t>(format::fp32,rng);
         native_products<double,std::uint64_t>(format::fp64,rng);
