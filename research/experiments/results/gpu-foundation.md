@@ -229,3 +229,21 @@ The 18:01 UTC focused campaign passed all 2,160 timed samples (120 configuration
 | 65535 | 98.92 / 16.76 | 84.00 / 23.08 |
 
 The largest pack-and-contract batch improves from 116.12 to 35.12 µs and 111.76 to 50.48 µs respectively. The tiled packer loses on three-entry rows and does not materially improve the outlier-heavy large fixtures. Retain both explicit schedules. At 65535 rows with width 17, even tiled pack-and-contract is slower than direct CSR (20.92 and 30.20 µs). Coefficient reuse remains necessary to amortize conversion. The focused suite validates every measured result but does not repeat the complete physical or asynchronous qualification.
+
+### Batched resident sparse solvers
+
+The 18:15 UTC focused campaign on 2026-12-14 passed all 324 timed submissions (18 configurations per API, three processes and three measured submissions), with no nonempty error logs. Independently valued tridiagonal systems share one CSR topology. Each system completed eight CG or seven PCG iterations within a 32-step budget. Times are medians of process medians in microseconds; each entry covers the entire batch.
+
+| Order | Systems | CG D3D12 | CG Vulkan | PCG D3D12 | PCG Vulkan |
+|---:|---:|---:|---:|---:|---:|
+| 64 | 1 | 12.68 | 10.80 | 11.56 | 9.96 |
+| 64 | 32 | 12.64 | 10.76 | 11.48 | 9.80 |
+| 64 | 256 | 15.08 | 12.44 | 13.48 | 11.40 |
+| 129 | 1 | 15.48 | 12.40 | 13.80 | 11.52 |
+| 129 | 32 | 14.96 | 12.20 | 13.72 | 11.24 |
+| 129 | 256 | 17.64 | 14.20 | 15.96 | 13.20 |
+| 256 | 1 | 16.16 | 13.04 | 14.88 | 11.96 |
+| 256 | 32 | 16.16 | 13.04 | 14.40 | 11.88 |
+| 256 | 256 | 19.40 | 15.56 | 17.68 | 14.52 |
+
+At order 256, CG throughput increases by approximately 213 and 215 times between one and 256 systems; queue throughput is 13.2 and 16.5 million systems/s. Synchronous batch wall medians are 71.6 and 64.9 µs. GPU process medians for the 256-system CG case span 19.40–19.44 and 15.32–15.68 µs. These rates exclude allocation, placement, reset and validation. The focused suite validates each timed result, but does not repeat full numerical and asynchronous qualification. The fixtures are well-conditioned; broader sparsity, conditioning, heterogeneous convergence histories and larger batches remain unmeasured.
