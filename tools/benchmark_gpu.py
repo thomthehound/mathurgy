@@ -87,7 +87,7 @@ COMPLEX_CASES = {
 } | {
     ("complex_gemv", m, n, 0, variant)
     for m, n in ((32, 128), (256, 4096), (4096, 256), (2048, 2048))
-    for variant in (0, 1)
+    for variant in (0, 1, 2)
 } | {
     ("complex_gemm_batch", n, batches, n, variant)
     for n in (4, 8, 16) for batches in (1, 32, 256) for variant in (0, 1)

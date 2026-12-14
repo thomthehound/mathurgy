@@ -137,6 +137,34 @@ void gemv(Device& device, Pipeline& pipeline, Pipeline& zero,
                      transposed?pitch:1u,op==matrix_op::adjoint?0x80000000u:0u,0,0,0});
 }
 
+// A split transposed contraction gives independent workgroups 256 physical
+// rows each. The caller owns compact output-major partials [cols, tiles].
+// Both passes are recorded without synchronizing or materializing A^T/A^H.
+// Use the ordinary GEMV for empty domains.
+template<class Device, class Pipeline, class Buffer>
+void gemv_transpose_split(Device& device, Pipeline& partial_pipeline, Pipeline& sum_pipeline,
+                          matrix_view<complex32,Buffer> a, buffer_view<complex32,Buffer> x,
+                          buffer_view<complex32,Buffer> y, buffer_view<complex32,Buffer> partials,
+                          matrix_op op = matrix_op::transpose) {
+    const auto l=a.layout();
+    const auto tiles=l.rows?(l.rows-1)/256+1:0;
+    if ((op!=matrix_op::transpose && op!=matrix_op::adjoint) ||
+        !l.cols || l.cols>65535 || !tiles || tiles>65535 ||
+        x.size()!=l.rows || y.size()!=l.cols || partials.size()!=l.cols*tiles)
+        throw std::invalid_argument("invalid split complex GEMV extent");
+    validate_matrix_indexing(a);
+    const auto outputs=static_cast<std::uint32_t>(l.cols);
+    const auto blocks=static_cast<std::uint32_t>(tiles);
+    const buffer_range<Buffer> reads[]{a.bytes(),x.bytes()}, writes[]{partials.bytes()};
+    device.dispatch(partial_pipeline,{(outputs+15)/16,blocks},reads,writes,
+                    {outputs,static_cast<std::uint32_t>(l.rows),1u,
+                     static_cast<std::uint32_t>(l.row_stride),
+                     op==matrix_op::adjoint?0x80000000u:0u,blocks,0,0});
+    const buffer_range<Buffer> partial_reads[]{partials.bytes()}, result_writes[]{y.bytes()};
+    device.dispatch(sum_pipeline,{outputs},partial_reads,result_writes,
+                    {outputs*blocks,blocks,0,0});
+}
+
 // Small independent compact matrices in strided batches. Strides are in
 // complex elements, include any inter-matrix padding, and must cover one
 // complete matrix. Views span the population through its last logical

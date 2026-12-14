@@ -95,6 +95,7 @@ void benchmark_complex(Device& device, const std::filesystem::path& shaders) {
     auto sums=gpu::make_complex_sum_pipelines(device,shaders,fill);
     auto gemm=device.create_pipeline(gpu::kernel::complex_gemm,shaders);
     auto gemv=device.create_pipeline(gpu::kernel::complex_gemv,shaders);
+    auto split=device.create_pipeline(gpu::kernel::complex_gemv_split,shaders);
     auto batch_gemm=device.create_pipeline(gpu::kernel::complex_gemm_batch,shaders);
     const auto wide=[](complex32 z) { return std::complex<double>(z.real,z.imag); };
     const auto narrow=[](std::complex<double> z) { return complex32{float(z.real()),float(z.imag())}; };
@@ -192,6 +193,13 @@ void benchmark_complex(Device& device, const std::filesystem::path& shaders) {
                 gpu::gemv(device,gemv,zero,da.matrix({d.rows,d.cols}),dx.view(),dy.view(),
                           variant?gpu::matrix_op::adjoint:gpu::matrix_op::none);
             });
+            if (variant) {
+                auto partials=gpu::allocate<complex32>(device,std::size_t(rows)*((inner+255)/256),memory::device);
+                measure("complex_gemv",d.rows,d.cols,0,2,dy,expected,[&] {
+                    gpu::gemv_transpose_split(device,split,sums.sum,da.matrix({d.rows,d.cols}),
+                        dx.view(),dy.view(),partials.view(),gpu::matrix_op::adjoint);
+                });
+            }
         }
     }
     // Identical resident storage and arithmetic for individually recorded

@@ -105,6 +105,8 @@ void qualify_complex_matrices(Device& device, const std::filesystem::path& shade
     using gpu::matrix_op;
     auto gemm=device.create_pipeline(gpu::kernel::complex_gemm,shaders);
     auto gemv=device.create_pipeline(gpu::kernel::complex_gemv,shaders);
+    auto split=device.create_pipeline(gpu::kernel::complex_gemv_split,shaders);
+    auto sum=device.create_pipeline(gpu::kernel::complex_sum,shaders);
     auto zero=device.create_pipeline(gpu::kernel::complex_zero,shaders);
     constexpr std::array ops{matrix_op::none,matrix_op::transpose,matrix_op::adjoint};
     constexpr complex32 guard{-12345.f,98765.f};
@@ -216,9 +218,19 @@ void qualify_complex_matrices(Device& device, const std::filesystem::path& shade
             rc.read(c); ry.read(y);
             check(c,cr,cb); check(y,yr,yb);
             rz.read(y); check(y,zr,zb);
+            if (oa!=matrix_op::none && d.rows && d.inner) {
+                const auto tiles=(d.inner+255)/256;
+                auto partials=gpu::allocate<complex32>(device,std::size_t(d.rows)*tiles,memory::device);
+                device.begin();
+                gpu::copy(device,hy.view(),dy.view());
+                gpu::gemv_transpose_split(device,split,sum,da.matrix(al,start),
+                    dx.view(start,d.inner),dy.view(start,d.rows),partials.view(),oa);
+                gpu::copy(device,dy.view(),ry.view());
+                device.submit(); ry.read(y); check(y,yr,yb);
+            }
         }
         std::cout << "Complex GEMM/GEMV: " << d.rows << "x" << d.cols << "x" << d.inner
-                  << ", pitched normal/transpose/adjoint and dependent results passed\n";
+                  << ", pitched normal/transpose/adjoint, split and dependent results passed\n";
     }
 }
 

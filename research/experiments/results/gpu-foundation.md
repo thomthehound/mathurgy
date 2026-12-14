@@ -557,3 +557,39 @@ The original 107 configurations per API were compared against matched baseline e
 | Vulkan GEMM 128 cubed | 5.64 | 6.32 | 6.28–6.32 |
 
 The medium-size vector cases retain distinct timing populations, including process medians near baseline. The Vulkan GEMM differences are small in absolute time but reproducible within this campaign; corresponding median host wall times change from 41.7 to 44.2 µs and 45.8 to 48.1 µs. No causal implementation defect has been established. Radix variability and lower fill throughput remain documented in the focused evidence. The qualified foundation retains these results rather than claiming uniform acceleration. Physical coverage is limited to the measured adapter and driver; the unsupported graph execution mechanisms and other hardware targets remain independently unqualified.
+
+## Complex arithmetic: initial physical performance
+
+Windows Release, 2026-12-14, Radeon 8060S, Vulkan driver 8389024. Both APIs passed complex arithmetic, reductions, pitched contractions and independent strided batches. The initial complex campaign passed 13 stages, with 50 configurations per API, five independent processes and three measured samples each (1500 measured samples). The timing boundary excludes allocation, upload, output seeding and readback verification.
+
+Bilinear dot, GPU median of process medians (µs):
+
+| Complex elements | D3D12 fused / materialized | Vulkan fused / materialized |
+|---:|---:|---:|
+| 1024 | 1.32 / 2.16 | 1.88 / 2.32 |
+| 65536 | 4.48 / 3.68 | 3.56 / 3.96 |
+| 1048576 | 27.08 / 46.24 | 21.96 / 38.16 |
+| 8388608 | 591.40 / 1184.68 | 568.04 / 1138.20 |
+
+The largest fused contraction reads 128 MiB of logical inputs at 227/236 GB/s (D3D12/Vulkan); it avoids a 64 MiB intermediate and 128 MiB of additional logical traffic. These are not measured physical bus bytes. The D3D12 65536-element exception has nearly identical complete submission medians (51.70/51.50 µs).
+
+For 256 independent square matrices, individual dispatch versus population dispatch (µs):
+
+| Order | D3D12 GPU | Vulkan GPU | D3D12 wall | Vulkan wall |
+|---:|---:|---:|---:|---:|
+| 4 | 396.40 / 1.64 | 406.44 / 1.32 | 516.40 / 51.10 | 514.50 / 40.80 |
+| 8 | 401.24 / 1.80 | 413.08 / 2.20 | 522.80 / 54.10 | 518.50 / 40.10 |
+| 16 | 415.08 / 5.52 | 421.28 / 7.32 | 539.20 / 58.10 | 528.30 / 47.50 |
+
+The population schedule eliminates per-matrix recording. For a single order-16 matrix the tiled schedule has lower GPU time on both APIs.
+
+Direct GEMM and GEMV (GPU µs):
+
+| Case | D3D12 median / process range | Vulkan median / process range |
+|---|---:|---:|
+| GEMM 512 cubed | 161.24 / 159.28–163.52 | 207.84 / 112.52–208.04 |
+| GEMM 1024 cubed | 1068.04 / 1059.44–1071.48 | 1631.68 / 855.00–1639.36 |
+| GEMV physical 4096 x 256 | 10.80 / 10.76–10.92 | 11.48 / 10.76–11.60 |
+| Adjoint GEMV physical 4096 x 256 | 87.68 / 87.16–88.88 | 80.12 / 79.40–80.76 |
+
+The adjoint contraction assigns 16 workgroups to the long physical row extent. A split schedule is a candidate for increasing independent work without rearranging the matrix. The large Vulkan GEMM timings have distinct process populations; no causal implementation defect is established.
