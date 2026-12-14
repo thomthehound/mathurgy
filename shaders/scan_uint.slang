@@ -11,47 +11,76 @@
     uint count, padding0, padding1, padding2;
 };
 
-groupshared uint tree[256];
+groupshared uint tree[64];
 #ifdef MATHURGY_SEGMENTED
 groupshared uint carry;
 #endif
 
-// Work-efficient exclusive scan of a zero-padded tile. Lane zero owns the total.
-uint scan_tile(uint t, uint a, uint b)
+// Each lane owns four adjacent elements. Scan their register totals
+// through a radix-four tree; lane zero retains the complete tile total.
+uint scan_tile(uint t, uint value, out uint total)
 {
-    tree[t] = a;
-    tree[t + 128] = b;
+    tree[t] = value;
     GroupMemoryBarrierWithGroupSync();
-
-    for (uint stride = 1; stride < 256; stride <<= 1)
+    [unroll]
+    for (uint stride = 1; stride < 16; stride *= 4)
     {
-        uint right = (t + 1) * 2 * stride - 1;
-        if (right < 256) tree[right] += tree[right - stride];
+        uint right = (t + 1) * 4 * stride - 1;
+        if (right < 64)
+            tree[right] += tree[right - stride] + tree[right - 2*stride] + tree[right - 3*stride];
         GroupMemoryBarrierWithGroupSync();
     }
-    uint total = 0;
+
+    total = 0;
     if (t == 0)
     {
-        total = tree[255];
-        tree[255] = 0;
+        uint a = tree[15], b = tree[31], c = tree[47], d = tree[63];
+        tree[15] = 0;
+        tree[31] = a;
+        tree[47] = a + b;
+        tree[63] = a + b + c;
+        total = a + b + c + d;
     }
     GroupMemoryBarrierWithGroupSync();
-    for (uint stride = 128; stride > 0; stride >>= 1)
+    [unroll]
+    for (uint stride = 4; stride > 0; stride /= 4)
     {
-        uint right = (t + 1) * 2 * stride - 1;
-        if (right < 256)
+        uint right = (t + 1) * 4 * stride - 1;
+        if (right < 64)
         {
-            uint left = tree[right - stride];
-            tree[right - stride] = tree[right];
-            tree[right] += left;
+            uint a = tree[right - 3*stride], b = tree[right - 2*stride];
+            uint c = tree[right - stride], prefix = tree[right];
+            tree[right - 3*stride] = prefix;
+            tree[right - 2*stride] = prefix + a;
+            tree[right - stride] = prefix + a + b;
+            tree[right] = prefix + a + b + c;
         }
         GroupMemoryBarrierWithGroupSync();
     }
-    return total;
+    return tree[t];
+}
+
+uint4 load_values(uint first, uint last)
+{
+    uint4 values = uint4(0);
+    [unroll]
+    for (uint j = 0; j < 4; ++j)
+        if (first + j < last) values[j] = input_values[first + j];
+    return values;
+}
+
+void store_prefixes(uint first, uint last, uint prefix, uint4 values)
+{
+    [unroll]
+    for (uint j = 0; j < 4; ++j)
+    {
+        if (first + j < last) prefixes[first + j] = prefix;
+        prefix += values[j];
+    }
 }
 
 [shader("compute")]
-[numthreads(128, 1, 1)]
+[numthreads(64, 1, 1)]
 void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 {
     uint t = lane.x;
@@ -61,25 +90,20 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     GroupMemoryBarrierWithGroupSync();
     for (uint base = first; base < last; base += 256)
     {
-        uint i = base + t, j = i + 128;
-        uint a = 0, b = 0;
-        if (i < last) a = input_values[i];
-        if (j < last) b = input_values[j];
-        uint prior = carry;
-        uint total = scan_tile(t, a, b);
-        if (i < last) prefixes[i] = prior + tree[t];
-        if (j < last) prefixes[j] = prior + tree[t + 128];
+        uint i = base + 4*t;
+        uint4 values = load_values(i, last);
+        uint prior = carry, total;
+        uint prefix = scan_tile(t, values.x + values.y + values.z + values.w, total);
+        store_prefixes(i, last, prior + prefix, values);
         if (t == 0) carry = prior + total;
         GroupMemoryBarrierWithGroupSync();
     }
 #else
-    uint i = group.x * 256 + t, j = i + 128;
-    uint a = 0, b = 0;
-    if (i < count) a = input_values[i];
-    if (j < count) b = input_values[j];
-    uint total = scan_tile(t, a, b);
+    uint i = group.x * 256 + 4*t;
+    uint4 values = load_values(i, count);
+    uint total;
+    uint prefix = scan_tile(t, values.x + values.y + values.z + values.w, total);
     if (t == 0) totals[group.x] = total;
-    if (i < count) prefixes[i] = tree[t];
-    if (j < count) prefixes[j] = tree[t + 128];
+    store_prefixes(i, count, prefix, values);
 #endif
 }

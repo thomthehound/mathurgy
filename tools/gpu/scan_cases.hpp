@@ -13,7 +13,7 @@ void qualify_scan(Device& device, Pipeline& scan, Pipeline& add, Pipeline& compa
         result.write(bytes);
         return result;
     };
-    for (const unsigned n : {1u, 255u, 256u, 257u, 65536u, 65537u, 1000003u}) {
+    for (const unsigned n : {1u, 3u, 4u, 5u, 63u, 64u, 65u, 255u, 256u, 257u, 65536u, 65537u, 1000003u}) {
         const auto bytes = std::size_t(n) * 4;
         gpu::exclusive_scan workspace(device, n);
         auto input = device.allocate(bytes, memory::device);
