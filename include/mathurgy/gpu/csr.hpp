@@ -3,6 +3,8 @@
 #include <mathurgy/gpu/matrix.hpp>
 #include <mathurgy/gpu/fill.hpp>
 #include <span>
+#include <bit>
+#include <type_traits>
 #include <algorithm>
 #include <mathurgy/gpu/matrix_view.hpp>
 
@@ -75,15 +77,28 @@ void csr_offsets(Device& device, Pipeline& pipeline, std::uint32_t rows,
     device.dispatch(pipeline, {scan_tiles(rows + 1)}, reads, writes, {rows, entries, 0, 0});
 }
 
+// Select the row schedule for the workload; no topology conversion is needed.
+enum class csr_row_lanes : std::uint32_t { scalar = 1, eight = 8, thirty_two = 32, workgroup = 128 };
+
+inline std::uint32_t spmv_groups(std::uint32_t rows, csr_row_lanes schedule) {
+    switch (schedule) {
+    case csr_row_lanes::scalar: case csr_row_lanes::eight:
+    case csr_row_lanes::thirty_two: case csr_row_lanes::workgroup: break;
+    default: throw std::invalid_argument("invalid CSR row schedule");
+    }
+    const auto rows_per_group = 128u / static_cast<std::uint32_t>(schedule);
+    return rows ? 1 + (rows - 1) / rows_per_group : 0;
+}
+
 // Row-grouped CSR; columns need not be ordered and duplicates contribute separately.
 // Offsets and column indices are valid by construction. FP32 products and accumulation;
 // the workgroup reduction order is not a correctly rounded dot-product contract.
-// An indirect packet selects the full row grid for nonempty storage, the
+// An indirect packet selects spmv_groups(rows, schedule) for nonempty storage, the
 // full fill grid for an all-zero matrix, or zero X groups.
 template<class Device, class Pipeline, class Buffer>
 void spmv(Device& device, Pipeline& pipeline, Pipeline& fill, csr_view<float, std::uint32_t, Buffer> matrix,
           buffer_view<float, Buffer> x, buffer_view<float, Buffer> y,
-          Buffer* arguments = nullptr) {
+          std::type_identity_t<Buffer>* arguments = nullptr, csr_row_lanes schedule = csr_row_lanes::workgroup) {
     if (matrix.rows() > 65535 || matrix.cols() > UINT32_MAX ||
         matrix.nnz() > 65535u * 256 || (matrix.nnz() && (!matrix.rows() || !matrix.cols())) ||
         x.size() != matrix.cols() || y.size() != matrix.rows())
@@ -96,8 +111,10 @@ void spmv(Device& device, Pipeline& pipeline, Pipeline& fill, csr_view<float, st
     const auto rows = static_cast<std::uint32_t>(matrix.rows());
     const buffer_range<Buffer> reads[]{matrix.offsets().bytes(), matrix.indices().bytes(),
                                       matrix.values().bytes(), x.bytes()}, writes[]{y.bytes()};
-    if (arguments) device.dispatch_indirect(pipeline, *arguments, reads, writes, {rows, 0, 0, 0});
-    else device.dispatch(pipeline, {rows}, reads, writes, {rows, 0, 0, 0});
+    const auto groups = spmv_groups(rows, schedule);
+    const constants params{rows, static_cast<std::uint32_t>(std::countr_zero(static_cast<std::uint32_t>(schedule))), 0, 0};
+    if (arguments) device.dispatch_indirect(pipeline, *arguments, reads, writes, params);
+    else device.dispatch(pipeline, {groups}, reads, writes, params);
 }
 
 // Missing diagonal entries yield zero; duplicates are summed in CSR order.

@@ -124,8 +124,8 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline>& kernels, Pipeline& 
         device.submit();
         const auto rhs_view = gpu::view<float>(b, 0, n);
         const auto norm_view = gpu::view<float>(norm, 0, 1);
-        const auto exercise = [&](auto input, Pipeline& matvec, const char* name) {
-            gpu::conjugate_gradient solver(device, kernels, matvec, input, tolerance_squared, gpu::view<float>(x, 0, n));
+        const auto exercise = [&](auto input, Pipeline& matvec, const char* name, gpu::csr_row_lanes schedule) {
+            gpu::conjugate_gradient solver(device, kernels, matvec, input, tolerance_squared, gpu::view<float>(x, 0, n), schedule);
             device.begin();
             device.copy(hx, x);
             solver.record_init(rhs_view);
@@ -210,8 +210,9 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline>& kernels, Pipeline& 
                       << ", recomputed FP32 residual squared " << recomputed_squared
                       << ", maximum solution error " << max_error << '\n';
         };
-        exercise(matrix, spmv, "CSR CG");
-        exercise(gpu::matrix<float>(dd,layout),gemv,"dense CG");
+        exercise(matrix, spmv, "CSR CG", gpu::csr_row_lanes::workgroup);
+        exercise(matrix, spmv, "scalar-row CSR CG", gpu::csr_row_lanes::scalar);
+        exercise(gpu::matrix<float>(dd,layout),gemv,"dense CG", gpu::csr_row_lanes::workgroup);
     }
 }
 
@@ -269,10 +270,10 @@ void qualify_pcg(Device& device, const std::filesystem::path& shaders, gpu::cg_p
         gpu::copy(device,ha.view(),da.view()); gpu::copy(device,hb.view(),db.view());
         gpu::copy(device,hv.view(),dv.view()); gpu::copy(device,ho.view(),doff.view());
         gpu::copy(device,hi.view(),di.view()); device.submit();
-        const auto exercise=[&](auto matrix, Pipeline& matvec, const char* name) {
+        const auto exercise=[&](auto matrix, Pipeline& matvec, const char* name, gpu::csr_row_lanes schedule) {
             const gpu::diagonal_preconditioner preconditioner{inverse.view(),init,control,update};
             constexpr float tolerance=1e-8f;
-            gpu::conjugate_gradient solver(device,kernels,matvec,matrix,tolerance,dx.view(),preconditioner);
+            gpu::conjugate_gradient solver(device,kernels,matvec,matrix,tolerance,dx.view(),schedule,preconditioner);
             device.begin();
             gpu::copy(device,hx.view(),dx.view());
             if constexpr (std::is_same_v<decltype(matrix),std::remove_cv_t<decltype(csr)>>)
@@ -349,8 +350,9 @@ void qualify_pcg(Device& device, const std::filesystem::path& shaders, gpu::cg_p
                       << status.iterations << ", true residual squared " << true_squared
                       << ", maximum solution error " << max_error << '\n';
         };
-        exercise(csr,spmv,"CSR PCG");
-        exercise(dense,gemv,"dense PCG");
+        exercise(csr,spmv,"CSR PCG",gpu::csr_row_lanes::workgroup);
+        exercise(csr,spmv,"scalar-row CSR PCG",gpu::csr_row_lanes::scalar);
+        exercise(dense,gemv,"dense PCG",gpu::csr_row_lanes::workgroup);
     }
 }
 }

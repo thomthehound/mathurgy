@@ -40,7 +40,8 @@ typealias Partial = float;
     uint count, padding0, padding1, padding2;
 };
 
-groupshared Partial partial[128];
+typealias ReductionValue = Partial;
+#include "row_reduce.slangh"
 
 // Preserve the 256-element dot tile and 128-lane reduction tree.
 // A*p is dead after the residual update; its slot becomes z for PCG.
@@ -76,20 +77,14 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
         sum += r*r;
 #endif
     }
-    partial[lane.x] = sum;
-    GroupMemoryBarrierWithGroupSync();
-    for (uint stride = 64; stride > 0; stride >>= 1)
-    {
-        if (lane.x < stride) partial[lane.x] += partial[lane.x + stride];
-        GroupMemoryBarrierWithGroupSync();
-    }
+    sum = row_reduce(sum, lane.x, 128);
     if (lane.x == 0)
     {
 #ifdef MATHURGY_PRECONDITIONED
-        residual_partials[group.x] = partial[0].x;
-        rho_partials[group.x] = partial[0].y;
+        residual_partials[group.x] = sum.x;
+        rho_partials[group.x] = sum.y;
 #else
-        residual_partials[group.x] = partial[0];
+        residual_partials[group.x] = sum;
 #endif
     }
 }

@@ -13,7 +13,7 @@
 {
     uint phase;
     float tolerance_squared;
-    uint rows, tiles;
+    uint matvec_groups, tiles;
 };
 
 // Public state: status, completed iterations, squared residual, coefficient.
@@ -148,7 +148,8 @@ typealias Partial = float2;
 #else
 typealias Partial = float;
 #endif
-groupshared Partial partial[128];
+typealias ReductionValue = Partial;
+#include "row_reduce.slangh"
 
 Partial load_partial(uint i)
 {
@@ -176,15 +177,8 @@ void main(uint3 lane : SV_GroupThreadID)
     {
         for (uint i = lane.x; i < tiles; i += 128)
             sum += load_partial(i);
-        partial[lane.x] = sum;
-        GroupMemoryBarrierWithGroupSync();
-        for (uint stride = 64; stride > 0; stride >>= 1)
-        {
-            if (lane.x < stride) partial[lane.x] += partial[lane.x + stride];
-            GroupMemoryBarrierWithGroupSync();
-        }
+        sum = row_reduce(sum, lane.x, 128);
         if (lane.x != 0) return;
-        sum = partial[0];
     }
 #ifdef MATHURGY_PRECONDITIONED
     advance(sum.x, sum.y);
@@ -195,7 +189,7 @@ void main(uint3 lane : SV_GroupThreadID)
     if (phase == 0 || state[0] != 0)
     {
         bool running = state[0] == 0;
-        row_args[0] = running ? rows : 0;
+        row_args[0] = running ? matvec_groups : 0;
         tile_args[0] = running ? tiles : 0;
         row_args[1] = row_args[2] = 1;
         tile_args[1] = tile_args[2] = 1;

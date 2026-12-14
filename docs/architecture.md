@@ -116,6 +116,8 @@ CSR transpose retains a stable destination-to-source permutation and transposed 
 
 Native dispatch records all required resource dependencies, including indirect argument consumption, in a single barrier command when dependencies exist. Vulkan uses core synchronization2 with individual buffer stage/access scopes. D3D12 uses implicit buffer promotion and decay at submission boundaries and explicit transitions or UAV ordering within a command list. Resource ownership and writable binding exclusivity remain unchanged.
 
+CSR SpMV accepts explicit 1-, 8-, 32- or 128-lane row schedules; each 128-lane workgroup owns 128, 16, 4 or 1 independent rows, respectively. All schedules use the original CSR topology and preserve the ordinary FP32 reduction contract. CG uses the selected grid for its device-generated indirect packets. Ordinary reductions and CG partials combine two tree levels per synchronization round, retaining the original radix-2 association without depending on subgroup width or lane mapping.
+
 ## Native GPU foundation merge gates
 
 The initial GPU foundation includes the following library-level completion gates. The scope is a coherent FP32 scientific computing foundation, not an exhaustive catalogue of numerical algorithms. Each operation is qualified on physical D3D12 and Vulkan devices with explicit placement, ownership and numerical contracts.

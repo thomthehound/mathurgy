@@ -5,25 +5,26 @@
 [[vk::binding(4, 0)]] RWStructuredBuffer<float> output_values : register(u0);
 [[vk::push_constant]] cbuffer Dimensions
 {
-    uint rows, padding0, padding1, padding2;
+    uint rows, row_shift, padding1, padding2;
 };
 
-groupshared float partial[128];
+typealias ReductionValue = float;
+#include "row_reduce.slangh"
 
 [shader("compute")]
 [numthreads(128, 1, 1)]
 void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 {
-    uint first = offsets[group.x], last = offsets[group.x + 1];
+    uint row_lanes = 1u << row_shift;
+    uint row = group.x * (128u >> row_shift) + (lane.x >> row_shift);
+    uint local = lane.x & (row_lanes - 1);
     float sum = 0.0f;
-    for (uint i = first + lane.x; i < last; i += 128)
-        sum += coefficients[i] * vector_values[columns[i]];
-    partial[lane.x] = sum;
-    GroupMemoryBarrierWithGroupSync();
-    for (uint stride = 64; stride > 0; stride >>= 1)
+    if (row < rows)
     {
-        if (lane.x < stride) partial[lane.x] += partial[lane.x + stride];
-        GroupMemoryBarrierWithGroupSync();
+        uint first = offsets[row], last = offsets[row + 1];
+        for (uint i = first + local; i < last; i += row_lanes)
+            sum += coefficients[i] * vector_values[columns[i]];
     }
-    if (lane.x == 0) output_values[group.x] = partial[0];
+    sum = row_reduce(sum, lane.x, row_lanes);
+    if (local == 0 && row < rows) output_values[row] = sum;
 }

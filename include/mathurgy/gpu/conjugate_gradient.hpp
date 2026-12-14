@@ -69,6 +69,8 @@ class conjugate_gradient {
     static_assert(dense || std::is_same_v<Matrix, csr_view<float, std::uint32_t, buffer>>);
     using range = buffer_range<buffer>;
     std::uint32_t rows, tiles;
+    csr_row_lanes row_lanes;
+    std::uint32_t matvec_groups;
     float tolerance_squared;
     Matrix matrix;
     vector solution;
@@ -96,12 +98,20 @@ class conjugate_gradient {
         return static_cast<std::uint32_t>(n);
     }
 
+    static std::uint32_t matrix_groups(std::uint32_t n, csr_row_lanes schedule) {
+        if constexpr (dense) {
+            if (schedule != csr_row_lanes::workgroup)
+                throw std::invalid_argument("CSR row schedule requires a CSR matrix");
+            return n;
+        } else return spmv_groups(n, schedule);
+    }
+
     void multiply(vector input, buffer* arguments = nullptr) {
         const auto output = view<float>(product, 0, rows);
         if constexpr (dense)
             gemv(device, matvec, kernels.fill, matrix, input, output, matrix_op::none, arguments);
         else
-            spmv(device, matvec, kernels.fill, matrix, input, output, arguments);
+            spmv(device, matvec, kernels.fill, matrix, input, output, arguments, row_lanes);
     }
 
     // Emit one partial per 256 elements for the scalar controller.
@@ -113,7 +123,7 @@ class conjugate_gradient {
 
     void control(std::uint32_t phase) {
         buffer* writes[]{&state, &row_args, &tile_args};
-        const constants params{phase, std::bit_cast<std::uint32_t>(tolerance_squared), rows, tiles};
+        const constants params{phase, std::bit_cast<std::uint32_t>(tolerance_squared), matvec_groups, tiles};
         if (preconditioner) {
             buffer* reads[]{&partials, &*rho_partials};
             device.dispatch(preconditioner->control, {1}, reads, writes, params);
@@ -126,8 +136,10 @@ class conjugate_gradient {
 public:
     conjugate_gradient(Device& d, cg_pipelines<Pipeline>& p, Pipeline& matrix_vector,
                        Matrix a, float tolerance, vector x,
+                       csr_row_lanes schedule = csr_row_lanes::workgroup,
                        std::optional<preconditioner_type> diagonal = std::nullopt)
         : device(d), kernels(p), matvec(matrix_vector), rows(extent(a, x, tolerance, diagonal)), tiles(scan_tiles(rows)),
+          row_lanes(schedule), matvec_groups(matrix_groups(rows, schedule)),
           tolerance_squared(tolerance), matrix(a), solution(x), preconditioner(diagonal),
           residual(d.allocate(std::size_t(rows) * 4, memory::device)),
           direction(d.allocate(residual.size(), memory::device)),
@@ -197,11 +209,12 @@ public:
 // Device and pipeline determine the solver type; buffer arguments need not
 // deduce the dependent allocation type.
 template<class Device, class Pipeline, class Matrix, class Buffer>
-conjugate_gradient(Device&, cg_pipelines<Pipeline>&, Pipeline&, Matrix, float, buffer_view<float, Buffer>)
+conjugate_gradient(Device&, cg_pipelines<Pipeline>&, Pipeline&, Matrix, float, buffer_view<float, Buffer>,
+                   csr_row_lanes = csr_row_lanes::workgroup)
     -> conjugate_gradient<Device, Pipeline, Matrix>;
 
 template<class Device, class Pipeline, class Matrix, class Buffer>
 conjugate_gradient(Device&, cg_pipelines<Pipeline>&, Pipeline&, Matrix, float, buffer_view<float, Buffer>,
-                   diagonal_preconditioner<Pipeline, Buffer>)
+                   csr_row_lanes, diagonal_preconditioner<Pipeline, Buffer>)
     -> conjugate_gradient<Device, Pipeline, Matrix>;
 }

@@ -92,13 +92,13 @@ void qualify_sparse(Device& device, Pipeline& iota, Pipeline& network, Pipeline&
                 gpu::view<std::uint32_t>(csr_columns, 0, n), gpu::view<float>(csr_values, 0, n));
             gpu::spmv(device, spmv, fill, matrix, gpu::view<float>(vector, 0, d.cols),
                       gpu::view<float>(output, 0, d.rows));
+            device.copy(output, ry);
             device.copy(offsets, ro); device.copy(csr_columns, rc);
-            device.copy(csr_values, rv); device.copy(output, ry); device.copy(permutation, rp);
+            device.copy(csr_values, rv); device.copy(permutation, rp);
             device.submit();
             ro.read(std::as_writable_bytes(std::span(actual_offsets)));
             rc.read(std::as_writable_bytes(std::span(actual_columns)));
             rv.read(std::as_writable_bytes(std::span(actual_values)));
-            ry.read(std::as_writable_bytes(std::span(actual_y)));
             rp.read(std::as_writable_bytes(std::span(actual_order)));
             if (actual_offsets != expected_offsets || actual_order != order)
                 throw std::runtime_error("COO to CSR ordering/offset mismatch");
@@ -108,17 +108,29 @@ void qualify_sparse(Device& device, Pipeline& iota, Pipeline& network, Pipeline&
                     throw std::runtime_error("CSR gather mismatch");
             double maximum = 0;
             constexpr double u = std::numeric_limits<float>::epsilon() / 2.0;
-            for (unsigned r = 0; r < d.rows; ++r) {
-                const double error = std::abs(double(actual_y[r]) - expected[r]);
-                const double ku = 2.0 * (expected_offsets[r + 1] - expected_offsets[r]) * u;
-                const double limit = pattern == 0 ? 0 : ku / (1 - ku) * magnitude[r];
-                if (!std::isfinite(error) || error > limit)
-                    throw std::runtime_error("CSR SpMV mismatch at row " + std::to_string(r));
-                maximum = std::max(maximum, error);
+            for (const auto schedule : {gpu::csr_row_lanes::workgroup, gpu::csr_row_lanes::scalar,
+                                        gpu::csr_row_lanes::eight, gpu::csr_row_lanes::thirty_two}) {
+                if (schedule != gpu::csr_row_lanes::workgroup) {
+                    device.begin();
+                    device.copy(hy, output);
+                    gpu::spmv(device, spmv, fill, matrix, gpu::view<float>(vector, 0, d.cols),
+                              gpu::view<float>(output, 0, d.rows), nullptr, schedule);
+                    device.copy(output, ry);
+                    device.submit();
+                }
+                ry.read(std::as_writable_bytes(std::span(actual_y)));
+                for (unsigned r = 0; r < d.rows; ++r) {
+                    const double error = std::abs(double(actual_y[r]) - expected[r]);
+                    const double ku = 2.0 * (expected_offsets[r + 1] - expected_offsets[r]) * u;
+                    const double limit = pattern == 0 ? 0 : ku / (1 - ku) * magnitude[r];
+                    if (!std::isfinite(error) || error > limit)
+                        throw std::runtime_error("CSR SpMV mismatch at row " + std::to_string(r));
+                    maximum = std::max(maximum, error);
+                }
             }
             std::cout << "Resident COO to CSR + SpMV: " << d.rows << 'x' << d.cols
                       << ", " << n << " entries, " << (pattern == 0 ? "exact" : "bounded")
-                      << ", maximum absolute error " << maximum << '\n';
+                      << ", all four row schedules, maximum absolute error " << maximum << '\n';
         }
     }
 }

@@ -30,7 +30,8 @@ typealias Value = uint;
     uint count, width, row_stride, element_stride;
 };
 
-groupshared Value partial[128];
+typealias ReductionValue = Value;
+#include "row_reduce.slangh"
 
 [shader("compute")]
 [numthreads(128, 1, 1)]
@@ -79,12 +80,6 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 #endif
 #endif
 #endif
-    partial[lane.x] = sum;
-    GroupMemoryBarrierWithGroupSync();
-    for (uint stride = 64; stride > 0; stride >>= 1)
-    {
-        if (lane.x < stride) partial[lane.x] += partial[lane.x + stride];
-        GroupMemoryBarrierWithGroupSync();
-    }
-    if (lane.x == 0) output_values[segment] = partial[0];
+    sum = row_reduce(sum, lane.x, 128);
+    if (lane.x == 0) output_values[segment] = sum;
 }
