@@ -65,13 +65,21 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
         }
     }
     GroupMemoryBarrierWithGroupSync();
-    for (uint i = 0; i < long_count; ++i)
+    // A single outlier owns the full group; clustered outliers share
+    // independent reduction rows. All lanes follow the same batch schedule.
+    uint count = long_count;
+    uint lanes = count <= 1 ? 128u : count <= 4 ? 32u : 8u;
+    uint local = lane.x & (lanes-1);
+    uint slot = lane.x / lanes;
+    uint batch = 128u / lanes;
+    for (uint i = 0; i < count; i += batch)
     {
-        uint long_row = long_rows[i];
-        float sum = row_reduce(row_dot(long_row, lane.x, 128), lane.x, 128);
-        if (lane.x == 0) output_values[long_row] = sum;
-        // The row leader must finish reading partials before they are reused.
-        if (i+1 < long_count) GroupMemoryBarrierWithGroupSync();
+        bool valid = i+slot < count;
+        uint long_row = valid ? long_rows[i+slot] : 0;
+        float sum = valid ? row_dot(long_row,local,lanes) : 0.0f;
+        sum = row_reduce(sum,lane.x,lanes);
+        if (valid && local == 0) output_values[long_row] = sum;
+        if (i+batch < count) GroupMemoryBarrierWithGroupSync();
     }
 #else
     uint row_lanes = 1u << row_shift;

@@ -152,7 +152,7 @@ void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm, Pipe
                              gpu::dimensions{7,257,513}, gpu::dimensions{257,3,17},
                              gpu::dimensions{513,1,1}, gpu::dimensions{19,16,33},
                              gpu::dimensions{19,17,33}, gpu::dimensions{5,64,17},
-                             gpu::dimensions{5,65,17}, gpu::dimensions{5,128,17}}) {
+                             gpu::dimensions{5,65,17}, gpu::dimensions{5,128,17}, gpu::dimensions{129,1,33}}) {
         const auto m = shape.rows, n = shape.cols, k = shape.inner;
         const row_major_layout al{m,k,k+3}, bl{k,n,n+5}, cl{m,n,n+7};
         std::vector<float> a(start+al.span_size()+3, guard), b(start+bl.span_size()+3, guard),
@@ -163,7 +163,8 @@ void qualify_linear_algebra(Device& device, Pipeline& gemv, Pipeline& spmm, Pipe
         for (unsigned row=0; row<m; ++row) {
             for (unsigned col=0; col<k; ++col) a[start+row*al.row_stride+col]=0;
             if (row%3 != 1)
-                for (unsigned j=0; j<(m==257 && row%5!=0 ? row%7 : k+2); ++j) {
+                for (unsigned j=0; j<(m==257 && row%5!=0 ? row%7 :
+                                     m==129 && row%41!=0 ? row%7 : k+2); ++j) {
                     const unsigned col=(j*17u+row)%k;
                     const float v=float(int(j%7)-3)/8;
                     columns.push_back(col); values.push_back(v);

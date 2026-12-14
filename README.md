@@ -202,7 +202,7 @@ The caller retains the collection, borrowed pipelines, buffers and solver throug
 
 For narrow CSR SpMM with at most 128 RHS columns, use `spmm<true>` with `csr_spmm_packed`. The ordinary `spmm` uses the full-width schedule.
 
-For SpMV with predominantly short rows and occasional long outliers, `spmv_adaptive` uses the `csr_spmv_adaptive` pipeline. It groups short rows and cooperatively processes long rows without repacking or global scratch. Fixed-width schedules remain available.
+For SpMV with predominantly short rows and occasional long outliers, `spmv_adaptive` uses the `csr_spmv_adaptive` pipeline. It groups short rows and cooperatively processes long rows in parallel batches without repacking or global scratch. Fixed-width schedules remain available.
 
 The direct solver interface in `mathurgy/gpu/direct_solve.hpp` provides in-place lower Cholesky factorization, repeated SPD solves using the resident factor, and standalone lower/upper triangular solves with optional transposition. Both factor and RHS accept independent row pitches. A resident `uint32_t` status reports the first invalid pivot; `gpu::no_invalid_pivot` denotes success. Failed factorization does not regularize the input and suppresses subsequent solves using that status.
 
