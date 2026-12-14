@@ -290,7 +290,7 @@ Every sample checks numerical output. Preparation, allocation and validation are
 
 The CSV `variant` identifies radix key width, GEMV orientation (0/1), CSR lanes per row or dense CG/PCG (0). For CSR contractions, `inner` is stored entries per row; for CG/PCG it is the recording budget. Completed iterations are reported separately from terminal slots.
 
-The `subgroup` and `subgroup-scan` suites compare shared-memory and native subgroup reductions and exclusive scans, respectively (variants 0 and 1). Reductions require compute subgroup arithmetic; scans additionally require full 32-lane execution (Shader Model 6.6 on D3D12, even in a common-kernel SM 6.4 build). FP32 reduction order is not fixed.
+The `segmented-schedules` suite compares shared-memory and native subgroup segmented sums and scans at three segment lengths (variants 0 and 1). Native scans require full 32-lane execution (Shader Model 6.6 on D3D12).
 
 The separate `sparse-irregular` suite compares four fixed-width SpMV schedules with the adaptive schedule (variant 0). Its `inner` field identifies isolated long rows (0), clustered long rows (1), or alternating empty and long rows (2).
 
@@ -298,4 +298,4 @@ The `contraction-schedules` suite compares 32/64 GEMM tiles and direct/split col
 
 The separate `iterative-phases` suite measures initialization, one active iteration and 32 terminal slots independently. Each phase validates the initial state, the first iteration against an independent reference, or exact preservation of terminal state and solution. The iteration field counts completed iterations in the measured interval. This suite is excluded from `all` to preserve baseline compatibility.
 
-Use `--suite campaign` for physical and asynchronous qualification followed by all 253 configurations. With `--baseline`, the original 107 configurations are compared against historical evidence; the remaining configurations retain raw timings and summaries for current-revision comparisons.
+Use `--suite campaign` for physical and asynchronous qualification followed by all 241 configurations. With `--baseline`, the original 107 configurations are compared against historical evidence; the remaining configurations retain raw timings and summaries for current-revision comparisons.

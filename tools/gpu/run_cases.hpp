@@ -1,14 +1,13 @@
 #pragma once
 #include <mathurgy/gpu/runs.hpp>
 #include "gemm_cases.hpp"
-#include "scan_cases.hpp"
 #include <algorithm>
 
 namespace mathurgy::qualification {
 
 template<class Device, class Pipeline>
 void qualify_runs(Device& device, Pipeline& segmented, Pipeline& mark,
-                  Pipeline& scan, Pipeline& add, Pipeline& encode) {
+                  Pipeline& scan, Pipeline& add, Pipeline& encode, Pipeline* native = nullptr) {
     using gpu::memory;
     const auto stage = [&](const auto& values) {
         auto bytes = std::as_bytes(std::span(values));
@@ -52,6 +51,15 @@ void qualify_runs(Device& device, Pipeline& segmented, Pipeline& mark,
         read_output.read(std::as_writable_bytes(std::span(actual)));
         if (actual != expected) throw std::runtime_error("segmented scan mismatch");
 
+        if (native) {
+            device.begin(); device.copy(hs, output);
+            gpu::segmented_scan_uint(device, *native, n, static_cast<unsigned>(ranges.size() - 1),
+                                     input, range_buffer, output);
+            device.copy(output, read_output); device.submit();
+            read_output.read(std::as_writable_bytes(std::span(actual)));
+            if (actual != expected) throw std::runtime_error("native segmented scan mismatch");
+        }
+
         gpu::run_encoding_uint runs(device, n);
         std::vector<std::uint32_t> actual_offsets(n + 1);
         for (unsigned pattern = 0; pattern < 3; ++pattern) {
@@ -88,18 +96,6 @@ void qualify_runs(Device& device, Pipeline& segmented, Pipeline& mark,
         std::cout << "Segmented uint32 scan + run encoding: " << n
                   << " elements, exact, single/distinct/repeated runs\n";
     }
-}
-template<class Device, class Pipeline>
-void qualify_subgroup_scans(Device& device, const std::filesystem::path& shaders,
-                            Pipeline& add, Pipeline& compact, Pipeline& mark, Pipeline& encode) {
-    if (!device.supports_subgroup_arithmetic() || !device.supports_subgroup_size(32)) {
-        std::cout << "Full 32-lane subgroup unavailable; subgroup scans not qualified\n";
-        return;
-    }
-    auto scan = device.create_pipeline(gpu::kernel::scan_subgroup_uint, shaders);
-    auto segmented = device.create_pipeline(gpu::kernel::segmented_scan_subgroup_uint, shaders);
-    qualify_scan(device, scan, add, compact);
-    qualify_runs(device, segmented, mark, scan, add, encode);
 }
 
 }

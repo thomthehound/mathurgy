@@ -77,11 +77,7 @@ uint subgroup_scan_tile(uint base, uint last, uint carry_in)
     uint a = lo.x + lo.y + lo.z + lo.w;
     uint b = hi.x + hi.y + hi.z + hi.w;
     uint prefix = carry_in + WavePrefixSum(a+b);
-#ifdef MATHURGY_SEGMENTED
     uint total = WaveActiveSum(a+b);
-#else
-    uint total = prefix+a+b;
-#endif
     store_prefixes(first, last, prefix, lo);
     store_prefixes(first+4, last, prefix+a, hi);
     return total;
@@ -94,15 +90,10 @@ uint subgroup_scan_tile(uint base, uint last, uint carry_in)
 [numthreads(32, 1, 1)]
 void main(uint3 group : SV_GroupID)
 {
-#ifdef MATHURGY_SEGMENTED
     uint first = offsets[group.x], last = offsets[group.x+1];
     uint running = 0;
     for (uint base = first; base < last; base += 256)
         running += subgroup_scan_tile(base, last, running);
-#else
-    uint total = subgroup_scan_tile(group.x*256, count, 0);
-    if (WaveGetLaneIndex() == 31) totals[group.x] = total;
-#endif
 }
 #else
 [shader("compute")]

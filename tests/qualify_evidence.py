@@ -104,28 +104,11 @@ with TemporaryDirectory() as tmp:
         raise AssertionError("zero completed steps accepted for active iteration")
 print("Solver phase evidence qualification passed")
 
-for suite, count in (("subgroup", 24), ("subgroup-scan", 6)):
-    with TemporaryDirectory() as tmp:
-        raw = Path(tmp) / "subgroup.csv"
-        cases = foundation_cases(suite)
-        if len(cases) != count or cases & foundation_cases("all"):
-            raise AssertionError("subgroup cases changed the foundation matrix")
-        with raw.open("w", newline="", encoding="utf-8") as out:
-            writer = csv.writer(out)
-            writer.writerow(FOUNDATION_FIELDS)
-            for key in sorted(cases):
-                for sample in range(3):
-                    writer.writerow((*key, sample, 0.01, 0.02, 0.03, 0.05, 0))
-        read_foundation(raw, cases)
-if foundation_cases("subgroup") & foundation_cases("subgroup-scan"):
-    raise AssertionError("subgroup reduction and scan cases overlap")
-print("Subgroup evidence qualification passed")
-
 with TemporaryDirectory() as tmp:
     root = Path(tmp)
     cases = foundation_cases("campaign")
     parts = [foundation_cases(suite) for suite in CAMPAIGN_SUITES]
-    if len(cases) != 253 or len(cases) != sum(map(len, parts)) or cases != set.union(*parts):
+    if len(cases) != 241 or len(cases) != sum(map(len, parts)) or cases != set.union(*parts):
         raise AssertionError("incorrect campaign workload matrix")
     baseline = root / "baseline"
     baseline.mkdir()

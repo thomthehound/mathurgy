@@ -123,7 +123,13 @@ int main(int argc, char** argv) {
         auto fill = device.create_pipeline(gpu::kernel::fill32, shaders);
         auto segmented = gpu::make_segmented_sum_pipelines(device, shaders, fill);
         auto histogram = device.create_pipeline(gpu::kernel::histogram_uint, shaders);
-        qualify_reduction(device, reduce, segmented, histogram, scan, scan_add);
+        std::optional<decltype(segmented)> native_segments;
+        if (device.supports_subgroup_arithmetic())
+            native_segments.emplace(gpu::segmented_sum_pipelines{
+                device.create_pipeline(gpu::kernel::segmented_sum_subgroup_uint, shaders),
+                device.create_pipeline(gpu::kernel::segmented_sum_subgroup_fp32, shaders), fill});
+        qualify_reduction(device, reduce, segmented, histogram, scan, scan_add,
+                          native_segments ? &*native_segments : nullptr);
         auto network = device.create_pipeline(gpu::kernel::sort_network_uint, shaders);
         auto rank = device.create_pipeline(gpu::kernel::radix_rank_uint, shaders);
         auto scatter = device.create_pipeline(gpu::kernel::radix_scatter_uint, shaders);
@@ -139,8 +145,11 @@ int main(int argc, char** argv) {
         auto segmented_scan = device.create_pipeline(gpu::kernel::segmented_scan_uint, shaders);
         auto run_heads = device.create_pipeline(gpu::kernel::run_heads_uint, shaders);
         auto run_encode = device.create_pipeline(gpu::kernel::run_encode_uint, shaders);
-        qualify_runs(device, segmented_scan, run_heads, scan, scan_add, run_encode);
-        qualify_subgroup_scans(device, shaders, scan_add, compact, run_heads, run_encode);
+        std::optional<decltype(segmented_scan)> native_scan;
+        if (device.supports_subgroup_arithmetic() && device.supports_subgroup_size(32))
+            native_scan.emplace(device.create_pipeline(gpu::kernel::segmented_scan_subgroup_uint, shaders));
+        qualify_runs(device, segmented_scan, run_heads, scan, scan_add, run_encode,
+                     native_scan ? &*native_scan : nullptr);
         auto groups = device.create_pipeline(gpu::kernel::dispatch_groups, shaders);
         auto consume = device.create_pipeline(read_shader(shaders / "indirect_probe_uint.dxil"), {2, 1});
         qualify_indirect(device, scan, scan_add, compact, groups, consume);
@@ -150,8 +159,8 @@ int main(int argc, char** argv) {
         auto& fp32_reduce = cg.reduce;
         auto& fp32_dot = cg.dot;
         auto fp32_dynamic = device.create_pipeline(gpu::kernel::dynamic_segmented_sum_fp32, shaders);
-        qualify_fp32_reduction(device, fp32_reduce, fp32_dot, segmented);
-        qualify_subgroup_reduction(device, shaders, fill, histogram, scan, scan_add);
+        qualify_fp32_reduction(device, fp32_reduce, fp32_dot, segmented,
+                              native_segments ? &*native_segments : nullptr);
         auto fp16_dot = gpu::make_narrow_dot_pipelines<format::fp16>(device, shaders, fp32_reduce, fill);
         auto bf16_dot = gpu::make_narrow_dot_pipelines<format::bf16>(device, shaders, fp32_reduce, fill);
         qualify_packed_dot(device, fp16_dot);

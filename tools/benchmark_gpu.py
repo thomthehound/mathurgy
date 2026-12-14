@@ -59,13 +59,10 @@ IRREGULAR_CASES = {
     for pattern in (0, 1, 2) for lanes in (0, 1, 8, 32, 128)
 }
 
-SUBGROUP_CASES = {
-    (op, n, 1, 0, variant) for op in ("subgroup_uint_sum", "subgroup_fp32_sum", "subgroup_fp32_dot")
-    for n in (1024, 65536, 1048576, 8388608) for variant in (0, 1)
-}
-
-SUBGROUP_SCAN_CASES = {
-    ("subgroup_scan", n, 1, 0, variant) for n in (1024, 65536, 1048576) for variant in (0, 1)
+SEGMENTED_SCHEDULE_CASES = {
+    (op, 1048576, 1048576 // width, width, variant)
+    for op in ("segmented_uint_sum", "segmented_fp32_sum", "segmented_scan")
+    for width in (32, 256, 4096) for variant in (0, 1)
 }
 
 CONTRACTION_SCHEDULE_CASES = {
@@ -86,8 +83,7 @@ FOUNDATION_SUITES = {
     "gemv": {"gemv"},
     "sparse": {"spmv", "spmm"},
     "sparse-irregular": {"spmv_irregular"},
-    "subgroup": {case[0] for case in SUBGROUP_CASES},
-    "subgroup-scan": {case[0] for case in SUBGROUP_SCAN_CASES},
+    "segmented-schedules": {case[0] for case in SEGMENTED_SCHEDULE_CASES},
     "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
@@ -95,12 +91,12 @@ FOUNDATION_SUITES = {
 }
 
 
-CAMPAIGN_SUITES = ("all", "iterative-phases", "sparse-irregular", "subgroup", "subgroup-scan", "contraction-schedules")
+CAMPAIGN_SUITES = ("all", "iterative-phases", "sparse-irregular", "segmented-schedules", "contraction-schedules")
 FOUNDATION_SUITES["campaign"] = set.union(*(FOUNDATION_SUITES[suite] for suite in CAMPAIGN_SUITES))
 
 
 def foundation_cases(suite):
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SUBGROUP_CASES | SUBGROUP_SCAN_CASES | CONTRACTION_SCHEDULE_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 

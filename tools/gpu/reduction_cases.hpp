@@ -2,13 +2,13 @@
 #include <mathurgy/gpu/reduction.hpp>
 #include <mathurgy/gpu/scan.hpp>
 #include "gemm_cases.hpp"
-#include "fp32_reduction_cases.hpp"
 
 namespace mathurgy::qualification {
 
 template<class Device, class Pipeline>
 void qualify_reduction(Device& device, Pipeline& reduce, gpu::segmented_sum_pipelines<Pipeline>& segmented,
-                       Pipeline& histogram, Pipeline& scan, Pipeline& add) {
+                       Pipeline& histogram, Pipeline& scan, Pipeline& add,
+                       gpu::segmented_sum_pipelines<Pipeline>* native = nullptr) {
     using gpu::memory;
     const auto stage = [&](const auto& values) {
         auto bytes = std::as_bytes(std::span(values));
@@ -59,6 +59,20 @@ void qualify_reduction(Device& device, Pipeline& reduce, gpu::segmented_sum_pipe
             if (actual[s] != expected) throw std::runtime_error("segmented uint reduction mismatch");
         }
 
+        if (native) {
+            device.begin();
+            device.copy(seed, results);
+            gpu::segmented_sum(device, *native, gpu::view<std::uint32_t>(input, 0, n),
+                gpu::view<std::uint32_t>(ranges, 0, segments + 1), gpu::view<std::uint32_t>(results, 0, segments));
+            device.copy(results, read_results); device.submit();
+            read_results.read(std::as_writable_bytes(std::span(actual)));
+            for (unsigned s = 0; s < segments; ++s) {
+                std::uint32_t expected = 0;
+                for (unsigned i = offsets[s]; i < offsets[s + 1]; ++i) expected += values[i];
+                if (actual[s] != expected) throw std::runtime_error("native segmented uint reduction mismatch");
+            }
+        }
+
         // Histogram -> exclusive scan, with device-resident bin offsets and total.
         // Reuse the histogram storage for a changed input to detect stale counts.
         const unsigned bins = n == 1 ? 1 : n == 257 ? 17 : 256;
@@ -101,23 +115,6 @@ void qualify_reduction(Device& device, Pipeline& reduce, gpu::segmented_sum_pipe
         std::cout << "Uint32 reduction + segmented sum + histogram/scan: " << n
                   << " elements, " << segments << " segments, " << bins << " bins, exact\n";
     }
-}
-
-template<class Device, class Pipeline>
-void qualify_subgroup_reduction(Device& device, const std::filesystem::path& shaders,
-                                Pipeline& fill, Pipeline& histogram, Pipeline& scan, Pipeline& add) {
-    if (!device.supports_subgroup_arithmetic()) {
-        std::cout << "Subgroup arithmetic unavailable; subgroup kernels not qualified\n";
-        return;
-    }
-    auto uint_reduce = device.create_pipeline(gpu::kernel::reduce_subgroup_uint, shaders);
-    auto fp32_reduce = device.create_pipeline(gpu::kernel::reduce_subgroup_fp32, shaders);
-    auto dot = device.create_pipeline(gpu::kernel::dot_subgroup_fp32, shaders);
-    gpu::segmented_sum_pipelines segments{
-        device.create_pipeline(gpu::kernel::segmented_sum_subgroup_uint, shaders),
-        device.create_pipeline(gpu::kernel::segmented_sum_subgroup_fp32, shaders), fill};
-    qualify_reduction(device, uint_reduce, segments, histogram, scan, add);
-    qualify_fp32_reduction(device, fp32_reduce, dot, segments);
 }
 
 template<class T, class Device, class Pipeline>

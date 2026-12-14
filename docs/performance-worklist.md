@@ -5,7 +5,7 @@ The [foundation baseline](../research/experiments/results/gpu-foundation.md) sup
 | Priority | Target | Measurement and acceptance |
 |---|---|---|
 | 1 | Solver dependencies | Eliminate terminal CG/PCG recording and dispatch costs through explicit device-owned execution. Improve Cholesky factorization panels and trailing updates. |
-| 2 | Sparse and parallel primitive regressions | Resolve D3D12 wide SpMM regression; simplify unsuccessful subgroup sum/dot and scan schedules or demonstrate a distinct benefit. Measure segmented scan separately before retaining its native schedule. |
+| 2 | Sparse and parallel primitive regressions | Resolve D3D12 wide SpMM regression; measure segmented subgroup schedules before retaining them. |
 | 3 | Dense contractions | Retain measured tile and split-column strategies; improve large contractions and fused epilogues at equal numerical accuracy. |
 | 4 | Sparse and ordering primitives | Improve locality and mixed row scheduling without penalizing clustered long rows. Investigate distinct radix timing modes. Preserve duplicates and stable ordering. |
 | 5 | Native execution overhead | Measure resident batches, recording, submission, allocation and resource reuse. Compare repeated dependent and independent workloads without introducing hidden waits or copies. |
@@ -16,4 +16,4 @@ Use focused foundation suites while tuning; run the complete campaign on both AP
 python tools/benchmark_gpu.py --experiment foundation --suite campaign --backend both --runs 3 --baseline "build-evidence/<baseline-directory>"
 ```
 
-The campaign builds once, qualifies numerical and asynchronous execution on each API, then measures 253 configurations per API. The original 107 are compared against the successful foundation baseline; the remaining configurations isolate solver phases and compare competing schedules on the current revision. The baseline directory must contain the successful manifest, raw CSVs and capability reports. Comparison reports retain actual CG/PCG iteration ranges; a speedup in a fixed recording budget is not necessarily an iteration speedup.
+The campaign builds once, qualifies numerical and asynchronous execution on each API, then measures 241 configurations per API. The original 107 are compared against the successful foundation baseline; the remaining configurations isolate solver phases and compare competing schedules on the current revision. The baseline directory must contain the successful manifest, raw CSVs and capability reports. Comparison reports retain actual CG/PCG iteration ranges; a speedup in a fixed recording budget is not necessarily an iteration speedup.

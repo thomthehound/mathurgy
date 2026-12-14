@@ -86,7 +86,8 @@ void qualify_packed_dot(Device& device, gpu::narrow_dot_pipelines<F, Pipeline>& 
 
 template<class Device, class Pipeline>
 void qualify_fp32_reduction(Device& device, Pipeline& reduce, Pipeline& dot,
-                            gpu::segmented_sum_pipelines<Pipeline>& segmented) {
+                            gpu::segmented_sum_pipelines<Pipeline>& segmented,
+                            gpu::segmented_sum_pipelines<Pipeline>* native = nullptr) {
     using gpu::memory;
     const auto stage = [&](const auto& values) {
         auto bytes = std::as_bytes(std::span(values));
@@ -161,6 +162,21 @@ void qualify_fp32_reduction(Device& device, Pipeline& reduce, Pipeline& dot,
                 }
                 const unsigned length = ranges[s + 1] - ranges[s];
                 check(actual_segments[s], expected, abs_sum, length, (length + 127) / 128 + 7);
+            }
+            if (native) {
+                device.begin(); device.copy(hseg, results);
+                gpu::segmented_sum(device, *native, gpu::view<float>(da, 0, n),
+                    gpu::view<std::uint32_t>(offsets, 0, segments + 1), gpu::view<float>(results, 0, segments));
+                device.copy(results, rr); device.submit();
+                rr.read(std::as_writable_bytes(std::span(actual_segments)));
+                for (unsigned s = 0; s < segments; ++s) {
+                    double expected = 0, abs_sum = 0;
+                    for (unsigned i = ranges[s]; i < ranges[s+1]; ++i) {
+                        expected += a[i]; abs_sum += std::abs(double(a[i]));
+                    }
+                    const unsigned length = ranges[s+1]-ranges[s];
+                    check(actual_segments[s], expected, abs_sum, length, (length+127)/128+7);
+                }
             }
             check(actual_sum[0], reference, magnitude, n, levels * 9);
             check(actual_dot[0], dot_ref, dot_mag, n, levels * 9 + 1);
