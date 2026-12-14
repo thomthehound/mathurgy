@@ -10,10 +10,10 @@ The [foundation baseline](../research/experiments/results/gpu-foundation.md) sup
 | 4 | Sparse and ordering primitives | Measure irregular row lengths and locality, stable radix ranking/scatter, transpose and compaction. Preserve duplicate semantics and stable ordering; include topology preparation costs. |
 | 5 | Native execution overhead | Measure resident batches, recording, submission, allocation and resource reuse. Compare repeated dependent and independent workloads without introducing hidden waits or copies. |
 
-Use focused foundation suites while tuning; run the complete matrix on both APIs before accepting cumulative changes. Extend representative workloads when the current fixtures cannot distinguish competing designs. Compare multiple independent process medians and ranges, not isolated best samples. Additional hardware and instruction-specific variants require their own qualification; no arbitrary throughput threshold or implicit precision downgrade.
+Use focused foundation suites while tuning; run the complete campaign on both APIs before accepting cumulative changes. Extend representative workloads when the current fixtures cannot distinguish competing designs. Compare multiple independent process medians and ranges, not isolated best samples. Additional hardware and instruction-specific variants require their own qualification; no arbitrary throughput threshold or implicit precision downgrade.
 
 ```powershell
-python tools/benchmark_gpu.py --experiment foundation --suite gemv --backend both --runs 3 --baseline "build-evidence/<baseline-directory>"
+python tools/benchmark_gpu.py --experiment foundation --suite campaign --backend both --runs 3 --baseline "build-evidence/<baseline-directory>"
 ```
 
-The baseline directory must contain the successful manifest, raw CSVs and capability reports. Comparison reports retain actual CG/PCG iteration ranges; a speedup in a fixed recording budget is not necessarily an iteration speedup.
+The campaign builds once, qualifies numerical and asynchronous execution on each API, then measures 253 configurations per API. The original 107 are compared against the successful foundation baseline; the remaining configurations isolate solver phases and compare competing schedules on the current revision. The baseline directory must contain the successful manifest, raw CSVs and capability reports. Comparison reports retain actual CG/PCG iteration ranges; a speedup in a fixed recording budget is not necessarily an iteration speedup.

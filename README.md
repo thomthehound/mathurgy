@@ -292,4 +292,8 @@ The `subgroup` and `subgroup-scan` suites compare shared-memory and native subgr
 
 The separate `sparse-irregular` suite compares four fixed-width SpMV schedules with the adaptive schedule (variant 0). Its `inner` field identifies isolated long rows (0), clustered long rows (1), or alternating empty and long rows (2).
 
+The `contraction-schedules` suite compares 32/64 GEMM tiles and direct/split column sums and transposed GEMV on identical inputs.
+
 The separate `iterative-phases` suite measures initialization, one active iteration and 32 terminal slots independently. Each phase validates the initial state, the first iteration against an independent reference, or exact preservation of terminal state and solution. The iteration field counts completed iterations in the measured interval. This suite is excluded from `all` to preserve baseline compatibility.
+
+Use `--suite campaign` for physical and asynchronous qualification followed by all 253 configurations. With `--baseline`, the original 107 configurations are compared against historical evidence; the remaining configurations retain raw timings and summaries for current-revision comparisons.

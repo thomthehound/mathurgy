@@ -300,10 +300,7 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
 }
 
 template<class Device>
-void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,12> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "iterative", "direct", "iterative-phases", "sparse-irregular", "subgroup", "subgroup-scan"};
-    if (std::find(suites.begin(),suites.end(),suite)==suites.end())
-        throw std::invalid_argument("invalid foundation benchmark suite");
+void benchmark_foundation_suite(Device& device, const std::filesystem::path& shaders, std::string_view suite) {
     using gpu::memory;
     auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
     auto combine=device.create_pipeline(gpu::kernel::vector_combine_fp32,shaders);
@@ -317,8 +314,6 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
     auto gemv=device.create_pipeline(gpu::kernel::gemv_fp32,shaders);
     auto spmv=device.create_pipeline(gpu::kernel::csr_spmv,shaders);
     auto spmm=device.create_pipeline(gpu::kernel::csr_spmm,shaders);
-    std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
-              << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
 
     if (suite == "all" || suite == "vector") for (unsigned n : {1024u,65536u,1048576u,8388608u}) {
         std::vector<float> a(n),b(n),expected(n);
@@ -455,7 +450,7 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         }
     }
 
-    if (suite == "all" || suite == "gemm") {
+    if (suite == "all" || suite == "gemm" || suite == "contraction-schedules") {
         auto blocked = gpu::make_gemm_pipelines<64>(device,shaders,fill);
         for (auto d : {gpu::dimensions{32,32,32},gpu::dimensions{128,128,128},
                        gpu::dimensions{512,512,512},gpu::dimensions{1024,1024,1024},
@@ -472,45 +467,62 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
                 expected[r*n+c]=float((int(r%7)-3)*(int(c%9)-4)*contraction);
             auto da=foundation_upload(device,a),db=foundation_upload(device,b);
             auto dc=gpu::allocate<float>(device,expected.size(),memory::device);
-            foundation_exact(device,fill,"gemm",m,n,k,0,dc,expected,[&] {
-                if (m >= 512 && n >= 512)
-                    gpu::gemm(device,blocked,da.matrix({m,k}),db.matrix({k,n}),dc.matrix({m,n}));
-                else
-                    gpu::gemm(device,gemm,da.matrix({m,k}),db.matrix({k,n}),dc.matrix({m,n}));
-            });
+            const auto measure = [&](auto& pipelines, std::string_view operation, unsigned variant) {
+                foundation_exact(device,fill,operation,m,n,k,variant,dc,expected,[&] {
+                    gpu::gemm(device,pipelines,da.matrix({m,k}),db.matrix({k,n}),dc.matrix({m,n}));
+                });
+            };
+            if (suite == "contraction-schedules") {
+                measure(gemm,"gemm_schedule",32);
+                measure(blocked,"gemm_schedule",64);
+            } else if (m >= 512 && n >= 512)
+                measure(blocked,"gemm",0);
+            else
+                measure(gemm,"gemm",0);
         }
     }
 
-    if (suite == "all" || suite == "gemv") for (auto d : {gpu::dimensions{32,128,0},gpu::dimensions{256,4096,0},
+    if (suite == "all" || suite == "gemv" || suite == "contraction-schedules") for (auto d : {gpu::dimensions{32,128,0},gpu::dimensions{256,4096,0},
                    gpu::dimensions{4096,256,0},gpu::dimensions{2048,2048,0}}) {
         const auto m=d.rows,n=d.cols;
-        std::vector<float> a(std::size_t(m)*n),x(n),z(m),y(m),yt(n);
+        std::vector<float> a(std::size_t(m)*n),x(n),z(m),y(m),yt(n),column_sum(n);
         for (unsigned r=0;r<m;++r) {
             z[r]=float(int(r%7)-3);
             for (unsigned c=0;c<n;++c) a[r*n+c]=float(int((r*7+c*13)%17)-8);
         }
         for (unsigned c=0;c<n;++c) x[c]=float(int(c%5)-2);
         for (unsigned r=0;r<m;++r) for (unsigned c=0;c<n;++c) {
-            y[r]+=a[r*n+c]*x[c]; yt[c]+=a[r*n+c]*z[r];
+            y[r]+=a[r*n+c]*x[c]; yt[c]+=a[r*n+c]*z[r]; column_sum[c]+=a[r*n+c];
         }
         auto da=foundation_upload(device,a),dx=foundation_upload(device,x),dz=foundation_upload(device,z);
         auto dy=gpu::allocate<float>(device,m,memory::device),dt=gpu::allocate<float>(device,n,memory::device);
-        foundation_exact(device,fill,"gemv",m,n,0,0,dy,y,[&] {
-            gpu::gemv(device,gemv,fill,da.matrix({m,n}),dx.view(),dy.view());
-        });
-        if (m >= 2048) {
+        const bool paired = suite == "contraction-schedules";
+        if (!paired)
+            foundation_exact(device,fill,"gemv",m,n,0,0,dy,y,[&] {
+                gpu::gemv(device,gemv,fill,da.matrix({m,n}),dx.view(),dy.view());
+            });
+        if (paired || m < 2048)
+            foundation_exact(device,fill,paired ? "gemv_column_schedule" : "gemv",m,n,0,paired ? 0u : 1u,dt,yt,[&] {
+                gpu::gemv(device,gemv,fill,da.matrix({m,n}),dz.view(),dt.view(),gpu::matrix_op::transpose);
+            });
+        if (paired || m >= 2048) {
             auto column_partials=device.create_pipeline(gpu::kernel::gemv_column_partials,shaders);
             auto matrix_sum=device.create_pipeline(gpu::kernel::matrix_sum_fp32,shaders);
             const auto layout=gpu::column_partials_layout({m,n});
             auto partials=gpu::allocate<float>(device,layout.span_size(),memory::device);
-            foundation_exact(device,fill,"gemv",m,n,0,1,dt,yt,[&] {
+            foundation_exact(device,fill,paired ? "gemv_column_schedule" : "gemv",m,n,0,1,dt,yt,[&] {
                 gpu::gemv_transpose_split(device,column_partials,matrix_sum,fill,da.matrix({m,n}),
                                           dz.view(),dt.view(),partials.matrix(layout));
             });
-        } else {
-            foundation_exact(device,fill,"gemv",m,n,0,1,dt,yt,[&] {
-                gpu::gemv(device,gemv,fill,da.matrix({m,n}),dz.view(),dt.view(),gpu::matrix_op::transpose);
-            });
+            if (paired) {
+                auto sum_partials=device.create_pipeline(gpu::kernel::matrix_column_partials,shaders);
+                foundation_exact(device,fill,"matrix_column_schedule",m,n,0,0,dt,column_sum,[&] {
+                    gpu::sum_matrix(device,matrix_sum,fill,da.matrix({m,n}),dt.view(),gpu::matrix_axis::columns);
+                });
+                foundation_exact(device,fill,"matrix_column_schedule",m,n,0,1,dt,column_sum,[&] {
+                    gpu::sum_columns_split(device,sum_partials,matrix_sum,fill,da.matrix({m,n}),dt.view(),partials.matrix(layout));
+                });
+            }
         }
     }
 
@@ -588,4 +600,20 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
     if (suite == "all" || suite == "iterative" || suite == "direct" || suite == "iterative-phases")
         benchmark_solvers(device,shaders,fill,spmv,gemv,suite);
 }
+template<class Device>
+void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
+    constexpr std::array<std::string_view,14> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse",
+        "iterative", "direct", "iterative-phases", "sparse-irregular", "subgroup", "subgroup-scan",
+        "contraction-schedules", "campaign"};
+    if (std::find(suites.begin(),suites.end(),suite)==suites.end())
+        throw std::invalid_argument("invalid foundation benchmark suite");
+    std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
+              << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
+    if (suite == "campaign") {
+        for (std::string_view part : {"all", "iterative-phases", "sparse-irregular", "subgroup",
+                                     "subgroup-scan", "contraction-schedules"})
+            benchmark_foundation_suite(device,shaders,part);
+    } else benchmark_foundation_suite(device,shaders,suite);
+}
+
 }

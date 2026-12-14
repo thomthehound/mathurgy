@@ -68,6 +68,16 @@ SUBGROUP_SCAN_CASES = {
     ("subgroup_scan", n, 1, 0, variant) for n in (1024, 65536, 1048576) for variant in (0, 1)
 }
 
+CONTRACTION_SCHEDULE_CASES = {
+    ("gemm_schedule", m, n, k, tile) for op, m, n, k, _ in FOUNDATION_CASES
+    if op == "gemm" for tile in (32, 64)
+} | {
+    (op, m, n, 0, variant) for op in ("gemv_column_schedule", "matrix_column_schedule")
+    for operation, m, n, _, orientation in FOUNDATION_CASES
+    if operation == "gemv" and orientation == 1
+    for variant in (0, 1)
+}
+
 FOUNDATION_SUITES = {
     "all": {case[0] for case in FOUNDATION_CASES},
     "vector": {"axpby", "dot"},
@@ -78,14 +88,20 @@ FOUNDATION_SUITES = {
     "sparse-irregular": {"spmv_irregular"},
     "subgroup": {case[0] for case in SUBGROUP_CASES},
     "subgroup-scan": {case[0] for case in SUBGROUP_SCAN_CASES},
+    "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
     "direct": {"cholesky", "cholesky_solve"},
 }
 
 
+CAMPAIGN_SUITES = ("all", "iterative-phases", "sparse-irregular", "subgroup", "subgroup-scan", "contraction-schedules")
+FOUNDATION_SUITES["campaign"] = set.union(*(FOUNDATION_SUITES[suite] for suite in CAMPAIGN_SUITES))
+
+
 def foundation_cases(suite):
-    return {case for case in FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SUBGROUP_CASES | SUBGROUP_SCAN_CASES if case[0] in FOUNDATION_SUITES[suite]}
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SUBGROUP_CASES | SUBGROUP_SCAN_CASES | CONTRACTION_SCHEDULE_CASES
+    return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 
 MATRIX_FIELDS = "operation,rows,cols,inner,pattern,method,channels,scratch_bytes,sample,gpu_ms,wall_ms".split(",")
@@ -265,8 +281,8 @@ def compare_foundation(directory, baseline, backend, manifest, runs):
     if (baseline / capabilities).read_text(encoding="utf-8") != (directory / capabilities).read_text(encoding="utf-8"):
         raise ValueError("baseline capability report differs: " + backend)
     cases = foundation_cases(previous.get("suite", "all"))
-    keys = set(runs[0])
-    if not keys <= cases:
+    keys = FOUNDATION_CASES if manifest.get("suite") == "campaign" else set(runs[0])
+    if not keys <= cases or not keys <= set(runs[0]):
         raise ValueError("baseline does not cover requested cases")
     old_runs = [read_foundation(baseline / f"{backend}-run-{i+1}.csv", cases)[0]
                 for i in range(previous["runs"])]
@@ -368,6 +384,14 @@ def main():
         results = {b: [] for b in backends}
         for backend in backends:
             stage(backend + "-capabilities", [executables[backend], "--capabilities", str(args.adapter)])
+        if foundation and args.suite == "campaign":
+            for backend in backends:
+                stage(backend + "-qualify", [executables[backend], str(build / "shaders"), str(args.adapter)])
+                stage(backend + "-async", [executables[backend], "--async", str(build / "shaders"), str(args.adapter)])
+            if not all(s["passed"] for s in manifest["stages"]):
+                manifest.update(complete=True, passed=False)
+                write_json(manifest_path, manifest)
+                raise SystemExit("Physical qualification failed; see " + str(manifest_path))
         for run in range(args.runs):
             order = backends if run % 2 == 0 else backends[::-1]
             for backend in order:

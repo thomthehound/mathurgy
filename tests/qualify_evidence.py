@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
 from qualify_hardware import run_stage
-from benchmark_gpu import FOUNDATION_FIELDS, foundation_cases, read_foundation, compare_foundation
+from benchmark_gpu import FOUNDATION_FIELDS, CAMPAIGN_SUITES, foundation_cases, read_foundation, compare_foundation
 
 with TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -120,3 +120,34 @@ for suite, count in (("subgroup", 24), ("subgroup-scan", 6)):
 if foundation_cases("subgroup") & foundation_cases("subgroup-scan"):
     raise AssertionError("subgroup reduction and scan cases overlap")
 print("Subgroup evidence qualification passed")
+
+with TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    cases = foundation_cases("campaign")
+    parts = [foundation_cases(suite) for suite in CAMPAIGN_SUITES]
+    if len(cases) != 253 or len(cases) != sum(map(len, parts)) or cases != set.union(*parts):
+        raise AssertionError("incorrect campaign workload matrix")
+    baseline = root / "baseline"
+    baseline.mkdir()
+    manifest = {"complete": True, "passed": True, "experiment": "foundation",
+                "suite": "all", "runs": 1, "host": "test", "configuration": "Release",
+                "adapter": 0, "warmup_submissions_per_case": 1, "measured_submissions_per_case": 3}
+    (baseline / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    for directory in (root, baseline):
+        (directory / "vk-capabilities.stdout.log").write_text("test device\n", encoding="utf-8")
+    original = foundation_cases("all")
+    for directory, selected in ((root, cases), (baseline, original)):
+        with (directory / "vk-run-1.csv").open("w", newline="", encoding="utf-8") as out:
+            writer = csv.writer(out)
+            writer.writerow(FOUNDATION_FIELDS)
+            for key in sorted(selected):
+                for sample in range(3):
+                    writer.writerow((*key, sample, 0.01, 0.02, 0.03, 0.05,
+                                     int(key[0] in ("cg", "pcg", "cg_step", "pcg_step"))))
+    groups, _ = read_foundation(root / "vk-run-1.csv", cases)
+    compare_foundation(root, baseline, "vk", dict(manifest, suite="campaign"), [groups])
+    with (root / "vk.comparison.csv").open(newline="", encoding="utf-8") as source:
+        rows = list(csv.DictReader(source))
+    if len(rows) != len(original):
+        raise AssertionError("campaign baseline comparison must cover the original matrix")
+print("Full campaign evidence qualification passed")
