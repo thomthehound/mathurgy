@@ -7,6 +7,7 @@
 #include "allocation_cases.hpp"
 #include "vector_cases.hpp"
 #include "complex_cases.hpp"
+#include "fourier_cases.hpp"
 #include "cg_cases.hpp"
 #include "host_visible_cases.hpp"
 #include "async_cases.hpp"
@@ -85,6 +86,11 @@ int main(int argc, char** argv) {
             if (std::string_view(argv[1]) == "--bench-completion")
                 benchmark_completion(device, probe, argv[2]);
             else qualify_completion(device, probe);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--fourier") {
+            vk::device device(adapter_index(argv[3]));
+            qualify_fourier(device, argv[2]);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--complex") {
@@ -219,7 +225,7 @@ int main(int argc, char** argv) {
             vk::report_capabilities(adapter_index(argv[2]));
             return 0;
         }
-        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vk <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --memory <shader-directory> <adapter-index> <memory-type-index> | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --bench-foundation <shader-directory> <adapter-index> [suite] | --bench-dot <shader-directory> <adapter-index> | --complex <shader-directory> <adapter-index> | --list | --capabilities <adapter-index> | --matrix/--matrix-bounded/--matrix-int8/--matrix-packed/--bench-wide-matrix/--bench-wide-matrix-cooperative/--bench-significand-matrix/--bench-significand-matrix-cooperative/--bench-significand-matrix-native/--bench-significand-matrix-native-cooperative/--bench-significand53-matrix/--bench-significand53-matrix-cooperative/--bench-significand53-matrix-native/--bench-significand53-matrix-native-cooperative <shader-directory> <adapter-index>");
+        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vk <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --memory <shader-directory> <adapter-index> <memory-type-index> | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --bench-foundation <shader-directory> <adapter-index> [suite] | --bench-dot <shader-directory> <adapter-index> | --fourier <shader-directory> <adapter-index> | --complex <shader-directory> <adapter-index> | --list | --capabilities <adapter-index> | --matrix/--matrix-bounded/--matrix-int8/--matrix-packed/--bench-wide-matrix/--bench-wide-matrix-cooperative/--bench-significand-matrix/--bench-significand-matrix-cooperative/--bench-significand-matrix-native/--bench-significand-matrix-native-cooperative/--bench-significand53-matrix/--bench-significand53-matrix-cooperative/--bench-significand53-matrix-native/--bench-significand53-matrix-native-cooperative <shader-directory> <adapter-index>");
         const std::filesystem::path shaders(argv[1]);
         vk::device device(adapter_index(argv[2]));
         auto pack_fp16 = device.create_pipeline(gpu::kernel::pack_fp16, shaders);
@@ -329,6 +335,7 @@ int main(int argc, char** argv) {
         qualify_vector(device, combine, update, fused_vector, resident_combine, resident_update, fp32_dot, fp32_reduce, fill);
         qualify_binding_reuse(device, shaders, combine, update);
         qualify_complex(device, shaders);
+        qualify_fourier(device, shaders);
         auto scalar_cg = device.create_pipeline(gpu::kernel::csr_cg_scalar, shaders);
         qualify_cg(device, cg, spmv, gemv, scalar_cg);
         qualify_pcg(device, shaders, cg, spmv, gemv, scalar_cg);
