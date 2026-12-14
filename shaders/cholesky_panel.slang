@@ -5,22 +5,21 @@
     uint n, pitch, first, width;
 };
 
-groupshared float panel[16][16];
+groupshared float panel[16][17];
 groupshared uint failed;
 
 [shader("compute")]
-[numthreads(16, 1, 1)]
+[numthreads(16, 16, 1)]
 void main(uint3 lane : SV_GroupThreadID)
 {
-    uint row = lane.x;
+    uint row = lane.y, col = lane.x;
     if (status[0] != 0xffffffffu) return;
-    if (row < width)
-        for (uint j = 0; j <= row; ++j)
-            panel[row][j] = matrix_values[(first + row)*pitch + first + j];
+    bool lower = row < width && col <= row;
+    if (lower) panel[row][col] = matrix_values[(first + row)*pitch + first + col];
     GroupMemoryBarrierWithGroupSync();
     for (uint k = 0; k < width; ++k)
     {
-        if (row == k)
+        if (row == k && col == k)
         {
             float pivot = panel[k][k];
             failed = uint(!(asuint(pivot) > 0u && asuint(pivot) < 0x7f800000u));
@@ -29,15 +28,12 @@ void main(uint3 lane : SV_GroupThreadID)
         }
         GroupMemoryBarrierWithGroupSync();
         if (failed != 0) return;
-        if (row > k && row < width)
+        if (lower && row > k && col == k)
             panel[row][k] /= panel[k][k];
         GroupMemoryBarrierWithGroupSync();
-        if (row > k && row < width)
-            for (uint j = k+1; j <= row; ++j)
-                panel[row][j] -= panel[row][k] * panel[j][k];
+        if (lower && col > k)
+            panel[row][col] -= panel[row][k] * panel[col][k];
         GroupMemoryBarrierWithGroupSync();
     }
-    if (row < width)
-        for (uint j = 0; j <= row; ++j)
-            matrix_values[(first + row)*pitch + first + j] = panel[row][j];
+    if (lower) matrix_values[(first + row)*pitch + first + col] = panel[row][col];
 }

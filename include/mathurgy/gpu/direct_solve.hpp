@@ -123,8 +123,8 @@ void cholesky_factor(Device& device, cholesky_pipelines<Pipeline>& pipelines,
         device.dispatch(pipelines.panel,{1},{},panel_writes,params);
         if (remaining) {
             device.dispatch(pipelines.column,{(remaining+127)/128},reads,writes,params);
-            const auto tiles = (remaining+15)/16;
-            device.dispatch(pipelines.update,{tiles,tiles},reads,writes,params);
+            const auto tiles = (remaining+31)/32;
+            device.dispatch(pipelines.update,{tiles+1,(tiles+1)/2},reads,writes,params);
         }
     }
 }

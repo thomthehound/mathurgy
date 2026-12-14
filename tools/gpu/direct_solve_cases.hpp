@@ -19,7 +19,7 @@ void qualify_direct_solve(Device& device, const std::filesystem::path& shaders, 
     };
     struct shape { unsigned n, columns; bool exact; };
     for (const auto d : {shape{1,1,true},shape{17,3,true},shape{33,19,true},
-                        shape{65,129,false},shape{257,7,false}}) {
+                        shape{65,129,false},shape{113,5,false},shape{257,7,false}}) {
         const auto n=d.n, cols=d.columns;
         const row_major_layout al{n,n,n+3}, bl{n,cols,cols+5};
         std::vector<float> a(start+al.span_size()+3,guard), lower(n*n),
