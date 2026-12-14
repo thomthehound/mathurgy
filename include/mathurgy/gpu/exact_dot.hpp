@@ -21,12 +21,13 @@ auto make_exact_banded_dot_pipelines(Device& device, const std::filesystem::path
                                                    reduce, fill};
 }
 
-// Exact finite BF16 or FP32 contraction. Each 256-element tile accumulates signed
-// radix-65536 coefficients in shared int32 bins. Global coefficients
+// Exact finite BF16 or FP32 contraction. Each 1024-element tile accumulates signed
+// radix-65536 coefficients in shared int32 bins, with magnitude < 2^26. Global coefficients
 // have magnitude below 2^40 and remain in redundant signed 64-bit form.
 template<format F, class Device>
     requires (F == format::bf16 || F == format::fp32)
 class exact_banded_dot {
+    static constexpr std::uint32_t width = 1024;
     using accumulator = banded_dot_accumulator<F>;
     using operand = std::conditional_t<F == format::bf16, packed_pair<format::bf16>, float>;
     using buffer = decltype(std::declval<Device&>().allocate(4, memory::device));
@@ -35,8 +36,8 @@ class exact_banded_dot {
     std::optional<buffer> partial;
 public:
     exact_banded_dot(Device& d, std::uint32_t elements)
-        : device(d), count(elements), tiles(elements / 256 + (elements % 256 != 0)) {
-        if (tiles > 65535) throw std::invalid_argument("invalid exact dot extent");
+        : device(d), count(elements), tiles(elements / width + (elements % width != 0)) {
+        if (count > 65535u * 256) throw std::invalid_argument("invalid exact dot extent");
         if (tiles)
             partial.emplace(device.allocate(std::size_t(tiles) * accumulator::band_count * 4, memory::device));
     }
@@ -55,7 +56,7 @@ public:
         }
         using range = buffer_range<buffer>;
         const range reads[]{a.bytes(), b.bytes()}, scratch[]{range(*partial)}, writes[]{total.bytes()};
-        device.dispatch(pipelines.dot, {tiles}, reads, scratch, {count, tiles, 0, 0});
+        device.dispatch(pipelines.dot, {tiles}, reads, scratch, {count, tiles, width, 0});
         device.dispatch(pipelines.reduce, {accumulator::band_count}, scratch, writes, {tiles, 0, 0, 0});
     }
 };

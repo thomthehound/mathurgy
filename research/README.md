@@ -35,7 +35,7 @@ Investigate native complex integer FFT stages, spatial pipelines, block scaling,
 
 ## Wide arithmetic and reductions
 
-For radix 2^b and L partial products, unsigned coefficient <= L(2^b-1)^2. Compare 8-, 16-, 22- and 32-bit limbs, signed digits, carry-save and operand layouts. Native 32×32 multiplication may itself require smaller operations.
+For radix 2^b and L partial products, unsigned coefficient <= L(2^b-1)^2. Compare 8-, 16-, 22- and 32-bit limbs, signed digits, carry-save and operand layouts. Native 32×32 multiplication may itself require smaller operations. Model multiplier inputs independently, including signedness and non-power-of-two hardware widths such as 18-bit and 27-bit operands. For a signed asymmetric 27×18 unit, one unsigned 24-bit significand fits on the wide input and a 17+7-bit decomposition fits on the narrow input in two products. A signed 27×24 unit admits a 23+1-bit decomposition. Accumulator width and contraction length constrain how long partial products can remain unnormalized. Compare these with symmetric decompositions and three 24×8-bit products on uint32 execution units; multiplication counts alone are not performance evidence.
 
 For ordinary limb sums s_i, define generate g_i=[s_i>=B] and propagate p_i=[s_i=B-1]. Pack flags G,P. With zero incoming carry, carry-in mask C=((P|G)+G)^P. Compare scalar-mask transfer, parallel prefix and lane-local carry. Preserve redundant representations when subsequent operations can consume them.
 

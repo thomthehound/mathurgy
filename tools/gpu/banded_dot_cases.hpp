@@ -79,7 +79,7 @@ void qualify_exact_banded_dot(Device& device, gpu::exact_banded_dot_pipelines<F,
     constexpr unsigned sign_bit = 1u << (fraction_bits + 8);
     constexpr unsigned fraction_mask = (1u << fraction_bits) - 1;
     constexpr unsigned max_finite = (255u << fraction_bits) - 1;
-    for (unsigned n : {0u, 1u, 255u, 256u, 257u, 65537u, 1000003u}) {
+    for (unsigned n : {0u, 1u, 127u, 128u, 129u, 255u, 256u, 257u, 1023u, 1024u, 1025u, 65537u, 1000003u}) {
         const auto words = F == format::bf16 ? (n + 1) / 2 : n;
         auto ha = gpu::allocate<word>(device, words, memory::upload);
         auto hb = gpu::allocate<word>(device, words, memory::upload);
@@ -95,7 +95,7 @@ void qualify_exact_banded_dot(Device& device, gpu::exact_banded_dot_pipelines<F,
         seed.write(poison);
         gpu::exact_banded_dot<F, Device> workspace(device, n);
         std::vector<word> av(words), bv(words);
-        for (unsigned pattern = 0; pattern < 4; ++pattern) {
+        for (unsigned pattern = 0; pattern < 5; ++pattern) {
             accumulator expected{};
             if constexpr (F == format::bf16) {
                 std::fill(av.begin(), av.end(), word{0x7fc07fc0u});
@@ -105,9 +105,11 @@ void qualify_exact_banded_dot(Device& device, gpu::exact_banded_dot_pipelines<F,
                 const auto x = pattern == 0 ? max_finite :
                     pattern == 1 ? sign_bit | max_finite :
                     pattern == 2 ? (i % 4 == 0 ? max_finite : i % 4 == 2 ? sign_bit | max_finite : 1u) :
+                    pattern == 4 ? (i % 7 == 0 ? 0u : (127u << fraction_bits) | ((i * 7919u) & fraction_mask) | ((i & 1u) ? sign_bit : 0u)) :
                     static_cast<unsigned>((std::uint64_t(i) * 104729u + 13u) % (std::uint64_t(max_finite)+1)) | ((i & 1u) ? sign_bit : 0u);
                 const auto y = pattern < 2 ? max_finite :
                     pattern == 2 ? (i % 2 == 0 ? max_finite : 1u) :
+                    pattern == 4 ? (127u << fraction_bits) | ((i * 257u) & fraction_mask) :
                     static_cast<unsigned>((std::uint64_t(i) * 524287u + 311u) % (std::uint64_t(max_finite)+1)) | ((i & 2u) ? sign_bit : 0u);
                 if constexpr (F == format::bf16) {
                     const unsigned shift = (i & 1) * 16;
