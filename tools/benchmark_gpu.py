@@ -119,6 +119,12 @@ FOURIER_CASES = {
     ("fft_radix2_staged", 1048576, 1, 1024, 0),
     ("fft_radix2_tiled", 1048576, 1, 1024, 0),
     fourier_blue_case(524287, 1)
+} | {
+    ("fft_bluestein_staged", n, batches, 1 << (2*n - 2).bit_length(), 0)
+    for n in (32, 60, 125, 243, 256, 512) for batches in (1, 64)
+} | {
+    ("fft_bluestein_staged", n, batches, 1 << (2*n - 2).bit_length(), 0)
+    for n in (127, 509) for batches in (1, 8)
 }
 
 COMPLEX_CASES = {

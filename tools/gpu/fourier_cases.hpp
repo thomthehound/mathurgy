@@ -226,7 +226,7 @@ void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
         auto dr=gpu::allocate<complex32>(device,roots.size(),memory::device);
         auto dk=gpu::allocate<complex32>(device,m,memory::device);
         auto spectrum=gpu::allocate<complex32>(device,m,memory::device);
-        const auto workspace=staged?gpu::fft_bluestein_workspace(plan,3):row_major_layout{0,m};
+        const auto workspace=m>=4?gpu::fft_bluestein_workspace(plan,3):row_major_layout{0,m};
         auto work=gpu::allocate<complex32>(device,workspace.span_size(),memory::device);
         auto scratch=gpu::allocate<complex32>(device,workspace.span_size(),memory::device);
         hr.write(roots); hk.write(kernel);
@@ -239,17 +239,20 @@ void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
             gpu::fft_local(device,local,convolution,dr.view(),dk.matrix({1,m}),
                 spectrum.matrix({1,m}),fft_direction::forward,fft_normalization::none);
         device.submit();
-        qualify_fourier_case(device,plan,staged?"Staged Bluestein":"Local Bluestein",staged,
-            [&](auto coefficients,auto in,auto out,auto direction,auto normalization) {
-                if (staged) {
+        if (!staged)
+            qualify_fourier_case(device,plan,"Local Bluestein",false,
+                [&](auto coefficients,auto in,auto out,auto direction,auto normalization) {
+                    gpu::fft_bluestein_local(device,blue_local,plan,coefficients,dr.view(),
+                        spectrum.view(),in,out,direction,normalization);
+                });
+        if (m>=4)
+            qualify_fourier_case(device,plan,"Staged Bluestein",true,
+                [&](auto coefficients,auto in,auto out,auto direction,auto normalization) {
                     const auto layout=gpu::fft_bluestein_workspace(plan,in.layout().rows);
                     gpu::fft_bluestein_staged(device,prepare,product,finish,first,second,
                         plan,coefficients,dr.view(),spectrum.view(),in,out,work.matrix(layout),
                         scratch.matrix(layout),direction,normalization);
-                } else
-                    gpu::fft_bluestein_local(device,blue_local,plan,coefficients,dr.view(),
-                        spectrum.view(),in,out,direction,normalization);
-            });
+                });
     }
 }
 

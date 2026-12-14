@@ -199,7 +199,7 @@ void fft_bluestein_staged(Device& device, Pipeline& prepare, Pipeline& product, 
     const auto convolution=plan.convolution_plan();
     const auto n=plan.length(), m=convolution.length();
     const auto w=work.layout(), t=scratch.layout();
-    if (m<=1024 || a.cols!=n || b.cols!=n || a.rows!=b.rows || a.rows>65535 ||
+    if (m<4 || a.cols!=n || b.cols!=n || a.rows!=b.rows || a.rows>65535 ||
         w.rows!=a.rows || t.rows!=a.rows || w.cols!=m || t.cols!=m ||
         w.row_stride!=m || t.row_stride!=m || chirp.size()!=n ||
         roots.size()!=convolution.coefficient_count() || spectrum.size()!=m)

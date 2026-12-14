@@ -208,7 +208,7 @@ void benchmark_fourier(Device& device, const std::filesystem::path& shaders) {
             auto roots=foundation_upload(device,convolution.coefficients());
             auto kernel=foundation_upload(device,plan.convolution_kernel(host_chirp));
             auto spectrum=gpu::allocate<complex32>(device,m,memory::device);
-            const auto work_layout=staged?gpu::fft_bluestein_workspace(plan,batches):row_major_layout{0,m};
+            const auto work_layout=gpu::fft_bluestein_workspace(plan,batches);
             auto work=gpu::allocate<complex32>(device,work_layout.span_size(),memory::device);
             auto scratch=gpu::allocate<complex32>(device,work_layout.span_size(),memory::device);
             device.begin();
@@ -219,13 +219,12 @@ void benchmark_fourier(Device& device, const std::filesystem::path& shaders) {
                 gpu::fft_local(device,local,convolution,roots.view(),kernel.matrix({1,m}),
                                spectrum.matrix({1,m}),direction,normalization);
             device.submit();
-            if (staged) {
-                measure("fft_bluestein_staged",m,[&] {
-                    gpu::fft_bluestein_staged(device,prepare,product,finish,first,second,plan,
-                        chirp.view(),roots.view(),spectrum.view(),x.matrix(layout),y.matrix(layout),
-                        work.matrix(work_layout),scratch.matrix(work_layout),direction,normalization);
-                });
-            } else {
+            measure("fft_bluestein_staged",m,[&] {
+                gpu::fft_bluestein_staged(device,prepare,product,finish,first,second,plan,
+                    chirp.view(),roots.view(),spectrum.view(),x.matrix(layout),y.matrix(layout),
+                    work.matrix(work_layout),scratch.matrix(work_layout),direction,normalization);
+            });
+            if (!staged) {
                 measure("fft_bluestein_local",m,[&] {
                     gpu::fft_bluestein_local(device,blue_local,plan,chirp.view(),roots.view(),
                         spectrum.view(),x.matrix(layout),y.matrix(layout),direction,normalization);
