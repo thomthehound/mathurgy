@@ -75,6 +75,7 @@ public:
 template<class Buffer>
 class sliced_csr_storage {
     std::uint32_t row_count, column_count;
+    std::size_t entry_count;
     typed_buffer<std::uint32_t,Buffer> metadata, indices;
 
     static memory storage_kind(memory kind) {
@@ -85,7 +86,7 @@ class sliced_csr_storage {
 public:
     template<class Device>
     sliced_csr_storage(Device& device,const sliced_csr_topology& data,memory kind)
-        : row_count(data.rows()), column_count(data.cols()),
+        : row_count(data.rows()), column_count(data.cols()), entry_count(data.nnz()),
           metadata(device,data.layout().size(),storage_kind(kind)),
           indices(device,data.packed_slots(),kind) {
         if (kind==memory::upload) {
@@ -98,10 +99,26 @@ public:
     template<class Device>
     void record_copy_from(Device& device,sliced_csr_storage& source) {
         if (row_count!=source.row_count || column_count!=source.column_count ||
-            packed_slots()!=source.packed_slots())
+            entry_count!=source.entry_count || packed_slots()!=source.packed_slots())
             throw std::invalid_argument("incompatible sliced CSR storage");
         copy(device,source.metadata.view(),metadata.view());
         copy(device,source.indices.view(),indices.view());
+    }
+
+    // Source offsets describe the original CSR topology used at preparation.
+    // Coefficient ranges must not overlap; padding is not written.
+    template<class Device,class Pipeline>
+    void record_pack_values(Device& device,Pipeline& pipeline,
+                            buffer_view<std::uint32_t,Buffer> source_offsets,
+                            buffer_view<float,Buffer> source,
+                            buffer_view<float,Buffer> destination) {
+        if (source_offsets.size()!=std::size_t(row_count)+1 ||
+            source.size()!=entry_count || destination.size()!=packed_slots())
+            throw std::invalid_argument("invalid sliced CSR coefficient extent");
+        if (!entry_count) return;
+        const buffer_range<Buffer> reads[]{metadata.view().bytes(),source_offsets.bytes(),source.bytes()},
+                                   writes[]{destination.bytes()};
+        device.dispatch(pipeline,{(row_count+127)/128},reads,writes,{row_count,0,0,0});
     }
 
     // Scalar row arithmetic, with contiguous slot loads across adjacent lanes.

@@ -139,6 +139,7 @@ template<class Device,class Pipeline>
 void qualify_sliced_csr(Device& device,const std::filesystem::path& shaders,Pipeline& fill) {
     using gpu::memory;
     auto pipeline=device.create_pipeline(gpu::kernel::csr_spmv_sliced,shaders);
+    auto pack=device.create_pipeline(gpu::kernel::csr_pack_sliced,shaders);
     constexpr float guard=-12345.f;
     constexpr unsigned cols=19;
     for (unsigned rows : {0u,1u,31u,32u,33u,129u,257u}) for (bool empty : {false,true}) {
@@ -149,16 +150,21 @@ void qualify_sliced_csr(Device& device,const std::filesystem::path& shaders,Pipe
             const unsigned length=empty ? 0 : rows==1 ? 3 : row/32==1 || row%7==0 ? 0 : row%37==0 ? 67 : row%9+1;
             for (unsigned j=0;j<length;++j) {
                 const auto col=(row+j*7)%cols;
-                const float v=float(int(j%11)-5)/4.f;
+                const float v=j%11==5 ? -0.0f : float(int(j%11)-5)/4.f;
                 columns.push_back(col); values.push_back(v);
             }
             offsets[row+1]=static_cast<unsigned>(columns.size());
         }
         const gpu::sliced_csr_topology data(rows,cols,offsets,columns);
         gpu::sliced_csr_storage staging(device,data,memory::upload), matrix(device,data,memory::device);
-        std::vector<float> packed(data.packed_slots());
-        auto hv=gpu::allocate<float>(device,packed.size(),memory::upload);
+        std::vector<float> packed(data.packed_slots()), actual_packed(packed.size());
+        auto ho=gpu::allocate<std::uint32_t>(device,offsets.size(),memory::upload);
+        auto od=gpu::allocate<std::uint32_t>(device,offsets.size(),memory::device);
+        auto hv=gpu::allocate<float>(device,values.size(),memory::upload);
+        auto source=gpu::allocate<float>(device,values.size(),memory::device);
         auto dv=gpu::allocate<float>(device,packed.size(),memory::device);
+        auto rv=gpu::allocate<float>(device,packed.size(),memory::readback);
+        ho.write(offsets); hv.write(values);
         const auto start=device.storage_alignment()/sizeof(float);
         std::vector<float> guarded(start+rows+3,guard), actual(guarded.size());
         auto hx=gpu::allocate<float>(device,cols,memory::upload), dx=gpu::allocate<float>(device,cols,memory::device);
@@ -168,18 +174,26 @@ void qualify_sliced_csr(Device& device,const std::filesystem::path& shaders,Pipe
         device.begin();
         matrix.record_copy_from(device,staging);
         gpu::copy(device,hx.view(),dx.view());
+        gpu::copy(device,ho.view(),od.view());
+        gpu::copy(device,hv.view(),source.view());
         device.submit();
         for (unsigned pass=0;pass<2;++pass) {
-            if (pass) for (auto& v : values) v=0.25f-2.f*v;
+            if (pass) std::fill(values.begin(),values.end(),0.25f);
+            std::fill(packed.begin(),packed.end(),guard);
             data.pack_values(values,packed);
-            hv.write(packed);
             device.begin();
-            gpu::copy(device,hv.view(),dv.view());
+            if (pass) gpu::fill32(device,fill,source.view(),0.25f);
+            gpu::fill32(device,fill,dv.view(),guard);
+            matrix.record_pack_values(device,pack,od.view(),source.view(),dv.view());
             gpu::copy(device,hy.view(),dy.view());
             matrix.record_spmv(device,pipeline,fill,dv.view(),dx.view(),dy.view(start,rows));
+            gpu::copy(device,dv.view(),rv.view());
             gpu::copy(device,dy.view(),ry.view());
             device.submit();
-            ry.read(actual);
+            rv.read(actual_packed); ry.read(actual);
+            for (std::size_t i=0;i<packed.size();++i)
+                if (std::bit_cast<std::uint32_t>(actual_packed[i])!=std::bit_cast<std::uint32_t>(packed[i]))
+                    throw std::runtime_error("sliced CSR coefficient packing or padding mismatch");
             std::fill(expected.begin(),expected.end(),0.f);
             for (unsigned row=0;row<rows;++row)
                 for (auto j=offsets[row];j<offsets[row+1];++j)
@@ -188,7 +202,7 @@ void qualify_sliced_csr(Device& device,const std::filesystem::path& shaders,Pipe
             if (actual!=guarded) throw std::runtime_error("sliced CSR product or guard mismatch");
         }
     }
-    std::cout << "Prepared sliced CSR: empty, partial and complete slices, duplicate columns, coefficient refresh and guards passed\n";
+    std::cout << "Prepared sliced CSR: empty, partial and complete slices, duplicate columns, resident coefficient refresh and guards passed\n";
 }
 
 }

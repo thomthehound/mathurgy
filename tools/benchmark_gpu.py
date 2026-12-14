@@ -88,6 +88,10 @@ PREPARED_SPARSE_CASES = {
     ("spmv_prepared", n, n, pattern, variant)
     for n in (1024, 32768, 65535) for pattern in range(4)
     for variant in (0, 1, 8, 32, 128, 256)
+} | {
+    (op, n, n, pattern, 0)
+    for op in ("sliced_pack", "spmv_pack_sliced")
+    for n in (1024, 32768, 65535) for pattern in range(4)
 }
 
 FOUNDATION_SUITES = {
@@ -98,7 +102,7 @@ FOUNDATION_SUITES = {
     "gemv": {"gemv"},
     "sparse": {"spmv", "spmm"},
     "sparse-irregular": {"spmv_irregular"},
-    "prepared-sparse": {"spmv_prepared"},
+    "prepared-sparse": {"spmv_prepared", "sliced_pack", "spmv_pack_sliced"},
     "segmented-schedules": {case[0] for case in SEGMENTED_SCHEDULE_CASES},
     "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
