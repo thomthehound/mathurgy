@@ -15,6 +15,7 @@ void qualify_quantized_spatial(Device& device,const std::filesystem::path& shade
     using enum field_boundary;
     auto spatial=device.create_pipeline(gpu::kernel::spatial_contract_i8,shaders);
     auto quant=device.create_pipeline(gpu::kernel::requantize_i8,shaders);
+    auto fused=device.create_pipeline(gpu::kernel::spatial_contract_requantize_i8,shaders);
     constexpr std::uint32_t guard=0xdeadbeefu;
     constexpr std::int32_t sentinel=-987654321;
     const auto start=std::max<std::size_t>(1,device.storage_alignment()/4);
@@ -41,7 +42,7 @@ void qualify_quantized_spatial(Device& device,const std::filesystem::path& shade
     };
     // Requantization consumes the whole INT32 domain, not only values
     // produced by spatial contraction.
-    const auto verify_quant=[&](auto& input,field_layout a,const std::vector<std::int32_t>& reference) {
+    const auto verify_quant=[&](auto& input,field_layout a,const std::vector<std::int32_t>& reference,auto record_fused) {
         const auto [nx,ny,nz]=a.extent;
         const auto words=(nx+3)/4;
         const field_layout b{{words,ny,nz},words+3,(words+3)*ny+5};
@@ -69,6 +70,13 @@ void qualify_quantized_spatial(Device& device,const std::filesystem::path& shade
             gpu::copy(device,d.view(),r.view()); device.submit();
             auto actual=seed; r.read(actual);
             if (actual!=expected) throw std::runtime_error("exact INT8 requantization mismatch");
+            if constexpr (!std::is_same_v<decltype(record_fused),std::nullptr_t>) {
+                device.begin(); gpu::copy(device,h.view(),d.view());
+                record_fused(gpu::field(d.view(start,b.span_size()),b),s.multiplier,s.shift,s.zero_point);
+                gpu::copy(device,d.view(),r.view()); device.submit();
+                r.read(actual);
+                if (actual!=expected) throw std::runtime_error("fused INT8 spatial mismatch");
+            }
         }
     };
     {
@@ -78,7 +86,7 @@ void qualify_quantized_spatial(Device& device,const std::filesystem::path& shade
         std::vector<std::int32_t> reference(start+l.span_size()+3,sentinel);
         std::copy(std::begin(values),std::end(values),reference.begin()+start);
         auto input=upload(reference);
-        verify_quant(input,l,reference);
+        verify_quant(input,l,reference,nullptr);
     }
     for (unsigned groups:{2u,4u}) {
         constexpr std::size_t ix=9,iy=5,ic=4,ox=7,oy=6,oc=8,kx=3,ky=2;
@@ -124,7 +132,10 @@ void qualify_quantized_spatial(Device& device,const std::filesystem::path& shade
         gpu::copy(device,db.view(),rb.view()); device.submit();
         auto actual=seed; rb.read(actual);
         if (actual!=expected) throw std::runtime_error("exact spatial INT8 accumulator mismatch");
-        verify_quant(db,b,expected);
+        verify_quant(db,b,expected,[&](auto output,std::uint32_t multiplier,unsigned shift,std::int32_t zero_point) {
+            gpu::spatial_contract_requantize_i8(device,fused,da.view(start,(a.span_size()+3)/4),a,
+                dw.view(start,(w.span_size()+3)/4),w,output,ox,window,multiplier,shift,zero_point);
+        });
     }
     std::cout << "Quantized spatial: exact INT32 accumulation, byte pitches, rounding ties, saturation and guards passed\n";
 }
@@ -134,6 +145,7 @@ void qualify_spatial(Device& device,const std::filesystem::path& shaders) {
     using gpu::memory;
     using enum field_boundary;
     auto pipeline=device.create_pipeline(gpu::kernel::spatial_contract,shaders);
+    auto tiled=device.create_pipeline(gpu::kernel::spatial_contract_tiled,shaders);
     struct fixture {
         std::array<std::size_t,3> input,output;
         gpu::spatial_window window;
@@ -141,6 +153,7 @@ void qualify_spatial(Device& device,const std::filesystem::path& shaders) {
     constexpr fixture cases[]{
         {{35,7,6},{19,5,8},{{3,2},{2,1},{1,2},{1,2},{zero,periodic},2}},
         {{9,5,3},{9,5,6},{{3,3},{1,1},{1,1},{1,1},{periodic,periodic},3}},
+        {{35,9,4},{37,9,6},{{3,3},{1,1},{1,1},{2,1},{periodic,zero},2}},
         {{1,3,4},{7,3,4},{{5,3},{1,1},{2,1},{6,1},{periodic,zero},4}},
         {{7,3,5},{7,3,7},{{1,1},{1,1},{1,1},{0,0},{zero,zero},1}},
         {{13,7,4},{8,5,6},{{2,4},{2,2},{2,1},{3,4},{zero,zero},2}}
@@ -215,6 +228,13 @@ void qualify_spatial(Device& device,const std::filesystem::path& shaders) {
             rb.read(observed); ra.read(retained); rw.read(retained_weights);
             if (observed!=expected || retained!=source || retained_weights!=coefficients)
                 throw std::runtime_error("grouped spatial contraction or guard mismatch");
+            if (w.taps==std::array<std::uint32_t,2>{3,3}) {
+                device.begin(); gpu::copy(device,hb.view(),db.view());
+                gpu::spatial_contract_tiled(device,tiled,input,dw.matrix(weights,start),output,w);
+                gpu::copy(device,db.view(),rb.view()); device.submit();
+                rb.read(observed);
+                if (observed!=expected) throw std::runtime_error("tiled spatial contraction or guard mismatch");
+            }
         }
     }
     std::cout << "Spatial contraction: grouped, depthwise multiplier, pointwise, stride, dilation, boundaries and guards passed\n";
