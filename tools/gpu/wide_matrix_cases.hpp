@@ -4,20 +4,25 @@
 #include <random>
 #include <iomanip>
 #include <optional>
+#include <type_traits>
 
 namespace mathurgy::qualification {
 
 // H3: equal exact integer contracts with bounded temporary storage.
-// Signed 15-bit operands in packed int16 storage, complete matrix tiles.
-template<class Device>
+// Complete tiles; signed 15-bit operands or signed full-width FP32 significands.
+template<bool Full = false, class Device>
 void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
                            gpu::kernel byte_kernel, unsigned tile,
                            std::optional<gpu::kernel> direct_packed = std::nullopt) {
     using gpu::memory;
     using clock = std::chrono::steady_clock;
     using buffer = decltype(device.allocate(4, memory::device));
-    auto encode = device.create_pipeline(gpu::kernel::matrix_encode_int8, shaders);
-    auto scalar = device.create_pipeline(gpu::kernel::gemm_int15_exact, shaders);
+    using operand = std::conditional_t<Full, std::int32_t, std::int16_t>;
+    constexpr int max_value = Full ? 0xffffff : 16383;
+    constexpr int min_value = Full ? -max_value : -16384;
+    constexpr unsigned digit_count = Full ? 4 : 2;
+    auto encode = device.create_pipeline(Full ? gpu::kernel::matrix_encode_significand_int8 : gpu::kernel::matrix_encode_int8, shaders);
+    auto scalar = device.create_pipeline(Full ? gpu::kernel::gemm_significand_exact : gpu::kernel::gemm_int15_exact, shaders);
     auto matrix = device.create_pipeline(byte_kernel, shaders);
     auto digits = device.create_pipeline(gpu::kernel::matrix_accumulate_digit, shaders);
     auto residues = device.create_pipeline(gpu::kernel::matrix_accumulate_residue, shaders);
@@ -26,7 +31,7 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
         packed.emplace(device.create_pipeline(*direct_packed, shaders));
         packed_blocked.emplace(device.create_pipeline(gpu::kernel::gemm_int15_dot4_blocked, shaders));
     }
-    if (byte_kernel == gpu::kernel::cooperative_int8_blocked) {
+    if (!Full && byte_kernel == gpu::kernel::cooperative_int8_blocked) {
         fused.emplace(device.create_pipeline(gpu::kernel::wide_int15_cooperative, shaders));
         fused_blocked.emplace(device.create_pipeline(gpu::kernel::wide_int15_cooperative_blocked, shaders));
     }
@@ -35,16 +40,32 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
 
     const auto test = [&](gpu::dimensions d, unsigned pattern) {
         const unsigned na = d.rows * d.inner, nb = d.inner * d.cols, nc = d.rows * d.cols;
-        std::vector<std::int16_t> a(na), b(nb);
+        std::vector<operand> a(na), b(nb);
         std::mt19937 rng(42);
-        for (auto& v : a) v = static_cast<std::int16_t>(int(rng() & 32767u) - 16384);
-        for (auto& v : b) v = static_cast<std::int16_t>(int(rng() & 32767u) - 16384);
+        const auto random_operand = [&] {
+            const auto r = rng();
+            if constexpr (Full) {
+                const int m = int((r & 0x7fffffu) | 0x800000u);
+                return operand((r & 0x800000u) ? -m : m);
+            } else return operand(int(r & 32767u) - 16384);
+        };
+        for (auto& v : a) v = random_operand();
+        for (auto& v : b) v = random_operand();
         if (pattern != 0) {
-            std::fill(a.begin(), a.end(), -16384);
+            std::fill(a.begin(), a.end(), operand(min_value));
             for (unsigned k = 0; k < d.inner; ++k)
                 for (unsigned col = 0; col < d.cols; ++col)
-                    b[k*d.cols+col] = pattern == 1 ? -16384 : pattern == 2 ? 16383 :
-                        (k < d.inner/2 ? -16383 : 16383);
+                    b[k*d.cols+col] = operand(pattern == 1 ? min_value : pattern == 2 ? max_value :
+                        (k < d.inner/2 ? -max_value : max_value));
+            if constexpr (Full) {
+                if (pattern == 3) {
+                    // One unit survives cancellation of full-width products.
+                    a[d.inner/2-1] = 1;
+                    a[d.inner-1] = 1;
+                    b[(d.inner/2-1)*d.cols] = 0;
+                    b[(d.inner-1)*d.cols] = 1;
+                }
+            }
         }
         std::vector<std::int64_t> expected(nc);
         std::vector<std::uint32_t> actual(2 * nc);
@@ -52,10 +73,10 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
             for (unsigned k = 0; k < d.inner; ++k)
                 for (unsigned col = 0; col < d.cols; ++col)
                     expected[row*d.cols+col] += std::int64_t(a[row*d.inner+k]) * b[k*d.cols+col];
-        auto ha = device.allocate(na*2ull, memory::upload);
-        auto hb = device.allocate(nb*2ull, memory::upload);
-        auto da = device.allocate(na*2ull, memory::device);
-        auto db = device.allocate(nb*2ull, memory::device);
+        auto ha = device.allocate(na*sizeof(operand), memory::upload);
+        auto hb = device.allocate(nb*sizeof(operand), memory::upload);
+        auto da = device.allocate(na*sizeof(operand), memory::device);
+        auto db = device.allocate(nb*sizeof(operand), memory::device);
         auto output = device.allocate(nc*8ull, memory::device);
         auto readback = device.allocate(nc*8ull, memory::readback);
         auto seed = device.allocate(nc*8ull, memory::upload);
@@ -112,14 +133,18 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
             run_packed("packed_dot4_blocked", *packed_blocked, 32);
         }
         {
-            auto a0 = device.allocate(na, memory::device), a1 = device.allocate(na, memory::device);
-            auto b0 = device.allocate(nb, memory::device), b1 = device.allocate(nb, memory::device);
+            std::vector<buffer> aa, bb;
+            aa.reserve(digit_count); bb.reserve(digit_count);
+            for (unsigned i = 0; i < digit_count; ++i) {
+                aa.push_back(device.allocate(na, memory::device));
+                bb.push_back(device.allocate(nb, memory::device));
+            }
             if (fused) {
                 const auto run_fused = [&](const char* name, auto& pipeline, unsigned width) {
                     measure(name, 4, 2ull*(na+nb), [&] {
-                        pack(da,a0,na,0,0); pack(da,a1,na,0,1);
-                        pack(db,b0,nb,0,0); pack(db,b1,nb,0,1);
-                        buffer* reads[]{&a0,&a1,&b0,&b1};
+                        pack(da,aa[0],na,0,0); pack(da,aa[1],na,0,1);
+                        pack(db,bb[0],nb,0,0); pack(db,bb[1],nb,0,1);
+                        buffer* reads[]{&aa[0],&aa[1],&bb[0],&bb[1]};
                         buffer* writes[]{&output};
                         device.dispatch(pipeline,{d.cols/width,d.rows/width},reads,writes,{d.rows,d.cols,d.inner,0});
                     }, true);
@@ -128,13 +153,13 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
                 run_fused("digits_fused_blocked", *fused_blocked, 32);
             }
             auto partial = device.allocate(nc*4ull, memory::device);
-            measure("digits", 4, 2ull*(na+nb)+4ull*nc, [&] {
-                pack(da,a0,na,0,0); pack(da,a1,na,0,1);
-                pack(db,b0,nb,0,0); pack(db,b1,nb,0,1);
-                buffer* aa[]{&a0,&a1}, *bb[]{&b0,&b1};
-                for (unsigned i = 0; i < 2; ++i)
-                    for (unsigned j = 0; j < 2; ++j) {
-                        multiply(*aa[i],*bb[j],partial);
+            measure("digits", digit_count*digit_count, std::size_t(digit_count)*(na+nb)+4ull*nc, [&] {
+                for (unsigned i = 0; i < digit_count; ++i) {
+                    pack(da,aa[i],na,0,i); pack(db,bb[i],nb,0,i);
+                }
+                for (unsigned i = 0; i < digit_count; ++i)
+                    for (unsigned j = 0; j < digit_count; ++j) {
+                        multiply(aa[i],bb[j],partial);
                         buffer* reads[]{&partial}; buffer* writes[]{&output};
                         device.dispatch(digits,{(nc+255)/256},reads,writes,{nc,8*(i+j),unsigned(i+j==0),0});
                     }
@@ -144,9 +169,13 @@ void benchmark_wide_matrix(Device& device, const std::filesystem::path& shaders,
             struct channel { unsigned m, inverse; std::uint64_t prefix; };
             std::vector<channel> channels;
             std::uint64_t product = 1;
-            constexpr unsigned primes[]{251,241,239,233,229,227};
-            const std::uint64_t required = 2ull*d.inner*16384*16384;
-            for (unsigned m : primes) {
+            // Pairwise coprime odd moduli, with a product below 2^64.
+            constexpr unsigned narrow_moduli[]{251,241,239,233,229,227};
+            constexpr unsigned full_moduli[]{255,253,251,247,241,239,233,229};
+            const auto moduli = Full ? std::span<const unsigned>(full_moduli) : std::span<const unsigned>(narrow_moduli);
+            const std::uint64_t bound = -std::int64_t(min_value);
+            const std::uint64_t required = 2ull*d.inner*bound*bound;
+            for (unsigned m : moduli) {
                 unsigned inverse = 1;
                 while ((product % m)*inverse % m != 1) ++inverse;
                 channels.push_back({m,inverse,product});

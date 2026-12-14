@@ -19,6 +19,7 @@ CASES = set(itertools.product(
 SAMPLES = 3
 MATRIX_FIELDS = "operation,rows,cols,inner,pattern,method,channels,scratch_bytes,sample,gpu_ms,wall_ms".split(",")
 MATRIX_CASES = set()
+SIGNIFICAND_CASES = set()
 FUSED_CASES = set()
 DOT4_CASES = set()
 for rows, cols, inner, pattern in (
@@ -39,11 +40,19 @@ for rows, cols, inner, pattern in (
     for method, count, scratch in (("scalar", 1, 0), ("digits", 4, 2*inputs+plane),
                                     ("crt", channels, inputs+plane)):
         MATRIX_CASES.add((rows, cols, inner, pattern, method, count, scratch))
+    product = 1
+    for channels, modulus in enumerate((255, 253, 251, 247, 241, 239, 233, 229), 1):
+        product *= modulus
+        if product > 2 * inner * 0xffffff**2:
+            break
+    for method, count, scratch in (("scalar", 1, 0), ("digits", 16, 4*inputs+plane),
+                                    ("crt", channels, inputs+plane)):
+        SIGNIFICAND_CASES.add((rows, cols, inner, pattern, method, count, scratch))
 
 
-def summarize(stdout, directory, backend, matrix=False, extra_cases=()):
+def summarize(stdout, directory, backend, matrix=False, matrix_cases=()):
     fields = MATRIX_FIELDS if matrix else FIELDS
-    cases = MATRIX_CASES.union(extra_cases) if matrix else CASES
+    cases = matrix_cases if matrix else CASES
     lines = stdout.read_text(encoding="utf-8").splitlines()
     header = ",".join(fields)
     start = lines.index(header)
@@ -106,7 +115,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-gpu")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--experiment", choices=("dot", "wide-matrix", "wide-matrix-cooperative"), default="dot")
+    parser.add_argument("--experiment", choices=("dot", "wide-matrix", "wide-matrix-cooperative",
+                                                "significand-matrix", "significand-matrix-cooperative"), default="dot")
     parser.add_argument("--backend", choices=("d3d12", "vk", "both"))
     parser.add_argument("--adapter", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=1800)
@@ -115,10 +125,11 @@ def main():
     if args.adapter < 0 or args.timeout < 1 or args.runs < 1:
         parser.error("adapter must be nonnegative; timeout and runs must be positive")
     matrix = args.experiment != "dot"
-    cooperative = args.experiment == "wide-matrix-cooperative"
+    cooperative = args.experiment.endswith("-cooperative")
+    full = args.experiment.startswith("significand-")
     args.backend = args.backend or ("vk" if cooperative else "both")
     if cooperative and args.backend != "vk":
-        parser.error("wide-matrix-cooperative requires Vulkan cooperative INT8")
+        parser.error("cooperative matrix experiments require Vulkan cooperative INT8")
     build = args.build_dir.resolve()
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     directory = (args.output or ROOT / "build-evidence" / (args.experiment + "-" + stamp)).resolve()
@@ -136,12 +147,12 @@ def main():
     write_json(manifest_path, manifest)
     print("Evidence:", directory, flush=True)
 
-    def stage(name, command, benchmark=False, extra_cases=()):
+    def stage(name, command, benchmark=False, matrix_cases=()):
         groups = None
         result = run_stage(name, command, directory, args.timeout, os.environ.copy())
         if benchmark and result["passed"]:
             try:
-                groups = summarize(directory / result["stdout"], directory, name, matrix, extra_cases)
+                groups = summarize(directory / result["stdout"], directory, name, matrix, matrix_cases)
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"
             except (OSError, ValueError, KeyError) as exc:
@@ -164,10 +175,11 @@ def main():
         for run in range(args.runs):
             order = backends if run % 2 == 0 else backends[::-1]
             for backend in order:
-                extra_cases = FUSED_CASES if cooperative else DOT4_CASES if matrix and backend == "d3d12" else ()
+                cases = SIGNIFICAND_CASES if full else MATRIX_CASES.union(
+                    FUSED_CASES if cooperative else DOT4_CASES if matrix and backend == "d3d12" else ())
                 passed, groups = stage(f"{backend}-run-{run + 1}",
                     [executables[backend], "--bench-" + args.experiment,
-                     str(build / "shaders"), str(args.adapter)], True, extra_cases)
+                     str(build / "shaders"), str(args.adapter)], True, cases)
                 if passed:
                     results[backend].append(groups)
         for backend, runs in results.items():

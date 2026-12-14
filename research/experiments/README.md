@@ -57,6 +57,17 @@ python tools/benchmark_gpu.py --experiment wide-matrix-cooperative
 
 This separate experiment enables the optional matrix shaders and requires physical cooperative INT8 support. It retains the same scalar baseline, input sets, exact numerical contract and scratch accounting. The streamed byte and CRT methods use the blocked cooperative contraction. The additional fused byte method retains three INT32 coefficients per 16x16 subgroup tile, combines the cross products in one coefficient, and reconstructs the exact low and high words before storing them in two contiguous INT32 planes. It uses the same four packed operand planes but no intermediate result plane. The planar result occupies the same number of bytes as interleaved INT64; verification reads both layouts according to their contracts. The experiment does not measure a subsequent conversion to interleaved storage. The `digits_fused_blocked` variant uses two subgroups per 32x32 workgroup tile, each retaining two 16x16 results and reusing B fragments. Both fused strategies have identical numerical and global scratch contracts.
 
+## Full-width significand contractions
+
+```powershell
+python tools/benchmark_gpu.py --experiment significand-matrix
+python tools/benchmark_gpu.py --experiment significand-matrix-cooperative
+```
+
+These experiments compare direct 32-bit integer arithmetic, sixteen signed-byte contractions and streamed CRT for signed FP32 significands stored as INT32 with magnitudes at most 2^24 - 1. The operand generator includes all significand bits, independent signs, extrema and cancellation. At K <= 16384 the exact result magnitude is below 2^62; the direct kernel accumulates three signed radix-65536 coefficients and reconstructs once. The residue method selects from eight pairwise coprime odd moduli with product exceeding twice the result bound and fitting uint64. Full-width digit decomposition uses four balanced bytes per operand, including the sign/carry digit. The cooperative experiment changes only the byte contraction, not the numerical contract. Results are exact interleaved INT64 words. Exponent handling is not included; this is a significand contraction experiment, not arbitrary FP32 GEMM.
+
+Measure native wide arithmetic against these strategies under the same exact result contract before selecting an implementation. Native FP64 availability is not evidence of useful FP64 throughput.
+
 ## Numerical studies
 
 ```sh
