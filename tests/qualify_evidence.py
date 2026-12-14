@@ -230,3 +230,7 @@ with TemporaryDirectory() as tmp:
     else:
         raise AssertionError("incomplete lifecycle evidence accepted")
 print("Sparse lifecycle evidence qualification passed")
+
+packed = foundation_cases("segmented-packed")
+if len(packed) != 12 or packed & foundation_cases("campaign"):
+    raise AssertionError("incorrect packed segment workload matrix")

@@ -181,25 +181,29 @@ public:
     }
 };
 
-template<class Pipeline>
+template<class Pipeline, bool Packed = false>
 struct segmented_sum_pipelines {
     Pipeline uint_sum, fp32_sum;
     Pipeline& fill;
 };
 
-template<class Device, class Pipeline>
+template<bool Packed = false, class Device, class Pipeline>
 auto make_segmented_sum_pipelines(Device& device, const std::filesystem::path& shaders, Pipeline& fill) {
-    return segmented_sum_pipelines{device.create_pipeline(kernel::segmented_sum_uint, shaders),
-                                   device.create_pipeline(kernel::segmented_sum_fp32, shaders),
-                                   fill};
+    return segmented_sum_pipelines<Pipeline,Packed>{
+        device.create_pipeline(Packed ? kernel::segmented_sum_packed_uint : kernel::segmented_sum_uint, shaders),
+        device.create_pipeline(Packed ? kernel::segmented_sum_packed_fp32 : kernel::segmented_sum_fp32, shaders),
+        fill};
 }
 
 // Offsets are relative to the logical input, monotone, start at zero and
 // end at input.size(). The producer owns that invariant. Empty segments
 // yield zero; an entirely empty input needs only the destination binding.
-template<class Device, class Pipeline, class T, class Buffer>
+// Packed selects four 32-lane segment owners per workgroup instead of one
+// 128-lane owner. The pipeline collection determines the dispatch geometry;
+// FP32 accumulation order differs.
+template<class Device, class Pipeline, bool Packed, class T, class Buffer>
     requires (std::is_same_v<T, float> || std::is_same_v<T, std::uint32_t>)
-void segmented_sum(Device& device, segmented_sum_pipelines<Pipeline>& pipelines,
+void segmented_sum(Device& device, segmented_sum_pipelines<Pipeline,Packed>& pipelines,
                    buffer_view<T, Buffer> input, buffer_view<std::uint32_t, Buffer> offsets,
                    buffer_view<T, Buffer> output) {
     if (input.size() > 65535u * 256 || output.size() > 65535 ||
@@ -215,8 +219,9 @@ void segmented_sum(Device& device, segmented_sum_pipelines<Pipeline>& pipelines,
         else return pipelines.uint_sum;
     }();
     const buffer_range<Buffer> reads[]{input.bytes(), offsets.bytes()}, writes[]{output.bytes()};
-    device.dispatch(pipeline, {static_cast<std::uint32_t>(output.size())}, reads, writes,
-                    {static_cast<std::uint32_t>(input.size()), 0, 0, 0});
+    const auto segments=static_cast<std::uint32_t>(output.size());
+    device.dispatch(pipeline, {Packed ? (segments+3)/4 : segments}, reads, writes,
+                    {static_cast<std::uint32_t>(input.size()), Packed ? segments : 0u, 0, 0});
 }
 
 // Device-generated segment count, at most capacity. Offsets contain count+1

@@ -65,6 +65,12 @@ SEGMENTED_SCHEDULE_CASES = {
     for width in (32, 256, 4096) for variant in (0, 1)
 }
 
+PACKED_SEGMENT_CASES = {
+    (op, 1048576, 1048576 // width, width, variant)
+    for op in ("segmented_uint_packed", "segmented_fp32_packed")
+    for width in (32, 256, 4096) for variant in (0, 2)
+}
+
 CONTRACTION_SCHEDULE_CASES = {
     ("gemm_schedule", m, n, k, tile) for op, m, n, k, _ in FOUNDATION_CASES
     if op == "gemm" for tile in (32, 64)
@@ -153,6 +159,7 @@ FOUNDATION_SUITES = {
     "sparse-irregular": {"spmv_irregular"},
     "prepared-sparse": {"spmv_prepared", "sliced_pack", "spmv_pack_sliced"},
     "segmented-schedules": {case[0] for case in SEGMENTED_SCHEDULE_CASES},
+    "segmented-packed": {case[0] for case in PACKED_SEGMENT_CASES},
     "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
@@ -171,7 +178,7 @@ FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in
 def foundation_cases(suite):
     if suite in COMPLETION_CASES:
         return COMPLETION_CASES[suite]
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | PACKED_SEGMENT_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 

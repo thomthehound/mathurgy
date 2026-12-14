@@ -272,6 +272,9 @@ int main(int argc, char** argv) {
         qualify_exact_banded_dot(device, fp32_banded_dot, round_fp32_bands);
         qualify_segmented_views<std::uint32_t>(device, segmented);
         qualify_segmented_views<float>(device, segmented);
+        auto packed_segments = gpu::make_segmented_sum_pipelines<true>(device,shaders,fill);
+        qualify_segmented_views<std::uint32_t>(device,packed_segments);
+        qualify_segmented_views<float>(device,packed_segments);
         qualify_empty_reductions(device, reduce, fp32_reduce, fp32_dot, fill);
         qualify_reduce_by_key(device, network, rank, scan, scan_add, scatter, run_heads, run_encode,
                               groups, fp32_dynamic, true);

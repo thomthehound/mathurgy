@@ -65,6 +65,19 @@ typealias ReductionValue = Value;
 [numthreads(128, 1, 1)]
 void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 {
+#ifdef MATHURGY_PACKED_SEGMENTS
+    uint segment = group.x*4 + lane.x/32;
+    Value sum = 0;
+    if (segment < width)
+    {
+        uint first=offsets[segment], last=offsets[segment+1];
+        for (uint i=first+(lane.x&31u); i<last; i+=32)
+            sum += input_values[i];
+    }
+    // Inactive segment owners still participate in the shared tree barriers.
+    sum = row_reduce(sum,lane.x,32);
+    if ((lane.x&31u)==0 && segment<width) output_values[segment]=sum;
+#else
     uint segment = group.x;
 #ifdef MATHURGY_DYNAMIC_SEGMENTS
     segment += group.y * width;
@@ -160,4 +173,5 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
     sum = row_reduce(sum, lane.x, 128);
 #endif
     if (lane.x == 0) output_values[segment] = sum;
+#endif
 }

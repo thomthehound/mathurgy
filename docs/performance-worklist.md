@@ -4,8 +4,7 @@ Complete the native numerical execution foundation before expanding the operator
 
 ## 1. General primitives and sparse ownership
 
-- Run `--experiment sparse-lifecycle` on both APIs. Compare indexed topology preparation and placement, ordinary CSR validation and sliced preparation, and original versus packed coefficient placement. Account for logical resident and scratch bytes separately from native allocation overhead. Combine with resident indexed and sparse timing evidence to assess amortization. Retain independent topology/value ownership. Improve mixed-row scheduling only where measured deficiencies justify a bounded change.
-- Review existing scans, reductions, radix sorting and subgroup schedules. Investigate distinct timing populations and medium-size vector regressions using matched fixtures; remove redundant or consistently unproductive schedules without discarding independently justified capability paths.
+- Measure `segmented-packed` against the ordinary segmented reduction at matching extents. Retain a packed schedule only where its additional parallelism is useful. Repeat `ordering`, `vector` and `segmented-schedules` to investigate timing variability and medium-size regressions. Review subgroup schedules for demonstrated value. Keep sparse preparation explicit: lifecycle evidence favors reuse and ordinary CSR for padded irregular populations.
 
 ## 2. Execution architecture and bounded performance work
 

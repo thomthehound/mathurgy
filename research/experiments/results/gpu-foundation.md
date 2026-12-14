@@ -349,3 +349,24 @@ The 19:08 UTC focused campaign on 2026-12-14 passed all nine stages and 6480 tim
 | 4096 skewed | 328.08 / 39.04 | 332.60 / 76.36 |
 
 Local aggregation improves concentrated and skewed dynamic populations at scale and also improves dispersed keys in a small destination domain. Direct atomics remain preferable for dispersed large destination domains and small populations. Tiled prepared gathering remains faster for the largest concentrated workloads (22.28 and 24.08 µs for 4096 destinations); single-workgroup gathering avoids scratch and extra dispatches for short lists. Retain explicit selection of all four schedules. No additional global scratch or topology preparation is needed for local aggregation.
+
+### Sparse and indexed lifecycle
+
+The 19:14 UTC campaign on 2026-12-14 passed all nine stages and 1836 samples (102 configurations per API, three processes, three measured samples), with empty error logs and byte-for-byte placement verification. Setup totals below are medians of per-process medians of sample-wise sums of host preparation, native allocations, staging writes, recording and synchronous submission/completion; GPU copy is included in submission/completion and not added twice. Values are milliseconds.
+
+| Indexed topology, 1048576 contributions, 4096 destinations | D3D12 keys / incidence / tiled | Vulkan keys / incidence / tiled |
+|---|---:|---:|
+| Concentrated | 1.0140 / 2.7622 / 3.5920 | 1.1323 / 2.3255 / 2.9947 |
+| Dispersed | 1.1068 / 4.9900 / 5.7333 | 0.8761 / 3.9588 / 4.4535 |
+| Skewed | 1.0638 / 5.6072 / 6.5622 | 0.9220 / 5.3013 / 6.3527 |
+
+For the concentrated tiled case host preparation takes 0.8146/0.8253 ms, device allocation 1.3635/0.9468 ms and upload allocation 1.1948/0.9872 ms. GPU copy takes 0.0305/0.0341 ms. Logical payload is 4214792 bytes plus 4096 scratch bytes. Additional setup divided by the resident GPU-time saving versus the best dynamic integer sum schedule estimates break-even at 144/35 concentrated and 2083/168 skewed executions; dispersed tiled execution is slower. Using synchronous wall savings instead gives 153/34 and 1833/148. These estimates combine separate campaigns and assume unchanged topology and already resident common values; small time differences are sensitive to variability.
+
+| CSR rows 65535, distribution | D3D12 topology ordinary / sliced | Vulkan topology ordinary / sliced | D3D12 values ordinary / sliced | Vulkan values ordinary / sliced |
+|---|---:|---:|---:|---:|
+| Uniform 3 | 1.2757 / 1.4502 | 0.9665 / 1.1437 | 0.7299 / 0.8323 | 0.5619 / 0.6792 |
+| Uniform 17 | 1.8600 / 2.7881 | 1.7894 / 2.4662 | 1.4305 / 2.2515 | 1.3360 / 2.0000 |
+| Bounded irregular | 1.3588 / 1.9068 | 0.9720 / 1.5320 | 0.7776 / 1.1523 | 0.5948 / 1.1129 |
+| Outlier-heavy | 1.6864 / 3.7051 | 1.2695 / 3.1883 | 0.8604 / 2.8652 | 0.7441 / 2.6921 |
+
+The outlier-heavy population expands logical coefficient storage from 1307064 to 10103932 bytes (7.73x), and resident sliced contraction loses to ordinary CSR. For uniform 3 and 17 rows, comparison with the best direct contraction in the tiled packing campaign gives approximate setup amortization of 118/172 and 466/493 GPU executions respectively, assuming unchanged values. Repeated host packing and placement adds further cost if coefficients change. Native allocation dominates many placement measurements; retain owners and reuse staging rather than conceal preparation or allocation inside numerical execution. No universal conversion or mixed-row layout change is justified by these data.
