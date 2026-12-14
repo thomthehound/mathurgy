@@ -617,7 +617,8 @@ void benchmark_block_sparse(Device& device,const std::filesystem::path& shaders)
             const unsigned block_rows=m/side,depth=block_rows/density;
             const unsigned variant=100*side+density;
             std::vector<std::uint32_t> offsets(block_rows+1),indices;
-            std::array<std::vector<float>,2> values,full,scalar_values,expected;
+            std::array<std::vector<float>,2> values,full,scalar_values;
+            std::array<std::vector<double>,2> expected;
             for (auto& v:values) v.resize(std::size_t(block_rows)*depth*side*side);
             // A cyclic, unique column population in every block row.
             for (unsigned r=0;r<block_rows;++r) {
@@ -630,7 +631,8 @@ void benchmark_block_sparse(Device& device,const std::filesystem::path& shaders)
                     const int v=int((i*7+g*3)%8);
                     values[g][i]=float(v<4?v-4:v-3)*.125f;
                 }
-                std::vector<double> reference(cl.span_size());
+                auto& reference=expected[g];
+                reference.resize(cl.span_size());
                 for (unsigned r=0;r<block_rows;++r)
                     for (unsigned q=offsets[r];q<offsets[r+1];++q)
                         for (unsigned i=0;i<side;++i)
@@ -639,7 +641,6 @@ void benchmark_block_sparse(Device& device,const std::filesystem::path& shaders)
                                 for (unsigned x=0;x<n;++x)
                                     reference[(r*side+i)*n+x]+=a*rhs[(indices[q]*side+j)*n+x];
                             }
-                expected[g].assign(reference.begin(),reference.end());
             }
             const auto block_start=clock::now();
             gpu::validate_csr(block_rows,block_rows,offsets,indices);
@@ -695,7 +696,7 @@ void benchmark_block_sparse(Device& device,const std::filesystem::path& shaders)
                 const auto verify=[&] {
                     device.begin(); gpu::copy(device,c.view(),readback.view()); device.submit();
                     readback.read(actual);
-                    if (actual!=expected[generation])
+                    if (!std::equal(actual.begin(),actual.end(),expected[generation].begin(),expected[generation].end()))
                         throw std::runtime_error("matched block sparse contraction mismatch");
                     return 0u;
                 };
