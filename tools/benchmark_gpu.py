@@ -77,6 +77,22 @@ BANDWIDTH_CASES = {
     for n in (65536, 1048576, 8388608, 65535*256)
 }
 
+COMPLEX_CASES = {
+    (op, n, 1, 0, variant)
+    for n in (1024, 65536, 1048576, 8388608)
+    for op in ("complex_sum", "complex_dot", "complex_dotc", "complex_norm_squared")
+    for variant in ((0, 1) if op == "complex_dot" else (0,))
+} | {
+    ("complex_gemm", n, n, n, 0) for n in (32, 128, 512, 1024)
+} | {
+    ("complex_gemv", m, n, 0, variant)
+    for m, n in ((32, 128), (256, 4096), (4096, 256), (2048, 2048))
+    for variant in (0, 1)
+} | {
+    ("complex_gemm_batch", n, batches, n, variant)
+    for n in (4, 8, 16) for batches in (1, 32, 256) for variant in (0, 1)
+}
+
 RADIX_DIAGNOSTIC_CASES = {
     ("radix_repeat", 65536, 1, rotation, bits)
     for rotation in range(3) for bits in (8, 16, 32)
@@ -174,6 +190,7 @@ FOUNDATION_SUITES = {
     "segmented-schedules": {case[0] for case in SEGMENTED_SCHEDULE_CASES},
     "radix-diagnostic": {case[0] for case in RADIX_DIAGNOSTIC_CASES},
     "bandwidth": {case[0] for case in BANDWIDTH_CASES},
+    "complex": {case[0] for case in COMPLEX_CASES},
     "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
@@ -192,7 +209,7 @@ FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in
 def foundation_cases(suite):
     if suite in COMPLETION_CASES:
         return COMPLETION_CASES[suite]
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 

@@ -3,6 +3,8 @@
 #include "cg_batch_fixture.hpp"
 #include "indexed_cases.hpp"
 #include <mathurgy/gpu/gemm.hpp>
+#include <mathurgy/gpu/complex.hpp>
+#include <complex>
 #include <mathurgy/gpu/csr.hpp>
 #include <mathurgy/gpu/sliced_csr.hpp>
 #include <mathurgy/gpu/reduction.hpp>
@@ -80,6 +82,151 @@ void foundation_exact(Device& device, Pipeline& fill, std::string_view operation
         if (actual!=expected) throw std::runtime_error("foundation numerical mismatch: "+std::string(operation));
         return 0u;
     });
+}
+
+template<class Device>
+void benchmark_complex(Device& device, const std::filesystem::path& shaders) {
+    using gpu::memory;
+    auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
+    auto zero=device.create_pipeline(gpu::kernel::complex_zero,shaders);
+    auto product=device.create_pipeline(gpu::kernel::complex_multiply,shaders);
+    auto reduce=device.create_pipeline(gpu::kernel::reduce_fp32,shaders);
+    auto norm=device.create_pipeline(gpu::kernel::complex_norm_squared,shaders);
+    auto sums=gpu::make_complex_sum_pipelines(device,shaders,fill);
+    auto gemm=device.create_pipeline(gpu::kernel::complex_gemm,shaders);
+    auto gemv=device.create_pipeline(gpu::kernel::complex_gemv,shaders);
+    auto batch_gemm=device.create_pipeline(gpu::kernel::complex_gemm_batch,shaders);
+    const auto wide=[](complex32 z) { return std::complex<double>(z.real,z.imag); };
+    const auto narrow=[](std::complex<double> z) { return complex32{float(z.real()),float(z.imag())}; };
+    constexpr complex32 guard{-12345.f,-12345.f};
+    const auto measure=[&](std::string_view op,unsigned rows,unsigned cols,unsigned inner,unsigned variant,
+                            auto& output,const std::vector<complex32>& expected,auto record) {
+        auto readback=gpu::allocate<complex32>(device,expected.size(),memory::readback);
+        std::vector<complex32> actual(expected.size());
+        foundation_samples(device,op,rows,cols,inner,variant,[&] {
+            device.begin();
+            gpu::detail::fill_words(device,zero,output.view().bytes(),
+                static_cast<std::uint32_t>(output.size()),std::bit_cast<std::uint32_t>(guard.real));
+            device.submit();
+        },record,[&] {
+            device.begin(); gpu::copy(device,output.view(),readback.view()); device.submit();
+            readback.read(actual);
+            if (actual!=expected) throw std::runtime_error("complex benchmark mismatch: "+std::string(op));
+            return 0u;
+        });
+    };
+    for (unsigned n:{1024u,65536u,1048576u,8388608u}) {
+        std::vector<complex32> a(n),b(n);
+        std::complex<double> sum{},dot{},dotc{};
+        double squared=0;
+        for (unsigned i=0;i<n;++i) {
+            a[i]={float(int(i%3)-1),float(int((i/3)%3)-1)};
+            b[i]={float(int((i/7)%3)-1),float(int((i/11)%3)-1)};
+            const auto x=wide(a[i]),y=wide(b[i]);
+            sum+=x; dot+=x*y; dotc+=std::conj(x)*y; squared+=std::norm(x);
+        }
+        auto da=foundation_upload(device,a),db=foundation_upload(device,b);
+        auto total=gpu::allocate<complex32>(device,1,memory::device);
+        auto products=gpu::allocate<complex32>(device,n,memory::device);
+        auto real=gpu::allocate<float>(device,1,memory::device);
+        gpu::complex_sum workspace(device,n);
+        gpu::sum32 real_workspace(device,n);
+        measure("complex_sum",n,1,0,0,total,{narrow(sum)},[&] {
+            workspace.record(sums,da.view(),total.view());
+        });
+        measure("complex_dot",n,1,0,0,total,{narrow(dot)},[&] {
+            workspace.record_dot(sums,da.view(),db.view(),total.view());
+        });
+        measure("complex_dot",n,1,0,1,total,{narrow(dot)},[&] {
+            gpu::multiply(device,product,da.view(),db.view(),products.view());
+            workspace.record(sums,products.view(),total.view());
+        });
+        measure("complex_dotc",n,1,0,0,total,{narrow(dotc)},[&] {
+            workspace.record_dotc(sums,da.view(),db.view(),total.view());
+        });
+        foundation_exact(device,fill,"complex_norm_squared",n,1,0,0,real,std::vector<float>{float(squared)},[&] {
+            real_workspace.record_norm_squared(norm,reduce,fill,da.view(),real.view());
+        });
+    }
+    // Integer components and an eight-term repeating inner dimension make
+    // every intermediate exactly representable and bound host reference cost.
+    const auto left=[](unsigned r,unsigned k) {
+        return complex32{float(int((r+3*k)%3)-1),float(int((r/3+k)%3)-1)};
+    };
+    const auto right=[](unsigned k,unsigned c) {
+        return complex32{float(int((k+c/3)%3)-1),float(int((3*k+c)%3)-1)};
+    };
+    for (unsigned n:{32u,128u,512u,1024u}) {
+        std::vector<complex32> a(std::size_t(n)*n),b(a.size()),expected(a.size());
+        for (unsigned r=0;r<n;++r) for (unsigned c=0;c<n;++c) {
+            a[r*n+c]=left(r,c%8); b[r*n+c]=right(r%8,c);
+            std::complex<double> sum{};
+            for (unsigned k=0;k<8;++k) sum+=wide(left(r,k))*wide(right(k,c));
+            expected[r*n+c]=narrow(sum*double(n/8));
+        }
+        auto da=foundation_upload(device,a),db=foundation_upload(device,b);
+        auto dc=gpu::allocate<complex32>(device,expected.size(),memory::device);
+        measure("complex_gemm",n,n,n,0,dc,expected,[&] {
+            gpu::gemm(device,gemm,zero,da.matrix({n,n}),db.matrix({n,n}),dc.matrix({n,n}));
+        });
+    }
+    for (const auto d:{gpu::dimensions{32,128,0},gpu::dimensions{256,4096,0},
+                       gpu::dimensions{4096,256,0},gpu::dimensions{2048,2048,0}}) {
+        std::vector<complex32> a(std::size_t(d.rows)*d.cols);
+        for (unsigned r=0;r<d.rows;++r) for (unsigned c=0;c<d.cols;++c)
+            a[r*d.cols+c]=left(r,c);
+        auto da=foundation_upload(device,a);
+        for (unsigned variant:{0u,1u}) {
+            const unsigned rows=variant?d.cols:d.rows,inner=variant?d.rows:d.cols;
+            std::vector<complex32> x(inner),expected(rows);
+            for (unsigned k=0;k<inner;++k) x[k]=right(k,k);
+            for (unsigned r=0;r<rows;++r) {
+                std::complex<double> sum{};
+                for (unsigned k=0;k<inner;++k)
+                    sum+=(variant?std::conj(wide(a[k*d.cols+r])):wide(a[r*d.cols+k]))*wide(x[k]);
+                expected[r]=narrow(sum);
+            }
+            auto dx=foundation_upload(device,x);
+            auto dy=gpu::allocate<complex32>(device,rows,memory::device);
+            measure("complex_gemv",d.rows,d.cols,0,variant,dy,expected,[&] {
+                gpu::gemv(device,gemv,zero,da.matrix({d.rows,d.cols}),dx.view(),dy.view(),
+                          variant?gpu::matrix_op::adjoint:gpu::matrix_op::none);
+            });
+        }
+    }
+    // Identical resident storage and arithmetic for individually recorded
+    // matrices and one population dispatch. Align the former's native bindings.
+    const auto alignment=std::max<std::size_t>(1,device.storage_alignment()/sizeof(complex32));
+    for (unsigned n:{4u,8u,16u}) for (unsigned batches:{1u,32u,256u}) {
+        const unsigned stride=static_cast<unsigned>(((n*n+alignment-1)/alignment)*alignment);
+        const std::size_t count=std::size_t(batches-1)*stride+n*n;
+        std::vector<complex32> a(count,guard),b(count,guard),expected(count,guard);
+        for (unsigned batch=0;batch<batches;++batch) {
+            for (unsigned r=0;r<n;++r) for (unsigned c=0;c<n;++c) {
+                a[batch*stride+r*n+c]=left(r+batch,c);
+                b[batch*stride+r*n+c]=right(r,c+batch);
+            }
+            for (unsigned r=0;r<n;++r) for (unsigned c=0;c<n;++c) {
+                std::complex<double> sum{};
+                for (unsigned k=0;k<n;++k)
+                    sum+=wide(a[batch*stride+r*n+k])*wide(b[batch*stride+k*n+c]);
+                expected[batch*stride+r*n+c]=narrow(sum);
+            }
+        }
+        auto da=foundation_upload(device,a),db=foundation_upload(device,b);
+        auto dc=gpu::allocate<complex32>(device,count,memory::device);
+        measure("complex_gemm_batch",n,batches,n,0,dc,expected,[&] {
+            for (unsigned batch=0;batch<batches;++batch) {
+                const auto offset=std::size_t(batch)*stride;
+                gpu::gemm(device,gemm,zero,da.matrix({n,n},offset),
+                          db.matrix({n,n},offset),dc.matrix({n,n},offset));
+            }
+        });
+        measure("complex_gemm_batch",n,batches,n,1,dc,expected,[&] {
+            gpu::gemm_batch(device,batch_gemm,{n,n,n},batches,{stride,stride,stride},
+                            da.view(),db.view(),dc.view());
+        });
+    }
 }
 
 template<class Device, class Pipeline>
@@ -934,14 +1081,16 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
 }
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,19> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse",
+    constexpr std::array<std::string_view,20> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
         "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
               << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
-    if (suite == "campaign") {
+    if (suite == "complex") {
+        benchmark_complex(device,shaders);
+    } else if (suite == "campaign") {
         for (std::string_view part : {"all", "iterative-phases", "sparse-irregular",
                                      "segmented-schedules", "contraction-schedules", "resident-solvers"})
             benchmark_foundation_suite(device,shaders,part);
