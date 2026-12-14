@@ -8,7 +8,7 @@
 {
     uint half_length, output_pitch;
     float scale;
-    uint padding;
+    uint root_offset;
 };
 
 [shader("compute")]
@@ -20,7 +20,7 @@ void main(uint3 id : SV_DispatchThreadID)
     uint j=k==half_length?0u:k;
     uint mirror=j==0u?0u:half_length-j;
     uint source=id.y*half_length;
-    float2 z=real_pair(input_values[source+j],conjugated(input_values[source+mirror]),roots[k],false)*scale;
+    float2 z=real_pair(input_values[source+j],conjugated(input_values[source+mirror]),roots[root_offset+k],false)*scale;
     if (k==0u || k==half_length) z.y=0.0f;
     output_values[id.y*output_pitch+k]=z;
 }

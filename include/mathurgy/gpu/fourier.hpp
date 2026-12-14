@@ -383,4 +383,98 @@ void fft_bluestein_fused(Device& device, Pipeline& prepare_first, Pipeline& prod
                     {m,f.first,f.second,m,static_cast<std::uint32_t>(b.row_stride),sign,scale,n});
 }
 
+// The selected pipeline matches the real direction inferred from the
+// operands. Both directions use a half-length convolution.
+template<class Device, class Pipeline, class Buffer, class Input, class Output>
+void fft_bluestein_local(Device& device, Pipeline& pipeline, const packed_real_bluestein_plan& plan,
+                         buffer_view<complex32,Buffer> coefficients, buffer_view<complex32,Buffer> roots,
+                         buffer_view<complex32,Buffer> spectrum,
+                         matrix_view<Input,Buffer> input, matrix_view<Output,Buffer> output,
+                         fft_normalization normalization) {
+    constexpr bool inverse=std::is_same_v<Input,complex32> && std::is_same_v<Output,float>;
+    static_assert(inverse || (std::is_same_v<Input,float> && std::is_same_v<Output,complex32>));
+    const auto a=input.layout(), b=output.layout();
+    const auto h=plan.packed_plan().length(), n=plan.length();
+    const auto convolution=plan.convolution_plan();
+    const auto m=convolution.length();
+    if (m>1024 || a.cols!=(inverse?h+1:n) || b.cols!=(inverse?n:h+1) ||
+        a.rows!=b.rows || a.rows>65535 || coefficients.size()!=plan.coefficient_count() ||
+        roots.size()!=convolution.coefficient_count() || spectrum.size()!=m)
+        throw std::invalid_argument("invalid local packed Bluestein extent");
+    if (!a.rows) return;
+    validate_matrix_indexing(input); validate_matrix_indexing(output);
+    const auto scale=plan.scale(normalization)*(inverse?2.f:1.f)/float(m);
+    const buffer_range<Buffer> reads[]{input.bytes(),roots.bytes(),coefficients.bytes(),spectrum.bytes()};
+    const buffer_range<Buffer> writes[]{output.bytes()};
+    device.dispatch(pipeline,{static_cast<std::uint32_t>(a.rows)},reads,writes,
+                    {h,m,convolution.stages(),static_cast<std::uint32_t>(a.row_stride),
+                     static_cast<std::uint32_t>(b.row_stride),inverse?0x80000000u:0u,
+                     std::bit_cast<std::uint32_t>(scale),0});
+}
+
+inline row_major_layout fft_bluestein_workspace(const packed_real_bluestein_plan& plan, std::size_t batches) {
+    return fft_bluestein_workspace(plan.packed_plan(),batches);
+}
+
+// Forward writes compact packed-complex bins into the consumed scratch
+// allocation, then reconstructs the Hermitian half-spectrum. Inverse
+// reconstructs in its first pass and unpacks on its last store.
+// The two work arrays retain exactly the half-length convolution extent.
+template<unsigned Tile=1, class Device, class Pipeline, class Buffer, class Input, class Output>
+void fft_bluestein_packed(Device& device, Pipeline& prepare_first, Pipeline& product_second,
+                          Pipeline& first, Pipeline& finish_second, Pipeline& reconstruct,
+                          const packed_real_bluestein_plan& plan,
+                          buffer_view<complex32,Buffer> coefficients, buffer_view<complex32,Buffer> roots,
+                          buffer_view<complex32,Buffer> spectrum,
+                          matrix_view<Input,Buffer> input, matrix_view<Output,Buffer> output,
+                          matrix_view<complex32,Buffer> work, matrix_view<complex32,Buffer> scratch,
+                          fft_normalization normalization) {
+    constexpr bool inverse=std::is_same_v<Input,complex32> && std::is_same_v<Output,float>;
+    static_assert(inverse || (std::is_same_v<Input,float> && std::is_same_v<Output,complex32>));
+    static_assert(Tile==1 || Tile==4);
+    const auto a=input.layout(), b=output.layout(), w=work.layout(), t=scratch.layout();
+    const auto h=plan.packed_plan().length(), n=plan.length();
+    const auto convolution=plan.convolution_plan();
+    const auto f=fft_staged_factors(convolution);
+    const auto m=convolution.length();
+    if constexpr (Tile==4) {
+        if (f.first<4) throw std::invalid_argument("tiled packed Bluestein requires factors of at least four");
+    }
+    if (a.cols!=(inverse?h+1:n) || b.cols!=(inverse?n:h+1) ||
+        a.rows!=b.rows || a.rows>65535 || w.rows!=a.rows || t.rows!=a.rows ||
+        w.cols!=m || t.cols!=m || w.row_stride!=m || t.row_stride!=m ||
+        coefficients.size()!=plan.coefficient_count() || roots.size()!=convolution.coefficient_count() ||
+        spectrum.size()!=m)
+        throw std::invalid_argument("invalid staged packed Bluestein extent");
+    if (!a.rows) return;
+    validate_matrix_indexing(input); validate_matrix_indexing(output);
+    validate_matrix_indexing(work); validate_matrix_indexing(scratch);
+    const auto batches=static_cast<std::uint32_t>(a.rows);
+    constexpr auto sign=inverse?0x80000000u:0u;
+    const buffer_range<Buffer> pre_reads[]{input.bytes(),roots.bytes(),coefficients.bytes()};
+    const buffer_range<Buffer> work_write[]{work.bytes()}, scratch_write[]{scratch.bytes()};
+    device.dispatch(prepare_first,{f.first/Tile,batches},pre_reads,work_write,
+                    {m,f.first,f.second,static_cast<std::uint32_t>(a.row_stride),m,sign,0,h});
+    const buffer_range<Buffer> product_reads[]{work.bytes(),roots.bytes(),spectrum.bytes()};
+    device.dispatch(product_second,{f.second/Tile,batches},product_reads,scratch_write,
+                    {m,f.first,f.second,m,m,0,0,0});
+    const buffer_range<Buffer> inverse_reads[]{scratch.bytes(),roots.bytes()};
+    device.dispatch(first,{f.first/Tile,batches},inverse_reads,work_write,
+                    {m,f.first,f.second,m,m,0x80000000u,0,0});
+    const buffer_range<Buffer> post_reads[]{work.bytes(),roots.bytes(),coefficients.bytes()};
+    if constexpr (inverse) {
+        const buffer_range<Buffer> output_write[]{output.bytes()};
+        const auto scale=std::bit_cast<std::uint32_t>(2.f*plan.scale(normalization)/float(m));
+        device.dispatch(finish_second,{f.second/Tile,batches},post_reads,output_write,
+                        {m,f.first,f.second,m,static_cast<std::uint32_t>(b.row_stride),sign,scale,h});
+    } else {
+        device.dispatch(finish_second,{f.second/Tile,batches},post_reads,scratch_write,
+                        {m,f.first,f.second,m,h,0,std::bit_cast<std::uint32_t>(1.f/float(m)),h});
+        const buffer_range<Buffer> reads[]{scratch.bytes(),coefficients.bytes()}, writes[]{output.bytes()};
+        device.dispatch(reconstruct,{(h+128)/128,batches},reads,writes,
+                        {h,static_cast<std::uint32_t>(b.row_stride),
+                         std::bit_cast<std::uint32_t>(plan.scale(normalization)),h});
+    }
+}
+
 }

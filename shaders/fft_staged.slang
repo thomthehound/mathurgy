@@ -26,7 +26,12 @@
 
 #include "fft_butterfly.slangh"
 #if defined(MATHURGY_BLUESTEIN_PREPARE) && defined(MATHURGY_BLUESTEIN_REAL_INVERSE)
+#ifdef MATHURGY_BLUESTEIN_PACKED
+#include "fft_real_pair.slangh"
+#include "fft_packed_blue_input.slangh"
+#else
 #include "fft_hermitian.slangh"
+#endif
 #endif
 
 #ifdef MATHURGY_FFT_SECOND
@@ -88,10 +93,18 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
         if (k<signal_length)
         {
 #ifdef MATHURGY_BLUESTEIN_REAL_FORWARD
+#ifdef MATHURGY_BLUESTEIN_PACKED
+            v=float2(input_values[source+2*k],input_values[source+2*k+1]);
+#else
             v=float2(input_values[source+k],0.0f);
+#endif
 #elif defined(MATHURGY_BLUESTEIN_REAL_INVERSE)
+#ifdef MATHURGY_BLUESTEIN_PACKED
+            v=packed_blue_input(source,k,signal_length,conjugated(coefficients[signal_length+k]));
+#else
             v=hermitian_bin(source,k,signal_length);
             v.y=-v.y;
+#endif
 #else
             v=input_values[source+k];
             v.y=asfloat(asuint(v.y)^conjugation);
@@ -112,7 +125,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 #ifdef MATHURGY_FFT_SECOND
         uint k=i*second_factor+index;
 #ifdef MATHURGY_BLUESTEIN_FINISH
-#ifdef MATHURGY_BLUESTEIN_REAL_FORWARD
+#if defined(MATHURGY_BLUESTEIN_REAL_FORWARD) && !defined(MATHURGY_BLUESTEIN_PACKED)
         if (k<=signal_length/2u)
         {
             v=complex_product(v,coefficients[k])*scale;
@@ -124,7 +137,12 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
         {
             v=complex_product(v,coefficients[k])*scale;
 #ifdef MATHURGY_BLUESTEIN_REAL_INVERSE
+#ifdef MATHURGY_BLUESTEIN_PACKED
+            output_values[destination+2*k]=v.x;
+            output_values[destination+2*k+1]=-v.y;
+#else
             output_values[destination+k]=v.x;
+#endif
 #else
             v.y=asfloat(asuint(v.y)^conjugation);
             output_values[destination+k]=v;

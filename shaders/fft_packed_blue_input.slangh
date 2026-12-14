@@ -1,0 +1,6 @@
+float2 packed_blue_input(uint source,uint k,uint h,float2 inverse_root)
+{
+    float2 a=input_values[source+k], b=input_values[source+h-k];
+    if (k==0u) { a.y=0.0f; b.y=0.0f; }
+    return conjugated(real_pair(a,conjugated(b),inverse_root,true));
+}

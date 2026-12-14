@@ -409,6 +409,74 @@ void qualify_real_fourier(Device& device, const std::filesystem::path& shaders) 
                         spectrum.view(),in,out,work.matrix(w),scratch.matrix(w),fft_direction::inverse,norm);
                 });
     }
+    auto packed_local_forward=device.create_pipeline(gpu::kernel::fft_packed_bluestein_local_forward,shaders);
+    auto packed_local_inverse=device.create_pipeline(gpu::kernel::fft_packed_bluestein_local_inverse,shaders);
+    auto packed_forward_prepare=device.create_pipeline(gpu::kernel::fft_packed_bluestein_forward_prepare,shaders);
+    auto packed_forward_finish=device.create_pipeline(gpu::kernel::fft_packed_bluestein_forward_finish,shaders);
+    auto packed_inverse_prepare=device.create_pipeline(gpu::kernel::fft_packed_bluestein_inverse_prepare,shaders);
+    auto packed_inverse_finish=device.create_pipeline(gpu::kernel::fft_packed_bluestein_inverse_finish,shaders);
+    auto packed_tiled_forward_prepare=device.create_pipeline(gpu::kernel::fft_packed_bluestein_tiled_forward_prepare,shaders);
+    auto packed_tiled_forward_finish=device.create_pipeline(gpu::kernel::fft_packed_bluestein_tiled_forward_finish,shaders);
+    auto packed_tiled_inverse_prepare=device.create_pipeline(gpu::kernel::fft_packed_bluestein_tiled_inverse_prepare,shaders);
+    auto packed_tiled_inverse_finish=device.create_pipeline(gpu::kernel::fft_packed_bluestein_tiled_inverse_finish,shaders);
+    auto tiled_first=device.create_pipeline(gpu::kernel::fft_staged_tiled_first,shaders);
+    auto tiled_product=device.create_pipeline(gpu::kernel::fft_bluestein_fused_tiled_product,shaders);
+    for (unsigned n:{2u,14u,254u,512u,1018u,1034u,4106u,131042u,1048574u}) {
+        const packed_real_bluestein_plan plan(n);
+        const auto convolution=plan.convolution_plan();
+        const auto m=convolution.length();
+        const auto roots=convolution.coefficients();
+        const auto kernel=plan.convolution_kernel(plan.coefficients());
+        auto hr=gpu::allocate<complex32>(device,roots.size(),memory::upload);
+        auto hk=gpu::allocate<complex32>(device,m,memory::upload);
+        auto dr=gpu::allocate<complex32>(device,roots.size(),memory::device);
+        auto dk=gpu::allocate<complex32>(device,m,memory::device);
+        auto spectrum=gpu::allocate<complex32>(device,m,memory::device);
+        const auto layout=m>=4?gpu::fft_bluestein_workspace(plan,3):row_major_layout{0,m};
+        auto work=gpu::allocate<complex32>(device,layout.span_size(),memory::device);
+        auto scratch=gpu::allocate<complex32>(device,layout.span_size(),memory::device);
+        hr.write(roots); hk.write(kernel);
+        device.begin();
+        gpu::copy(device,hr.view(),dr.view()); gpu::copy(device,hk.view(),dk.view());
+        if (m<=1024)
+            gpu::fft_local(device,local,convolution,dr.view(),dk.matrix({1,m}),spectrum.matrix({1,m}),
+                fft_direction::forward,fft_normalization::none);
+        else
+            gpu::fft_staged(device,first,second,convolution,dr.view(),dk.matrix({1,m}),spectrum.matrix({1,m}),
+                scratch.matrix({1,m}),fft_direction::forward,fft_normalization::none);
+        device.submit();
+        if (m<=1024)
+            qualify_real_case(device,plan,"Local packed Bluestein",
+                [&](auto coeff,auto in,auto out,auto norm) {
+                    gpu::fft_bluestein_local(device,packed_local_forward,plan,coeff,dr.view(),spectrum.view(),in,out,norm);
+                },[&](auto coeff,auto in,auto out,auto norm) {
+                    gpu::fft_bluestein_local(device,packed_local_inverse,plan,coeff,dr.view(),spectrum.view(),in,out,norm);
+                });
+        if (m>=4)
+            qualify_real_case(device,plan,"Staged packed Bluestein",
+                [&](auto coeff,auto in,auto out,auto norm) {
+                    const auto w=gpu::fft_bluestein_workspace(plan,in.layout().rows);
+                    gpu::fft_bluestein_packed(device,packed_forward_prepare,product,first,packed_forward_finish,
+                        reconstruct,plan,coeff,dr.view(),spectrum.view(),in,out,work.matrix(w),scratch.matrix(w),norm);
+                },[&](auto coeff,auto in,auto out,auto norm) {
+                    const auto w=gpu::fft_bluestein_workspace(plan,in.layout().rows);
+                    gpu::fft_bluestein_packed(device,packed_inverse_prepare,product,first,packed_inverse_finish,
+                        reconstruct,plan,coeff,dr.view(),spectrum.view(),in,out,work.matrix(w),scratch.matrix(w),norm);
+                });
+        if (m>=16)
+            qualify_real_case(device,plan,"Tiled packed Bluestein",
+                [&](auto coeff,auto in,auto out,auto norm) {
+                    const auto w=gpu::fft_bluestein_workspace(plan,in.layout().rows);
+                    gpu::fft_bluestein_packed<4>(device,packed_tiled_forward_prepare,tiled_product,tiled_first,
+                        packed_tiled_forward_finish,reconstruct,plan,coeff,dr.view(),spectrum.view(),in,out,
+                        work.matrix(w),scratch.matrix(w),norm);
+                },[&](auto coeff,auto in,auto out,auto norm) {
+                    const auto w=gpu::fft_bluestein_workspace(plan,in.layout().rows);
+                    gpu::fft_bluestein_packed<4>(device,packed_tiled_inverse_prepare,tiled_product,tiled_first,
+                        packed_tiled_inverse_finish,reconstruct,plan,coeff,dr.view(),spectrum.view(),in,out,
+                        work.matrix(w),scratch.matrix(w),norm);
+                });
+    }
 }
 
 template<class Device>

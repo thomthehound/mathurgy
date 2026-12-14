@@ -37,7 +37,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [ ] Measure coefficient and convolution-spectrum preparation costs.
 - [x] Qualify local real transforms with Hermitian half-spectrum storage, half-length complex packing for even smooth lengths, and direct odd smooth transforms.
 - [x] Qualify staged even real transforms using half-length smooth FFTs.
-- [ ] Qualify odd staged smooth and real Bluestein transforms with fused Hermitian boundaries.
+- [x] Qualify odd staged smooth and real Bluestein transforms with fused Hermitian boundaries.
+- [ ] Qualify half-length packed Bluestein with independent and tiled convolution schedules.
 - [ ] Measure packed versus full-complex execution.
 - [ ] Compose independent axis transforms for 2D and 3D with explicit striding, transpose and workspace decisions. Include rectangular grids and batches. Avoid materializing intermediate permutations when a profitable native schedule can consume the existing layout.
 - [ ] Qualify direct DFT agreement, impulse and frequency fixtures, round trip, Parseval, conjugate symmetry, normalization, nontrivial pitches and repeat invocation. Measure coefficient preparation, transform throughput, global passes and workspace.

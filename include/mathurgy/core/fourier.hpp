@@ -226,4 +226,49 @@ public:
     }
 };
 
+// Even real lengths: convolve the N/2 packed complex samples, not N.
+// Coefficients are the packed chirp followed by real-length roots
+// W_N^k for k=0..N/2. The convolution spectrum is prepared separately.
+class packed_real_bluestein_plan {
+    bluestein_fft_plan packed;
+
+public:
+    explicit packed_real_bluestein_plan(std::uint32_t length) : packed(length/2) {
+        if (length%2) throw std::invalid_argument("packed Bluestein requires even length");
+    }
+
+    const bluestein_fft_plan& packed_plan() const noexcept { return packed; }
+    std::uint32_t length() const noexcept { return 2*packed.length(); }
+    std::uint32_t spectrum_count() const noexcept { return packed.length()+1; }
+    radix2_fft_plan convolution_plan() const { return packed.convolution_plan(); }
+    unsigned stages() const noexcept { return packed.stages(); }
+    std::uint32_t coefficient_count() const noexcept { return length()+1; }
+
+    std::vector<complex32> coefficients() const {
+        const auto h=packed.length();
+        auto table=packed.coefficients();
+        table.resize(coefficient_count());
+        table[h]={1.f,0.f};
+        for (std::uint32_t k=1;k<h;++k) {
+            if (2*k==h) table[h+k]={0.f,-1.f};
+            else {
+                const double phase=-std::numbers::pi_v<double>*double(k)/h;
+                table[h+k]={float(std::cos(phase)),float(std::sin(phase))};
+            }
+        }
+        table[2*h]={-1.f,0.f};
+        return table;
+    }
+
+    std::vector<complex32> convolution_kernel(std::span<const complex32> table) const {
+        if (table.size()!=coefficient_count())
+            throw std::invalid_argument("invalid packed Bluestein coefficient extent");
+        return packed.convolution_kernel(table.first(packed.length()));
+    }
+
+    float scale(fft_normalization normalization) const {
+        return detail::fft_scale(length(),normalization);
+    }
+};
+
 }
