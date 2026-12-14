@@ -1,0 +1,80 @@
+# PR3 — Numerical expansion and compiler readiness
+
+Temporary execution worklist. Complete each tranche with numerical, consumer and physical evidence before broadening scope. Remove this worklist at closeout; retain durable contracts and measured results in their respective documentation.
+
+## Execution rules
+
+- Preserve independently usable native libraries, explicit representation, placement, ownership, storage and completion contracts. D3D12 and Vulkan remain peer targets.
+- Define mathematical domains, precision, accumulation, normalization, aliasing, empty extents, failure behavior and supported shapes before implementation. Validate at the authoritative boundary; do not insert implicit packing, allocation, transfer, synchronization or precision substitution.
+- Use independent reference computations, adversarial cases, real dependent workloads and installed consumers. Measure resident and complete execution separately, including preparation, conversion, scratch, live bytes, recording, submission and delivery when relevant.
+- Compare meaningful alternative schedules under matched numerical contracts and timing boundaries. Establish a competent baseline immediately; retain additional schedules only when evidence or distinct requirements justify them.
+- At each checkpoint review the cumulative diff, numerical and performance evidence, consumer usability, remaining gaps and compiler implications. Remove unnecessary machinery. A failed required qualification prevents tranche closure. Report unavailable hardware and unsupported configurations explicitly.
+- New workload families need not wait for unrelated optimization experiments. Move open research questions out of the active gate when they do not invalidate an implemented contract.
+
+## T1 — Complex representation and arithmetic
+
+- [ ] Define an explicit interleaved complex FP32 storage contract with independently specified arithmetic precision. Reuse typed storage and borrowed views. Do not require one representation for all operators or targets.
+- [ ] Resident elementwise addition, subtraction, multiplication, conjugation, real and complex scaling; linear combinations where composition warrants.
+- [ ] Complex sum, squared norm, unconjugated and Hermitian dot products; hierarchical reduction with no expanded component arrays. Cover empty domains, cancellation, nontrivial imaginary components, offsets and partial tiles.
+- [ ] Pitched complex GEMV/GEMM, including transpose and adjoint semantics; reuse resident output in subsequent operations. Compare fused complex contractions with real-component decompositions as justified.
+- [ ] Qualify both GPU APIs against independent higher-precision references, exact cases, inner-product identities and installed consumer composition. Measure small/batched and large resident workloads, storage and recording.
+
+## T2 — Fourier transforms
+
+- [ ] Explicit direction, normalization, length, batch count, layout, scratch, and aliasing contracts. Prepare reusable coefficients and schedules independently of invocation storage.
+- [ ] Workgroup-resident and larger staged complex 1D transforms; qualify non-power-of-two composite and prime lengths through explicit algorithms. Compare local radix, staged and convolution-based schedules on relevant shapes.
+- [ ] Real-to-complex and complex-to-real transforms with explicit Hermitian packing and odd/even lengths. Support batched/pitched operands without compulsory whole-array conversion.
+- [ ] Compose independent axis transforms for 2D and 3D with explicit striding, transpose and workspace decisions. Include rectangular grids and batches. Avoid materializing intermediate permutations when a profitable native schedule can consume the existing layout.
+- [ ] Qualify direct DFT agreement, impulse and frequency fixtures, round trip, Parseval, conjugate symmetry, normalization, nontrivial pitches and repeat invocation. Measure coefficient preparation, transform throughput, global passes and workspace.
+- [ ] Resident periodic Poisson solve, with specified mean-zero/nullspace and continuous spectral operator; compare analytic manufactured solution and a separately discretized matrix-free solve when available.
+
+## T3 — Structured fields and spatial computation
+
+- [ ] Establish only the multidimensional view, pitch, indexing, boundary and halo contracts required by field and transform workloads. Represent logical extents separately from allocation and storage layout.
+- [ ] Resident local stencils, periodic and explicit nonperiodic boundary conditions, separable basis actions, grouped/depthwise spatial contractions and quantized spatial contraction with stated accumulator, rounding and saturation behavior.
+- [ ] Block-sparse contraction with reusable topology and independently refreshed coefficients; compare directly against dense and scalar sparse representations including setup and memory costs.
+- [ ] Matrix-free elliptic operator and conservative field evolution; qualify manufactured solutions, assembled/reference operator agreement, grid/time refinement and conservation. Exercise a quantized spatial block against an exact integer reference.
+- [ ] Measure direct indexing, local tiles, fused epilogues, halo materialization and intermediate lifetimes on both GPU APIs.
+
+## T4 — Dense numerical algebra and precision
+
+- [ ] Batched small/medium dense contractions, factorizations and multiple-RHS solves. Implement QR/orthogonalization and real symmetric/complex Hermitian eigensystems for explicit supported domains; include a generalized Hermitian-definite problem through a composed solve.
+- [ ] Qualify ill-conditioned and nontridiagonal solver fixtures, true residuals, breakdown, residual replacement/refinement and independently converging batches. Do not silently regularize or reduce precision.
+- [ ] Establish selected FP64 real and complex operations on capable hardware and a native or representation-based higher-accuracy comparison for a contraction or solver. Distinguish native capability, numerical correctness and speed; retain exact and bounded-error contracts separately.
+- [ ] Measure backward error, forward error where meaningful, orthogonality, clustered eigenspaces and subspace residuals. Compose a lattice dynamical matrix and verify acoustic modes, dispersion and negative eigenvalues without clipping.
+
+## T5 — Indexed and temporal computation
+
+- [ ] Extend prepared incidence and indexed reductions to required real/vector value and value+arg contracts, with explicit tie, NaN/domain, identity, ordering and collision semantics. Separate immutable topology, mutable coefficients and changing topology.
+- [ ] Implement periodic spatial binning and neighbor-based pair interactions as a composition. Compare half-list accumulation, incidence gather and full-list computation including topology preparation and storage; check force symmetry, momentum, virial and energy drift.
+- [ ] Resident scatter/gather composition and bounded weighted overlap-add with explicit coverage, normalization, tails, retirement and placement. Preserve independent state across in-flight jobs.
+- [ ] Exercise changing distributions and long-running streams. Measure contention, preparation/reuse economics, peak live storage, transfer volume and complete delivery cost.
+
+## T6 — Nonlinear mathematics and compositions
+
+- [ ] Stable masked attention, positional rotations, normalization and gated contractions with explicit accumulation, empty-row and mask semantics. Compare tiled/fused execution against a separately materialized reference; avoid compulsory quadratic intermediate storage.
+- [ ] Analytic derivative and Jacobian-action composition, resident nonlinear least-squares/optimization step and representative special-function recurrence with specified range and accuracy. Keep solver policies above primitive arithmetic; general automatic differentiation lowering belongs to later compiler work.
+- [ ] Qualify a screened integral/accumulation proxy and a nonlinear conservative field evolution or equivalent independently specified scientific composition. Test derivative agreement, cancellation, extreme inputs, conservation and convergence.
+- [ ] Measure complete compositions and retained state, not just their constituent kernels. Establish low-precision storage and higher-precision accumulation choices using the same explicit numerical contract.
+
+## T7 — Native target and representation probes
+
+- [ ] Implement a useful native CPU execution slice, independent of the scalar reference oracle, covering a contraction and a composed numerical workload. Qualify precision, layout, threading/vectorization where justified, and complete execution.
+- [ ] Extend AIE2P resident execution with a bounded composed contraction, explicit tile-local storage, coefficient reuse and DMA/compute scheduling. Characterize AIE2 separately; physical qualification requires the respective hardware. No assumption of persistence across submissions.
+- [ ] Compare selected numerical representations (native, decomposition, compensated or exact accumulation as appropriate) for real or complex contraction and residual-controlled solve. Include conversion and reconstruction costs.
+- [ ] Demonstrate at least one mathematical composition on both GPUs and CPU, and a shared mathematical operation on AIE where available. Establish explicit transfer, placement, visibility and completion boundaries; measure a useful cross-target partition against single-target execution if physical support permits.
+- [ ] Record concrete target differences and measured selection inputs without introducing a universal runtime, scheduler, graph object or IR. Unavailable hardware remains unqualified; incomplete target-wide coverage is not a compiler prerequisite.
+
+## T8 — Closeout and compiler readiness
+
+- [ ] Run the full retained PR2 qualification and the new tranche suites on both native GPU APIs; repeat installed core and native consumers and qualify new CPU/AIE facilities at their actual supported boundaries. Compare matched baselines, investigate material reproducible regressions and retain unresolved variability with evidence.
+- [ ] Qualify composed workloads across dense, sparse, complex/spectral, structured, irregular and nonlinear domains. Cover static and device-produced extents, reused topology, independent output consumers, aliasing, in-flight state and explicit completion.
+- [ ] Demonstrate equivalent mathematical work with different representations, schedules and physical placements. Compare manually prepared reusable execution and storage plans against direct native recording, including binding, scratch, preparation and repeated execution costs.
+- [ ] Extract compiler requirements from real interfaces and measurements: numerical semantics and error contracts; logical shape and indexing; representation and layout; dependencies, mutation and effects; storage liveness, placement and capacity; dynamic extents; target capabilities and costs; native lowering boundaries.
+- [ ] Retain concise architecture and qualification evidence, review the cumulative implementation and remove this worklist. Identify remaining algorithm research separately from compiler blockers.
+
+## Scope boundary
+
+PR3 is a numerical and execution expansion, not a complete scientific application suite or a universal implementation of every algorithm. Establish the stated representative capabilities, independent numerical contracts, real native execution and measured limitations. Exact complex modular contraction, additional precision formats, arbitrary tensor layouts, general-purpose automatic differentiation, exhaustive eigensolver and FFT specialization, and full coverage on every target remain extensions unless required to meet a stated gate.
+
+PR4 begins compiler development from these qualified facilities. Its initial objective is a complete lowering path for a bounded mathematical program to native execution, with explicit representation, dependencies and storage planning. Select initial programs from measured PR3 compositions. Do not require completion of the entire numerical library before beginning the compiler, or commit to a universal intermediate representation before examining the qualified execution contracts.
