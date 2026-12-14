@@ -58,7 +58,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Measure matched continuous/discrete spectral Poisson, matrix-free CG and assembled CSR CG under fixed-domain grid refinement.
 - [x] Qualify fused explicit diffusion, periodic conservation, exterior flux, and first-order temporal refinement.
 - [x] Qualify rectangular separable field basis actions and explicit pass order.
-- [ ] Qualify rectangular block CSR contraction, coefficient refresh, empty rows, and dense/scalar CSR agreement.
+- [x] Qualify rectangular block CSR contraction, coefficient refresh, empty rows, and dense/scalar CSR agreement.
+- [ ] Measure matched block CSR, dense and scalar CSR resident contraction, coefficient refresh, topology preparation and storage.
 
 - [ ] Establish only the multidimensional view, pitch, indexing, boundary and halo contracts required by field and transform workloads. Represent logical extents separately from allocation and storage layout.
 - [ ] Resident local stencils, periodic and explicit nonperiodic boundary conditions, separable basis actions, grouped/depthwise spatial contractions and quantized spatial contraction with stated accumulator, rounding and saturation behavior.

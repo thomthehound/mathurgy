@@ -8,6 +8,7 @@
 #include <mathurgy/gpu/fourier.hpp>
 #include <complex>
 #include <mathurgy/gpu/csr.hpp>
+#include <mathurgy/gpu/block_csr.hpp>
 #include <mathurgy/gpu/sliced_csr.hpp>
 #include <mathurgy/gpu/reduction.hpp>
 #include <mathurgy/gpu/sort.hpp>
@@ -584,6 +585,142 @@ void benchmark_periodic_poisson(Device& device,const std::filesystem::path& shad
                 foundation_samples(device,"periodic_poisson",grid.nz,grid.ny,grid.nx,
                     4*grid.batches+schedule,prepare,record,verify);
             });
+    }
+}
+
+// Matched block-structured matrices. Input topology is already in block CSR
+// order. Measure explicit expansion separately from prepared execution.
+template<class Device>
+void benchmark_block_sparse(Device& device,const std::filesystem::path& shaders) {
+    using gpu::memory;
+    using clock=std::chrono::steady_clock;
+    const auto ms=[](auto elapsed) {
+        return std::chrono::duration<double,std::milli>(elapsed).count();
+    };
+    auto block=device.create_pipeline(gpu::kernel::block_spmm,shaders);
+    auto scalar=device.create_pipeline(gpu::kernel::csr_spmm,shaders);
+    auto packed=device.create_pipeline(gpu::kernel::csr_spmm_packed,shaders);
+    auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
+    auto dense=gpu::make_gemm_pipelines(device,shaders,fill);
+    for (auto shape:{std::array{512u,32u},std::array{1024u,128u}}) {
+        const auto [m,n]=shape;
+        const unsigned k=m;
+        const row_major_layout al{m,k},bl{k,n},cl{m,n};
+        std::vector<float> rhs(bl.span_size());
+        for (unsigned i=0;i<k;++i) for (unsigned j=0;j<n;++j)
+            rhs[i*n+j]=float(int((i*7+j*3)%13)-6)*.125f;
+        auto b=foundation_upload(device,rhs);
+        auto c=gpu::allocate<float>(device,cl.span_size(),memory::device);
+        auto readback=gpu::allocate<float>(device,cl.span_size(),memory::readback);
+        std::vector<float> actual(cl.span_size());
+        for (unsigned side:{4u,16u}) for (unsigned density:{4u,16u}) {
+            const unsigned block_rows=m/side,depth=block_rows/density;
+            const unsigned variant=100*side+density;
+            std::vector<std::uint32_t> offsets(block_rows+1),indices;
+            std::array<std::vector<float>,2> values,full,scalar_values,expected;
+            for (auto& v:values) v.resize(std::size_t(block_rows)*depth*side*side);
+            // A cyclic, unique column population in every block row.
+            for (unsigned r=0;r<block_rows;++r) {
+                for (unsigned q=0;q<depth;++q)
+                    indices.push_back((r+q*density)%block_rows);
+                offsets[r+1]=static_cast<std::uint32_t>(indices.size());
+            }
+            for (unsigned g=0;g<2;++g) {
+                for (std::size_t i=0;i<values[g].size();++i) {
+                    const int v=int((i*7+g*3)%8);
+                    values[g][i]=float(v<4?v-4:v-3)*.125f;
+                }
+                std::vector<double> reference(cl.span_size());
+                for (unsigned r=0;r<block_rows;++r)
+                    for (unsigned q=offsets[r];q<offsets[r+1];++q)
+                        for (unsigned i=0;i<side;++i)
+                            for (unsigned j=0;j<side;++j) {
+                                const double a=values[g][(q*side+i)*side+j];
+                                for (unsigned x=0;x<n;++x)
+                                    reference[(r*side+i)*n+x]+=a*rhs[(indices[q]*side+j)*n+x];
+                            }
+                expected[g].assign(reference.begin(),reference.end());
+            }
+            const auto block_start=clock::now();
+            gpu::validate_csr(block_rows,block_rows,offsets,indices);
+            const double block_prepare=ms(clock::now()-block_start);
+            const auto scalar_start=clock::now();
+            std::vector<std::uint32_t> scalar_offsets(m+1),scalar_indices;
+            for (auto& v:scalar_values) v.resize(values[0].size());
+            scalar_indices.reserve(values[0].size());
+            for (unsigned r=0;r<block_rows;++r)
+                for (unsigned i=0;i<side;++i) {
+                    for (unsigned q=offsets[r];q<offsets[r+1];++q)
+                        for (unsigned j=0;j<side;++j) {
+                            const auto p=scalar_indices.size();
+                            scalar_indices.push_back(indices[q]*side+j);
+                            for (unsigned g=0;g<2;++g)
+                                scalar_values[g][p]=values[g][(q*side+i)*side+j];
+                        }
+                    scalar_offsets[r*side+i+1]=static_cast<std::uint32_t>(scalar_indices.size());
+                }
+            gpu::validate_csr(m,k,scalar_offsets,scalar_indices);
+            const double scalar_prepare=ms(clock::now()-scalar_start);
+            const auto dense_start=clock::now();
+            for (auto& a:full) a.resize(al.span_size());
+            for (unsigned r=0;r<block_rows;++r)
+                for (unsigned q=offsets[r];q<offsets[r+1];++q)
+                    for (unsigned i=0;i<side;++i)
+                        for (unsigned j=0;j<side;++j)
+                            for (unsigned g=0;g<2;++g)
+                                full[g][(r*side+i)*k+indices[q]*side+j]=values[g][(q*side+i)*side+j];
+            const double dense_prepare=ms(clock::now()-dense_start);
+            const auto btop_start=clock::now();
+            auto bo=foundation_upload(device,offsets),bi=foundation_upload(device,indices);
+            const double block_topology_ms=ms(clock::now()-btop_start);
+            const auto stop_start=clock::now();
+            auto so=foundation_upload(device,scalar_offsets),si=foundation_upload(device,scalar_indices);
+            const double scalar_topology_ms=ms(clock::now()-stop_start);
+            const gpu::block_csr_topology topology(block_rows,side,side,bo.view(),bi.view());
+            const auto measure=[&](std::string_view resident,std::string_view refresh,
+                                    const auto& coefficients,std::size_t topology_words,
+                                    double preparation_ms,double topology_ms,auto record) {
+                const auto upload_start=clock::now();
+                auto h0=gpu::allocate<float>(device,coefficients[0].size(),memory::upload);
+                auto h1=gpu::allocate<float>(device,coefficients[1].size(),memory::upload);
+                auto a=gpu::allocate<float>(device,coefficients[0].size(),memory::device);
+                h0.write(coefficients[0]); h1.write(coefficients[1]);
+                device.begin(); gpu::copy(device,h0.view(),a.view()); device.submit();
+                const double initial_values_ms=ms(clock::now()-upload_start);
+                std::cerr << "Block sparse setup," << resident << ',' << m << ',' << n << ','
+                          << side << ',' << density << ',' << 4*topology_words << ','
+                          << 4*coefficients[0].size() << ',' << preparation_ms << ','
+                          << topology_ms << ',' << initial_values_ms << '\n';
+                unsigned generation=0;
+                const auto verify=[&] {
+                    device.begin(); gpu::copy(device,c.view(),readback.view()); device.submit();
+                    readback.read(actual);
+                    if (actual!=expected[generation])
+                        throw std::runtime_error("matched block sparse contraction mismatch");
+                    return 0u;
+                };
+                foundation_samples(device,resident,m,n,k,variant,[]{},[&] { record(a); },verify);
+                foundation_samples(device,refresh,m,n,k,variant,[&] { generation^=1u; },[&] {
+                    gpu::copy(device,generation?h1.view():h0.view(),a.view());
+                    record(a);
+                },verify);
+            };
+            measure("block_dense","block_dense_refresh",full,0,dense_prepare,0.,[&](auto& a) {
+                gpu::gemm(device,dense,a.matrix(al),b.matrix(bl),c.matrix(cl));
+            });
+            measure("block_csr_scalar","block_csr_scalar_refresh",scalar_values,
+                scalar_offsets.size()+scalar_indices.size(),scalar_prepare,scalar_topology_ms,[&](auto& a) {
+                    gpu::spmm(device,scalar,fill,gpu::csr_view(k,so.view(),si.view(),a.view()),b.matrix(bl),c.matrix(cl));
+                });
+            measure("block_csr_packed","block_csr_packed_refresh",scalar_values,
+                scalar_offsets.size()+scalar_indices.size(),scalar_prepare,scalar_topology_ms,[&](auto& a) {
+                    gpu::spmm<true>(device,packed,fill,gpu::csr_view(k,so.view(),si.view(),a.view()),b.matrix(bl),c.matrix(cl));
+                });
+            measure("block_sparse","block_sparse_refresh",values,offsets.size()+indices.size(),
+                block_prepare,block_topology_ms,[&](auto& a) {
+                    gpu::block_spmm(device,block,fill,topology,a.view(),b.matrix(bl),c.matrix(cl));
+                });
+        }
     }
 }
 
@@ -1761,7 +1898,7 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
 }
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,25> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson",
+    constexpr std::array<std::string_view,26> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
         "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
@@ -1778,6 +1915,8 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         benchmark_periodic_poisson(device,shaders);
     } else if (suite == "field-poisson") {
         benchmark_field_poisson(device,shaders);
+    } else if (suite == "block-sparse") {
+        benchmark_block_sparse(device,shaders);
     } else if (suite == "complex") {
         benchmark_complex(device,shaders);
     } else if (suite == "campaign") {
