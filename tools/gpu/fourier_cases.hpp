@@ -412,11 +412,11 @@ void qualify_real_fourier(Device& device, const std::filesystem::path& shaders) 
     auto packed_local_forward=device.create_pipeline(gpu::kernel::fft_packed_bluestein_local_forward,shaders);
     auto packed_local_inverse=device.create_pipeline(gpu::kernel::fft_packed_bluestein_local_inverse,shaders);
     auto packed_forward_prepare=device.create_pipeline(gpu::kernel::fft_packed_bluestein_forward_prepare,shaders);
-    auto packed_forward_finish=device.create_pipeline(gpu::kernel::fft_packed_bluestein_forward_finish,shaders);
+    auto packed_forward_finish=device.create_pipeline(gpu::kernel::fft_bluestein_fused_finish,shaders);
     auto packed_inverse_prepare=device.create_pipeline(gpu::kernel::fft_packed_bluestein_inverse_prepare,shaders);
     auto packed_inverse_finish=device.create_pipeline(gpu::kernel::fft_packed_bluestein_inverse_finish,shaders);
     auto packed_tiled_forward_prepare=device.create_pipeline(gpu::kernel::fft_packed_bluestein_tiled_forward_prepare,shaders);
-    auto packed_tiled_forward_finish=device.create_pipeline(gpu::kernel::fft_packed_bluestein_tiled_forward_finish,shaders);
+    auto packed_tiled_forward_finish=device.create_pipeline(gpu::kernel::fft_bluestein_fused_tiled_finish,shaders);
     auto packed_tiled_inverse_prepare=device.create_pipeline(gpu::kernel::fft_packed_bluestein_tiled_inverse_prepare,shaders);
     auto packed_tiled_inverse_finish=device.create_pipeline(gpu::kernel::fft_packed_bluestein_tiled_inverse_finish,shaders);
     auto tiled_first=device.create_pipeline(gpu::kernel::fft_staged_tiled_first,shaders);

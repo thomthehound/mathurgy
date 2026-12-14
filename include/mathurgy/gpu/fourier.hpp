@@ -417,7 +417,8 @@ inline row_major_layout fft_bluestein_workspace(const packed_real_bluestein_plan
 }
 
 // Forward writes compact packed-complex bins into the consumed scratch
-// allocation, then reconstructs the Hermitian half-spectrum. Inverse
+// allocation using the ordinary complex finish pipeline, then
+// reconstructs the Hermitian half-spectrum. Inverse
 // reconstructs in its first pass and unpacks on its last store.
 // The two work arrays retain exactly the half-length convolution extent.
 template<unsigned Tile=1, class Device, class Pipeline, class Buffer, class Input, class Output>
