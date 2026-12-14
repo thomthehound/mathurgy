@@ -17,47 +17,72 @@ CASES = set(itertools.product(
     ("fp16", "bf16", "fp32"), (1024, 65536, 1048576, 8388608),
     ("concentrated", "spread"), ("ordinary", "exact", "exact_round", "round_only")))
 SAMPLES = 3
+MATRIX_FIELDS = "operation,rows,cols,inner,pattern,method,channels,scratch_bytes,sample,gpu_ms,wall_ms".split(",")
+MATRIX_CASES = set()
+for rows, cols, inner, pattern in (
+        *((32, 32, 128, p) for p in range(4)),
+        (64, 96, 128, 0), (256, 256, 512, 0), (512, 512, 512, 0),
+        (1024, 1024, 96, 0), (32, 32, 16384, 0)):
+    inputs = (rows + cols) * inner
+    plane = 4 * rows * cols
+    product = 1
+    for channels, modulus in enumerate((251, 241, 239, 233, 229, 227), 1):
+        product *= modulus
+        if product > 2 * inner * 16384**2:
+            break
+    for method, count, scratch in (("scalar", 1, 0), ("digits", 4, 2*inputs+plane),
+                                    ("crt", channels, inputs+plane)):
+        MATRIX_CASES.add((rows, cols, inner, pattern, method, count, scratch))
 
 
-def summarize(stdout, directory, backend):
+def summarize(stdout, directory, backend, matrix=False):
+    fields = MATRIX_FIELDS if matrix else FIELDS
+    cases = MATRIX_CASES if matrix else CASES
     lines = stdout.read_text(encoding="utf-8").splitlines()
-    header = ",".join(FIELDS)
+    header = ",".join(fields)
     start = lines.index(header)
     if lines.count(header) != 1:
         raise ValueError("duplicate benchmark header")
     reader = csv.DictReader(lines[start:])
     groups = {}
     for row in reader:
-        if None in row or None in row.values() or row["operation"] != "dot":
+        if None in row or None in row.values() or row["operation"] != ("gemm" if matrix else "dot"):
             raise ValueError("malformed benchmark row")
-        key = (row["format"], int(row["count"]), row["distribution"], row["method"])
+        if matrix:
+            key = (*(int(row[f]) for f in fields[1:5]), row["method"],
+                   int(row["channels"]), int(row["scratch_bytes"]))
+            values = [float(row["gpu_ms"]), float(row["wall_ms"])]
+        else:
+            key = (row["format"], int(row["count"]), row["distribution"], row["method"])
+            values = [float(row[field]) for field in FIELDS[6:]]
         sample = int(row["sample"])
-        values = [float(row[field]) for field in FIELDS[6:]]
-        if key not in CASES or not 0 <= sample < SAMPLES or not all(map(math.isfinite, values)):
+        if key not in cases or not 0 <= sample < SAMPLES or not all(map(math.isfinite, values)):
             raise ValueError("invalid benchmark sample")
-        gpu, wall, error, reference, magnitude = values
-        if gpu <= 0 or wall <= 0 or error < 0 or magnitude < 0 or (key[-1] == "exact" and error != 0):
-            raise ValueError("invalid benchmark measurement")
+        if values[0] <= 0 or values[1] <= 0:
+            raise ValueError("invalid benchmark timing")
+        if not matrix and (values[2] < 0 or values[4] < 0 or (key[-1] == "exact" and values[2] != 0)):
+            raise ValueError("invalid benchmark error")
         samples = groups.setdefault(key, {})
         if sample in samples:
             raise ValueError("duplicate benchmark sample")
         samples[sample] = values
-    if set(groups) != CASES or any(len(samples) != SAMPLES for samples in groups.values()):
+    if set(groups) != cases or any(len(samples) != SAMPLES for samples in groups.values()):
         raise ValueError("incomplete benchmark matrix")
 
     (directory / (backend + ".csv")).write_text("\n".join(lines[start:]) + "\n", encoding="utf-8")
-    summarize_runs(directory, backend, [groups])
+    summarize_runs(directory, backend, [groups], matrix)
     return groups
 
 
-def summarize_runs(directory, backend, runs):
+def summarize_runs(directory, backend, runs, matrix=False):
     with (directory / (backend + ".summary.csv")).open("w", newline="", encoding="utf-8") as out:
         writer = csv.writer(out)
-        writer.writerow(("format", "count", "distribution", "method", "runs", "samples",
+        keys = MATRIX_FIELDS[1:8] if matrix else FIELDS[1:5]
+        writer.writerow((*keys, "runs", "samples",
                          "gpu_median_ms", "gpu_run_median_min_ms", "gpu_run_median_max_ms",
                          "gpu_sample_min_ms", "gpu_sample_max_ms", "wall_median_ms",
-                         "gproducts_per_s", "max_abs_error"))
-        for key in sorted(CASES):
+                         "gproducts_per_s", *(() if matrix else ("max_abs_error",))))
+        for key in sorted(MATRIX_CASES if matrix else CASES):
             groups = [list(run[key].values()) for run in runs]
             gpu = [statistics.median(v[0] for v in group) for group in groups]
             wall = [statistics.median(v[1] for v in group) for group in groups]
@@ -66,24 +91,30 @@ def summarize_runs(directory, backend, runs):
             writer.writerow((*key, len(runs), len(samples), median, min(gpu), max(gpu),
                              min(v[0] for v in samples), max(v[0] for v in samples),
                              statistics.median(wall),
+                             math.prod(key[:3]) / (median * 1e6) if matrix else
                              "" if key[-1] == "round_only" else key[1] / (median * 1e6),
-                             max(v[2] for v in samples)))
+                             *(() if matrix else (max(v[2] for v in samples),))))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-gpu")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--backend", choices=("d3d12", "vk", "both"), default="both")
+    parser.add_argument("--experiment", choices=("dot", "wide-matrix"), default="dot")
+    parser.add_argument("--backend", choices=("d3d12", "vk", "both"))
     parser.add_argument("--adapter", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=1800)
     parser.add_argument("--runs", type=int, default=3)
     args = parser.parse_args()
     if args.adapter < 0 or args.timeout < 1 or args.runs < 1:
         parser.error("adapter must be nonnegative; timeout and runs must be positive")
+    matrix = args.experiment == "wide-matrix"
+    args.backend = args.backend or ("vk" if matrix else "both")
+    if matrix and args.backend != "vk":
+        parser.error("wide-matrix requires Vulkan cooperative INT8")
     build = args.build_dir.resolve()
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    directory = (args.output or ROOT / "build-evidence" / ("dot-" + stamp)).resolve()
+    directory = (args.output or ROOT / "build-evidence" / (args.experiment + "-" + stamp)).resolve()
     directory.mkdir(parents=True, exist_ok=False)
     revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT,
                               capture_output=True, text=True, check=True).stdout.strip()
@@ -91,7 +122,7 @@ def main():
                            capture_output=True, text=True, check=True).stdout
     manifest = {"started_utc": stamp, "revision": revision, "worktree_changes": dirty,
                 "host": platform.platform(), "build_directory": str(build), "configuration": "Release",
-                "adapter": args.adapter, "backend": args.backend, "runs": args.runs,
+                "adapter": args.adapter, "backend": args.backend, "experiment": args.experiment, "runs": args.runs,
                 "warmup_submissions_per_case": 1, "measured_submissions_per_case": SAMPLES,
                 "stages": [], "complete": False}
     manifest_path = directory / "manifest.json"
@@ -103,7 +134,7 @@ def main():
         result = run_stage(name, command, directory, args.timeout, os.environ.copy())
         if benchmark and result["passed"]:
             try:
-                groups = summarize(directory / result["stdout"], directory, name)
+                groups = summarize(directory / result["stdout"], directory, name, matrix)
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"
             except (OSError, ValueError, KeyError) as exc:
@@ -114,7 +145,9 @@ def main():
         print(name + (": PASS" if result["passed"] else ": FAIL (see logs)"), flush=True)
         return result["passed"], groups
 
-    if stage("build", ["cmake", "--build", str(build), "--config", "Release", "--parallel"])[0]:
+    configured = not matrix or stage("configure", ["cmake", "-S", str(ROOT), "-B", str(build),
+        "-DMATHURGY_COOPERATIVE_MATRIX_QUALIFICATION=ON"])[0]
+    if configured and stage("build", ["cmake", "--build", str(build), "--config", "Release", "--parallel"])[0]:
         backends = ("d3d12", "vk") if args.backend == "both" else (args.backend,)
         executables = {b: str(build / "Release" / ("mathurgy-qualify-" + b + ".exe"))
                        for b in backends}
@@ -125,12 +158,13 @@ def main():
             order = backends if run % 2 == 0 else backends[::-1]
             for backend in order:
                 passed, groups = stage(f"{backend}-run-{run + 1}",
-                    [executables[backend], "--bench-dot", str(build / "shaders"), str(args.adapter)], True)
+                    [executables[backend], "--bench-wide-matrix" if matrix else "--bench-dot",
+                     str(build / "shaders"), str(args.adapter)], True)
                 if passed:
                     results[backend].append(groups)
         for backend, runs in results.items():
             if len(runs) == args.runs:
-                summarize_runs(directory, backend, runs)
+                summarize_runs(directory, backend, runs, matrix)
     manifest["complete"] = True
     manifest["passed"] = all(s["passed"] for s in manifest["stages"])
     write_json(manifest_path, manifest)

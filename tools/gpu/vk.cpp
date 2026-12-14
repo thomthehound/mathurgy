@@ -27,6 +27,7 @@
 #include "energy_cases.hpp"
 #include "matrix_cases.hpp"
 #include "integer_matrix_cases.hpp"
+#include "wide_matrix_cases.hpp"
 #include "packed_matrix_cases.hpp"
 
 int main(int argc, char** argv) {
@@ -39,6 +40,10 @@ int main(int argc, char** argv) {
         }
         if (argc == 4 && std::string_view(argv[1]) == "--matrix-packed") {
             qualify_packed_matrix(adapter_index(argv[3]), argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--bench-wide-matrix") {
+            benchmark_wide_matrix(adapter_index(argv[3]), argv[2]);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--matrix-int8") {
@@ -81,7 +86,7 @@ int main(int argc, char** argv) {
             vk::report_capabilities(adapter_index(argv[2]));
             return 0;
         }
-        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vk <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --memory <shader-directory> <adapter-index> <memory-type-index> | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --bench-dot <shader-directory> <adapter-index> | --list | --capabilities <adapter-index> | --matrix/--matrix-bounded/--matrix-int8/--matrix-packed <shader-directory> <adapter-index>");
+        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vk <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --memory <shader-directory> <adapter-index> <memory-type-index> | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --bench-dot <shader-directory> <adapter-index> | --list | --capabilities <adapter-index> | --matrix/--matrix-bounded/--matrix-int8/--matrix-packed/--bench-wide-matrix <shader-directory> <adapter-index>");
         const std::filesystem::path shaders(argv[1]);
         vk::device device(adapter_index(argv[2]));
         auto pack_fp16 = device.create_pipeline(gpu::kernel::pack_fp16, shaders);

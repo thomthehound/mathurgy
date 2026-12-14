@@ -26,6 +26,16 @@ The runner builds Release, records backend capabilities, and executes three fres
 
 Identical finite dyadic inputs across FP16, BF16 and FP32 permit an exact independent integer reference. The common inputs use full BF16 significands; concentrated and spread exponents exercise band contention. Error reporting uses a binary64 reference approximation, while exact comparison and rounding use the independent integer reference. Ordinary FP32 accumulation, retained exact accumulation, exact accumulation followed by resident FP32 rounding, and isolated resident rounding are separate measurements. Rounding-only measurements prepare the exact accumulator outside the timed region and do not report contraction throughput. Each process performs one warmup and three measured submissions per case, rotating method order. Per-process summaries retain individual sample ranges; the cross-process summary reports the median and range of process medians, plus the overall sample range. Three process medians are a reproducibility check, not a tail estimate or a confidence interval. GPU timestamps bracket the complete resident operation; wall time includes command recording, submission and completion. Allocation, upload, output poisoning, readback and verification are outside both timings. Each result is checked, including retained exact values converted to binary80 without rounding. Raw output contains adapter identification followed by CSV rows. Compare raw samples, process medians, and input product throughput; do not interpret the latter as hardware floating-point instruction throughput.
 
+## Exact matrix arithmetic (H3)
+
+```powershell
+python tools/benchmark_gpu.py --experiment wide-matrix
+```
+
+Requires native signed INT8 cooperative matrix support. The instrument compares a tiled integer scalar contraction, four balanced-byte contractions, and incremental mixed-radix CRT on identical signed 15-bit operands in packed int16 storage. All results are exact signed int64, independently verified for every submission. K is at most 16384; each signed byte contraction fits int32, and the odd modulus product exceeds twice the maximum absolute result. No quantization is involved.
+
+Encoding, all native contractions and resident reconstruction are timed together; upload, allocation, poisoning and readback are excluded. Scratch excludes original operands and the common int64 result. The digit path retains two byte planes per operand and one reusable int32 output plane. CRT retains only one byte plane per operand and one reusable int32 output plane regardless of channel count. The output itself holds the incremental reconstruction. This is a baseline for H3, not full floating-point GEMM emulation. The collector enables the optional matrix shaders, records capabilities and runs the instrument in three fresh processes by default. Each case uses one warmup and three measured submissions. Per-process and aggregate summaries include exact-contraction throughput and peak explicit scratch bytes.
+
 ## Numerical studies
 
 ```sh
