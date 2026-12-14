@@ -42,6 +42,35 @@ void native_products(format f, std::mt19937_64& rng) {
     }
 }
 
+void band_conversion() {
+    bf16_dot_accumulator x{};
+    x.bands[32] = 65536;
+    x.bands[31] = -65536;
+    x.bands[32] -= 65535;
+    // The upper bands cancel exactly; the lowest product survives.
+    x.bands[0] = 1;
+    auto r = convert(format::fp64, x);
+    require(r.value == binary{false,1023-266,0} && !r.flags.inexact,"band cancellation");
+    x.bands[0] = -1;
+    r = convert(format::fp64, x);
+    require(r.value == binary{true,1023-266,0} && !r.flags.inexact,"negative band cancellation");
+    x = {};
+    x.bands[16] = 1024;
+    r = convert(format::fp32, x);
+    require(r.value == binary{false,127,0} && !r.flags.inexact,"band one");
+    x.bands[0] = 1;
+    r = convert(format::fp32, x);
+    require(r.value == binary{false,127,0} && r.flags.inexact,"band sticky bit");
+    x = {};
+    x.bands[32] = 1;
+    r = convert(format::fp32, x);
+    require(r.value == binary{false,255,0} && r.flags.overflow && r.flags.inexact,"band overflow");
+    x = {};
+    x.bands[0] = -1;
+    r = convert(format::fp32, x);
+    require(r.value == binary{true,0,0} && r.flags.underflow && r.flags.inexact,"band underflow");
+}
+
 void fixed_conversion() {
     for (auto f : {format::fp16,format::bf16,format::fp32,format::fp64,format::fp80}) {
         const auto t = traits(f);
@@ -79,6 +108,7 @@ int main() {
         require(multiply_wide(~std::uint64_t{0},~std::uint64_t{0}) ==
                 limbs128{1,0,0,0,65534,65535,65535,65535},"wide product");
         fixed_conversion();
+        band_conversion();
         std::mt19937_64 rng(42);
         native_products<float,std::uint32_t>(format::fp32,rng);
         native_products<double,std::uint64_t>(format::fp64,rng);

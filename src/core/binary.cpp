@@ -205,6 +205,29 @@ arithmetic_result convert(format to, fp16_dot_accumulator x) {
     return round(semantics(to), sign, magnitude, fp16_dot_accumulator::exponent);
 }
 
+arithmetic_result convert(format to, const bf16_dot_accumulator& x) {
+    // Four additional limbs accommodate even arbitrary signed 64-bit
+    // coefficients, including the final sign extension.
+    limbs<bf16_dot_accumulator::band_count + 4> magnitude{};
+    std::int64_t carry = 0;
+    for (unsigned i = 0; i < magnitude.size(); ++i) {
+        const auto coefficient = i < x.bands.size() ? x.bands[i] : std::int64_t{0};
+        const auto low = (coefficient & 0xffff) + carry;
+        magnitude[i] = static_cast<std::uint16_t>(low);
+        carry = (coefficient >> 16) + (low >> 16);
+    }
+    const bool sign = (magnitude.back() & 0x8000u) != 0;
+    if (sign) {
+        std::uint32_t c = 1;
+        for (auto& digit : magnitude) {
+            const auto m = (0xffffu ^ digit) + c;
+            digit = static_cast<std::uint16_t>(m);
+            c = m >> 16;
+        }
+    }
+    return round(semantics(to), sign, magnitude, bf16_dot_accumulator::exponent);
+}
+
 arithmetic_result convert(format from, format to, binary x) {
     const semantics src(from), dst(to);
     src.validate(x);

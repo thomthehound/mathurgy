@@ -5,6 +5,53 @@
 namespace mathurgy::gpu {
 
 template<class Pipeline>
+struct exact_bf16_dot_pipelines {
+    Pipeline dot, reduce;
+    Pipeline& fill;
+};
+
+template<class Device, class Pipeline>
+auto make_exact_bf16_dot_pipelines(Device& device, const std::filesystem::path& shaders, Pipeline& fill) {
+    return exact_bf16_dot_pipelines{device.create_pipeline(kernel::dot_bf16_bands, shaders),
+                                    device.create_pipeline(kernel::reduce_bf16_bands, shaders), fill};
+}
+
+// Exact finite BF16 contraction. Each 256-element tile accumulates signed
+// radix-65536 coefficients in shared int32 bins. Global coefficients
+// have magnitude below 2^40 and remain in redundant signed 64-bit form.
+template<class Device>
+class exact_bf16_dot {
+    using buffer = decltype(std::declval<Device&>().allocate(4, memory::device));
+    Device& device;
+    std::uint32_t count, tiles;
+    std::optional<buffer> partial;
+public:
+    exact_bf16_dot(Device& d, std::uint32_t elements)
+        : device(d), count(elements), tiles(elements / 256 + (elements % 256 != 0)) {
+        if (tiles > 65535) throw std::invalid_argument("invalid exact dot extent");
+        if (tiles)
+            partial.emplace(device.allocate(std::size_t(tiles) * bf16_dot_accumulator::band_count * 4, memory::device));
+    }
+
+    template<class Pipeline>
+    void record(exact_bf16_dot_pipelines<Pipeline>& pipelines,
+                buffer_view<packed_pair<format::bf16>, buffer> a,
+                buffer_view<packed_pair<format::bf16>, buffer> b,
+                buffer_view<bf16_dot_accumulator, buffer> total) {
+        if (a.size() != (count + 1) / 2 || b.size() != a.size() || total.size() != 1)
+            throw std::invalid_argument("invalid exact dot buffers");
+        if (!count) {
+            detail::fill_words(device, pipelines.fill, total.bytes(), sizeof(bf16_dot_accumulator) / 4, 0);
+            return;
+        }
+        using range = buffer_range<buffer>;
+        const range reads[]{a.bytes(), b.bytes()}, scratch[]{range(*partial)}, writes[]{total.bytes()};
+        device.dispatch(pipelines.dot, {tiles}, reads, scratch, {count, tiles, 0, 0});
+        device.dispatch(pipelines.reduce, {bf16_dot_accumulator::band_count}, scratch, writes, {tiles, 0, 0, 0});
+    }
+};
+
+template<class Pipeline>
 struct exact_fp16_dot_pipelines {
     Pipeline dot, reduce;
     Pipeline& fill;

@@ -17,6 +17,7 @@
 #include "scan_cases.hpp"
 #include "reduction_cases.hpp"
 #include "exact_dot_cases.hpp"
+#include "banded_dot_cases.hpp"
 #include "sort_cases.hpp"
 #include "sparse_cases.hpp"
 #include "run_cases.hpp"
@@ -124,6 +125,8 @@ int main(int argc, char** argv) {
         auto round_dot = device.create_pipeline(gpu::kernel::round_fp16_dot_fp32, shaders);
         qualify_fixed_rounding(device, round_dot);
         qualify_exact_fp16_dot(device, exact_dot, round_dot);
+        auto banded_dot = gpu::make_exact_bf16_dot_pipelines(device, shaders, fill);
+        qualify_exact_bf16_dot(device, banded_dot);
         qualify_segmented_views<std::uint32_t>(device, segmented);
         qualify_segmented_views<float>(device, segmented);
         qualify_empty_reductions(device, reduce, fp32_reduce, fp32_dot, fill);
