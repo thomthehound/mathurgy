@@ -203,7 +203,7 @@ void qualify_real_fourier(Device& device, const std::filesystem::path& shaders) 
                     const auto z=wide(arbitrary[packed_start+batch*b.row_stride+k]);
                     const double angle=2*std::numbers::pi_v<double>*double(j)*double(k)/n;
                     if (n%2==0 && k==n/2)
-                        sum+=z.real*(j%2?-1.0:1.0);
+                        sum+=z.real()*(j%2?-1.0:1.0);
                     else
                         sum+=2*std::real(z*std::complex<double>(std::cos(angle),std::sin(angle)));
                 }
