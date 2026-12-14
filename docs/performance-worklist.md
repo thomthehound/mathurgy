@@ -4,9 +4,7 @@ Complete the native numerical execution foundation before expanding the operator
 
 ## 1. General primitives and sparse ownership
 
-- Retain tiled prepared gathering for concentrated and skewed incidence; direct and single-workgroup schedules remain useful for dispersed and small populations. Measure workgroup-local atomic aggregation for dynamic keys against direct publication on both APIs.
-- Qualify empty populations, repeated indices, unreferenced destinations, highly contended and dispersed keys, and repeated execution. Measure contention, preparation, temporary bytes and resident execution independently.
-- Measure original CSR and sliced topology construction, coefficient preparation, allocation, explicit placement and resident refresh. Preserve separate topology/value ownership and both measured packing schedules. Improve mixed-row scheduling only where measured deficiencies justify a bounded change. No implicit conversion or mandatory compaction.
+- Run `--experiment sparse-lifecycle` on both APIs. Compare indexed topology preparation and placement, ordinary CSR validation and sliced preparation, and original versus packed coefficient placement. Account for logical resident and scratch bytes separately from native allocation overhead. Combine with resident indexed and sparse timing evidence to assess amortization. Retain independent topology/value ownership. Improve mixed-row scheduling only where measured deficiencies justify a bounded change.
 - Review existing scans, reductions, radix sorting and subgroup schedules. Investigate distinct timing populations and medium-size vector regressions using matched fixtures; remove redundant or consistently unproductive schedules without discarding independently justified capability paths.
 
 ## 2. Execution architecture and bounded performance work

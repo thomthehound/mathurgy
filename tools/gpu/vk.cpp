@@ -22,6 +22,7 @@
 #include "banded_dot_cases.hpp"
 #include "dot_benchmark.hpp"
 #include "foundation_benchmark.hpp"
+#include "sparse_lifecycle.hpp"
 #include "sort_cases.hpp"
 #include "sparse_cases.hpp"
 #include "csr_transpose_cases.hpp"
@@ -170,6 +171,11 @@ int main(int argc, char** argv) {
             vk::device device(adapter_index(argv[3]), 3);
             qualify_async(device, argv[2]);
             qualify_workspace(device, argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--bench-sparse-lifecycle") {
+            vk::device device(adapter_index(argv[3]));
+            benchmark_sparse_lifecycle(device);
             return 0;
         }
         if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--bench-foundation") {

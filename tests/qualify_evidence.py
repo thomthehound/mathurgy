@@ -8,6 +8,7 @@ import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
 from qualify_hardware import run_stage
 from benchmark_gpu import FOUNDATION_FIELDS, CAMPAIGN_SUITES, RETIRED_FACTOR_CASES, foundation_cases, read_foundation, compare_foundation
+from benchmark_gpu import LIFECYCLE_FIELDS, LIFECYCLE_CASES, read_lifecycle, summarize_lifecycle_runs
 
 with TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -206,3 +207,26 @@ with TemporaryDirectory() as tmp:
                 writer.writerow((*key, sample, 0.01, 0.02, 0.03, 0.05, 0))
     read_foundation(raw, cases)
 print("Indexed reduction evidence qualification passed")
+
+with TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    raw = root / "lifecycle.csv"
+    if len(LIFECYCLE_CASES) != 102:
+        raise AssertionError("incorrect lifecycle matrix")
+    with raw.open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow(LIFECYCLE_FIELDS)
+        for key in sorted(LIFECYCLE_CASES):
+            for sample in range(3):
+                writer.writerow((*key, sample, 4096, 4 if key[0]=="indexed_topology" and key[4]==3 else 0,
+                                 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07))
+    groups, data = read_lifecycle(raw)
+    summarize_lifecycle_runs(root, "lifecycle", [groups])
+    raw.write_text("\n".join(data[:-1]) + "\n", encoding="utf-8")
+    try:
+        read_lifecycle(raw)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("incomplete lifecycle evidence accepted")
+print("Sparse lifecycle evidence qualification passed")

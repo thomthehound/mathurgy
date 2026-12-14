@@ -334,3 +334,18 @@ The 19:04 UTC campaign on 2026-12-14 passed the build and all 4536 timed submiss
 For 4096 destinations, FP32 single-workgroup / tiled medians are 2424.68 / 21.44, 102.52 / 108.64, 2067.36 / 35.92 on D3D12 and 2385.00 / 23.52, 124.08 / 134.64, 2042.80 / 41.72 on Vulkan (concentrated, dispersed, skewed). Integer min/max show the same concentrated-case benefit. Largest concentrated integer sum tiled process medians span 19.04–22.12 and 24.72–25.08 µs. Synchronous wall medians decrease from 2560.2 to 80.2 and 2568.3 to 82.2 µs versus single-workgroup gather.
 
 Tiling is useful for long lists, not a universal replacement for direct publication or single-workgroup gathering. For 1048576 contributions to one destination, 1024 partials require 4096 scratch bytes; the prepared tile-offset and destination-tile arrays contain 1025 and D+1 words respectively. Preparation and placement remain outside these timings. Dynamic keys still incur contended global atomics; a bounded local bucket table can aggregate matching keys before publication without requiring topology preparation.
+
+### Workgroup-local indexed aggregation
+
+The 19:08 UTC focused campaign on 2026-12-14 passed all nine stages and 6480 timed submissions (360 configurations per API, three processes, three measured submissions). Error logs were empty; the only worktree change was an untracked archive. Each timed result was verified, without repeating the full physical qualification suite. Integer sum medians of process medians, microseconds, for 1048576 contributions:
+
+| Destinations / distribution | D3D12 direct+fill / local+fill | Vulkan direct+fill / local+fill |
+|---|---:|---:|
+| 64 concentrated | 369.08 / 40.16 | 370.16 / 40.04 |
+| 64 dispersed | 50.28 / 11.60 | 53.40 / 14.32 |
+| 64 skewed | 338.44 / 36.04 | 341.40 / 68.80 |
+| 4096 concentrated | 369.36 / 40.20 | 373.20 / 77.36 |
+| 4096 dispersed | 54.36 / 59.36 | 106.20 / 116.32 |
+| 4096 skewed | 328.08 / 39.04 | 332.60 / 76.36 |
+
+Local aggregation improves concentrated and skewed dynamic populations at scale and also improves dispersed keys in a small destination domain. Direct atomics remain preferable for dispersed large destination domains and small populations. Tiled prepared gathering remains faster for the largest concentrated workloads (22.28 and 24.08 µs for 4096 destinations); single-workgroup gathering avoids scratch and extra dispatches for short lists. Retain explicit selection of all four schedules. No additional global scratch or topology preparation is needed for local aggregation.

@@ -384,11 +384,77 @@ def compare_foundation(directory, baseline, backend, manifest, runs):
                              min(iterations), max(iterations)))
 
 
+LIFECYCLE_FIELDS = "operation,rows,cols,pattern,variant,sample,bytes,scratch_bytes,prepare_ms,device_alloc_ms,upload_alloc_ms,staging_write_ms,copy_gpu_ms,copy_record_ms,copy_submit_wait_ms".split(",")
+LIFECYCLE_CASES = {
+    ("indexed_topology", n, d, pattern, variant)
+    for n in (1024, 65536, 1048576) for d in (64, 4096)
+    for pattern in range(3) for variant in (0, 1, 3)
+} | {
+    (op, n, n, pattern, variant)
+    for op in ("csr_topology", "csr_coefficients")
+    for n in (1024, 32768, 65535) for pattern in range(4) for variant in (0, 1)
+}
+
+
+def read_lifecycle(stdout):
+    lines = stdout.read_text(encoding="utf-8").splitlines()
+    header = ",".join(LIFECYCLE_FIELDS)
+    if lines.count(header) != 1:
+        raise ValueError("missing or duplicate lifecycle header")
+    data = lines[lines.index(header):]
+    groups = {}
+    for row in csv.DictReader(data):
+        if None in row or None in row.values():
+            raise ValueError("malformed lifecycle sample")
+        key = (row["operation"], *(int(row[f]) for f in LIFECYCLE_FIELDS[1:5]))
+        sample = int(row["sample"])
+        sizes = tuple(int(row[f]) for f in LIFECYCLE_FIELDS[6:8])
+        times = tuple(float(row[f]) for f in LIFECYCLE_FIELDS[8:])
+        tiled = key[0] == "indexed_topology" and key[4] == 3
+        if (key not in LIFECYCLE_CASES or not 0 <= sample < SAMPLES
+                or sizes[0] <= 0 or sizes[0] % 4 or sizes[1] < 0 or sizes[1] % 4
+                or bool(sizes[1]) != tiled or not all(math.isfinite(v) and v >= 0 for v in times)
+                or times[4] <= 0 or times[6] <= 0):
+            raise ValueError("invalid lifecycle sample")
+        samples = groups.setdefault(key, {})
+        if sample in samples or any(v[:2] != sizes for v in samples.values()):
+            raise ValueError("duplicate sample or inconsistent lifecycle storage")
+        samples[sample] = (*sizes, *times)
+    if set(groups) != LIFECYCLE_CASES or any(len(s) != SAMPLES for s in groups.values()):
+        raise ValueError("incomplete lifecycle matrix")
+    return groups, data
+
+
+def summarize_lifecycle_runs(directory, name, runs):
+    with (directory / (name + ".summary.csv")).open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow((*LIFECYCLE_FIELDS[:5], "runs", "samples", *LIFECYCLE_FIELDS[6:8],
+                         *(f"{field}_{stat}" for field in LIFECYCLE_FIELDS[8:]
+                           for stat in ("median", "run_median_min", "run_median_max"))))
+        for key in sorted(runs[0]):
+            groups = [list(run[key].values()) for run in runs]
+            sizes = groups[0][0][:2]
+            if any(v[:2] != sizes for group in groups for v in group):
+                raise ValueError("inconsistent lifecycle storage across processes")
+            medians = [[statistics.median(v[i] for v in group) for group in groups]
+                       for i in range(2, 9)]
+            writer.writerow((*key, len(runs), sum(map(len, groups)), *sizes,
+                             *(x for values in medians for x in
+                               (statistics.median(values), min(values), max(values)))))
+
+
+def summarize_lifecycle(stdout, directory, name):
+    groups, data = read_lifecycle(stdout)
+    (directory / (name + ".csv")).write_text("\n".join(data) + "\n", encoding="utf-8")
+    summarize_lifecycle_runs(directory, name, [groups])
+    return groups
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-gpu")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--experiment", choices=("foundation", "dot", "wide-matrix", "wide-matrix-cooperative",
+    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "dot", "wide-matrix", "wide-matrix-cooperative",
                                                 "significand-matrix", "significand-matrix-cooperative",
                                                 "significand-matrix-native", "significand-matrix-native-cooperative",
                                                 "significand53-matrix", "significand53-matrix-cooperative",
@@ -407,7 +473,8 @@ def main():
         parser.error("--suite and --baseline require the foundation experiment")
     completion, completion_benchmark = COMPLETION_MODES.get(args.suite, (None, None)) if foundation else (None, None)
     selected_cases = foundation_cases(args.suite) if foundation else set()
-    matrix = args.experiment not in ("dot", "foundation")
+    lifecycle = args.experiment == "sparse-lifecycle"
+    matrix = args.experiment not in ("dot", "foundation", "sparse-lifecycle")
     cooperative = args.experiment.endswith("-cooperative")
     full = args.experiment.startswith("significand-")
     wide = args.experiment.startswith("significand53-")
@@ -433,6 +500,8 @@ def main():
         manifest["cases"] = sorted(selected_cases)
         if args.baseline:
             manifest["baseline"] = str(args.baseline.resolve())
+    if lifecycle:
+        manifest["cases"] = sorted(LIFECYCLE_CASES)
     manifest_path = directory / "manifest.json"
     write_json(manifest_path, manifest)
     print("Evidence:", directory, flush=True)
@@ -443,6 +512,7 @@ def main():
         if benchmark and result["passed"]:
             try:
                 groups = (summarize_foundation(directory / result["stdout"], directory, name, selected_cases) if foundation else
+                          summarize_lifecycle(directory / result["stdout"], directory, name) if lifecycle else
                           summarize(directory / result["stdout"], directory, name, matrix, matrix_cases))
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"
@@ -503,6 +573,8 @@ def main():
                             result.update(passed=False, error=str(exc))
                         manifest["stages"].append(result)
                         print(result["name"] + (": PASS" if result["passed"] else ": FAIL (see manifest)"), flush=True)
+                elif lifecycle:
+                    summarize_lifecycle_runs(directory, backend, runs)
                 else:
                     summarize_runs(directory, backend, runs, matrix)
     manifest["complete"] = True
