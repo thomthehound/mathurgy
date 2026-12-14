@@ -9,12 +9,12 @@ The D3D12 experiment exercises native graph entry, a grid-wide completion join, 
 Build explicitly with Windows x64 SDK headers providing work graphs and a DXC compiler supporting library shader model 6.8:
 
 ```powershell
-cmake -S . -B build-work-graph -A x64 -DMATHURGY_D3D12=ON -DMATHURGY_WORK_GRAPH_QUALIFICATION=ON
+cmake -S . -B build-work-graph -A x64 -DBUILD_TESTING=OFF -DMATHURGY_WORK_GRAPH_QUALIFICATION=ON
 cmake --build build-work-graph --config Release --target mathurgy-work-graph
 & .\build-work-graph\Release\mathurgy-work-graph.exe .\build-work-graph\shaders\work_graph_recurrence.dxil 0
 ```
 
-An unsupported adapter, state-object creation failure, or numerical mismatch fails qualification. The experiment is separate from the production runtime and common shader profile.
+An unsupported adapter, state-object creation failure, or numerical mismatch fails qualification. The experiment builds independently of Slang, the production GPU runtimes and the common shader profile.
 
 ## Extension to numerical execution
 
