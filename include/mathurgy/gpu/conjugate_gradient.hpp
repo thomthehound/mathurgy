@@ -10,6 +10,7 @@
 #include <cmath>
 #include <optional>
 #include <type_traits>
+#include <array>
 
 namespace mathurgy::gpu {
 
@@ -77,9 +78,18 @@ class conjugate_gradient {
     Matrix matrix;
     vector solution;
     std::optional<preconditioner_type> preconditioner;
-    buffer residual, direction, product, partials, state;
-    std::optional<buffer> rho_partials;
+    enum scratch_slot { residual_slot, direction_slot, product_slot, partials_slot, state_slot, rho_slot };
+    std::vector<buffer> scratch;
     buffer row_args, tile_args;
+
+    static std::vector<buffer> allocate_scratch(Device& device, std::uint32_t n,
+                                                std::uint32_t tiles, bool preconditioned) {
+        const auto vector_bytes = std::size_t(n)*sizeof(float);
+        const auto partial_bytes = std::size_t(tiles)*sizeof(float);
+        const std::array sizes{vector_bytes, vector_bytes, vector_bytes, partial_bytes,
+            sizeof(iteration_state) + (preconditioned ? sizeof(float) : 0), partial_bytes};
+        return device.allocate_group(std::span(sizes).first(preconditioned ? 6 : 5));
+    }
 
     static std::uint32_t extent(Matrix a, vector x, float tolerance,
                                 const std::optional<preconditioner_type>& preconditioner) {
@@ -109,13 +119,13 @@ class conjugate_gradient {
     }
 
     void multiply(vector input, buffer* arguments = nullptr) {
-        const auto output = view<float>(product, 0, rows);
+        const auto output = view<float>(scratch[product_slot], 0, rows);
         if constexpr (dense)
             gemv(device, matvec, kernels.fill, matrix, input, output, matrix_op::none, arguments);
         else if (row_lanes == csr_row_lanes::scalar) {
             const range reads[]{matrix.offsets().bytes(), matrix.indices().bytes(),
                                 matrix.values().bytes(), input.bytes()},
-                        writes[]{output.bytes(), range(partials)};
+                        writes[]{output.bytes(), range(scratch[partials_slot])};
             // Only the iterative matrix-vector product needs p^T A p.
             // Initialization and independent residuals use the same row
             // producer without a dot reduction.
@@ -134,13 +144,13 @@ class conjugate_gradient {
     }
 
     void control(std::uint32_t phase) {
-        buffer* writes[]{&state, &row_args, &tile_args};
+        buffer* writes[]{&scratch[state_slot], &row_args, &tile_args};
         const constants params{phase, std::bit_cast<std::uint32_t>(tolerance_squared), matvec_groups, tiles};
         if (preconditioner) {
-            buffer* reads[]{&partials, &*rho_partials};
+            buffer* reads[]{&scratch[partials_slot], &scratch[rho_slot]};
             device.dispatch(preconditioner->control, {1}, reads, writes, params);
         } else {
-            buffer* reads[]{&partials};
+            buffer* reads[]{&scratch[partials_slot]};
             device.dispatch(kernels.control, {1}, reads, writes, params);
         }
     }
@@ -153,48 +163,42 @@ public:
         : device(d), kernels(p), matvec(matrix_vector), rows(extent(a, x, tolerance, diagonal)), tiles(scan_tiles(rows)),
           row_lanes(schedule), matvec_groups(matrix_groups(rows, schedule)),
           tolerance_squared(tolerance), matrix(a), solution(x), preconditioner(diagonal),
-          residual(d.allocate(std::size_t(rows) * 4, memory::device)),
-          direction(d.allocate(residual.size(), memory::device)),
-          product(d.allocate(residual.size(), memory::device)),
-          partials(d.allocate(std::size_t(tiles)*4, memory::device)),
-          state(d.allocate(sizeof(iteration_state) + (preconditioner ? sizeof(float) : 0), memory::device)),
+          scratch(allocate_scratch(d, rows, tiles, preconditioner.has_value())),
           row_args(d.allocate(sizeof(groups), memory::device, buffer_usage::indirect)),
-          tile_args(d.allocate(sizeof(groups), memory::device, buffer_usage::indirect)) {
-        if (preconditioner) rho_partials.emplace(d.allocate(partials.size(), memory::device));
-    }
+          tile_args(d.allocate(sizeof(groups), memory::device, buffer_usage::indirect)) {}
 
     void record_init(vector rhs) {
         if (rhs.size() != rows) throw std::invalid_argument("invalid CG right-hand side");
         multiply(solution);
         if (preconditioner) {
-            const range reads[]{rhs.bytes(), range(product), preconditioner->inverse.bytes()},
-                        writes[]{range(direction), range(residual), range(partials), range(*rho_partials)};
+            const range reads[]{rhs.bytes(), range(scratch[product_slot]), preconditioner->inverse.bytes()},
+                        writes[]{range(scratch[direction_slot]), range(scratch[residual_slot]), range(scratch[partials_slot]), range(scratch[rho_slot])};
             device.dispatch(preconditioner->init,{tiles},reads,writes,{rows,0,0,0});
         } else {
-            const range reads[]{rhs.bytes(), range(product)},
-                        writes[]{range(direction), range(residual), range(partials)};
+            const range reads[]{rhs.bytes(), range(scratch[product_slot])},
+                        writes[]{range(scratch[direction_slot]), range(scratch[residual_slot]), range(scratch[partials_slot])};
             device.dispatch(kernels.init,{tiles},reads,writes,{rows,0,0,0});
         }
         control(0);
     }
 
     void record_step() {
-        multiply(view<float>(direction, 0, rows), &row_args);
+        multiply(view<float>(scratch[direction_slot], 0, rows), &row_args);
         if (row_lanes != csr_row_lanes::scalar)
-            dot_first(range(direction),range(product),range(partials),&tile_args);
+            dot_first(range(scratch[direction_slot]),range(scratch[product_slot]),range(scratch[partials_slot]),&tile_args);
         control(1);
         if (preconditioner) {
-            const range reads[]{range(direction),preconditioner->inverse.bytes(),range(state)},
-                        writes[]{solution.bytes(),range(residual),range(product),range(partials),range(*rho_partials)};
+            const range reads[]{range(scratch[direction_slot]),preconditioner->inverse.bytes(),range(scratch[state_slot])},
+                        writes[]{solution.bytes(),range(scratch[residual_slot]),range(scratch[product_slot]),range(scratch[partials_slot]),range(scratch[rho_slot])};
             device.dispatch_indirect(preconditioner->update,tile_args,reads,writes,{rows,0,0,0});
         } else {
-            const range reads[]{range(direction),range(product),range(state)},
-                        writes[]{solution.bytes(),range(residual),range(partials)};
+            const range reads[]{range(scratch[direction_slot]),range(scratch[product_slot]),range(scratch[state_slot])},
+                        writes[]{solution.bytes(),range(scratch[residual_slot]),range(scratch[partials_slot])};
             device.dispatch_indirect(kernels.update,tile_args,reads,writes,{rows,0,0,0});
         }
         control(2);
-        buffer* direction_reads[]{preconditioner ? &product : &residual, &state};
-        buffer* direction_writes[]{&direction};
+        buffer* direction_reads[]{preconditioner ? &scratch[product_slot] : &scratch[residual_slot], &scratch[state_slot]};
+        buffer* direction_writes[]{&scratch[direction_slot]};
         device.dispatch_indirect(kernels.direction, tile_args, direction_reads, direction_writes, {rows, 0, 0, 0});
     }
 
@@ -205,18 +209,18 @@ public:
         if (rhs.size() != rows || total.size() != 1)
             throw std::invalid_argument("invalid CG residual buffers");
         multiply(solution);
-        const auto difference = view<float>(product, 0, rows);
+        const auto difference = view<float>(scratch[product_slot], 0, rows);
         axpby_inplace(device, kernels.combine_inplace, 1.0f, rhs, -1.0f, difference);
         if (tiles == 1) dot_first(difference.bytes(),difference.bytes(),total.bytes());
         else {
-            dot_first(difference.bytes(),difference.bytes(),range(partials));
-            reduce_blocks_32(device,kernels.reduce,tiles,256,range(partials),total.bytes());
+            dot_first(difference.bytes(),difference.bytes(),range(scratch[partials_slot]));
+            reduce_blocks_32(device,kernels.reduce,tiles,256,range(scratch[partials_slot]),total.bytes());
         }
     }
 
     // Copy the public state prefix after any recorded batch. The optional
     // preconditioned recurrence product is private. The caller must not write it.
-    auto status_view() { return view<iteration_state>(state, 0, 1); }
+    auto status_view() { return view<iteration_state>(scratch[state_slot], 0, 1); }
 };
 
 // Device and pipeline determine the solver type; buffer arguments need not
