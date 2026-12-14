@@ -111,19 +111,22 @@ void qualify_fourier_case(Device& device, const Plan& plan, const char* name,
         if (reuse_input && normalization==fft_normalization::unitary) {
             gpu::copy(device,hx.view(),dz.view());
             transform(dz.matrix(a,start),dz.matrix(a,start),fft_direction::forward,normalization);
+            gpu::copy(device,dz.view(),ry.view(0,input.size()));
             transform(dz.matrix(a,start),dz.matrix(a,start),fft_direction::inverse,inverse_normalization);
             gpu::copy(device,dz.view(),rz.view());
-            transform(dx.matrix(a,start),dy.matrix(b,start),fft_direction::forward,normalization);
         } else {
             gpu::copy(device,hi.view(),dz.view());
             transform(dx.matrix(a,start),dy.matrix(b,start),fft_direction::forward,normalization);
             transform(dy.matrix(b,start),dz.matrix(a,start),fft_direction::inverse,inverse_normalization);
             gpu::copy(device,dz.view(),rz.view());
         }
-        gpu::copy(device,dy.view(),ry.view());
+        const bool aliased=reuse_input && normalization==fft_normalization::unitary;
+        if (!aliased) gpu::copy(device,dy.view(),ry.view());
         device.submit();
         std::vector<complex32> spectrum(seed.size()), roundtrip(input.size());
         ry.read(spectrum); rz.read(roundtrip);
+        if (aliased) spectrum.resize(input.size());
+        const auto spectrum_pitch=aliased?a.row_stride:b.row_stride;
         auto spectrum_guards=spectrum, roundtrip_guards=roundtrip, input_guards=input;
         for (unsigned batch=0;batch<batches;++batch) {
             double magnitude=0, energy=0, spectrum_energy=0, error_energy=0;
@@ -133,7 +136,7 @@ void qualify_fourier_case(Device& device, const Plan& plan, const char* name,
             }
             for (unsigned k=0;k<n;++k) {
                 const auto expected=reference[std::size_t(batch)*n+k]*scale;
-                const auto i=start+batch*b.row_stride+k, q=start+batch*a.row_stride+k;
+                const auto i=start+batch*spectrum_pitch+k, q=start+batch*a.row_stride+k;
                 const auto error=std::abs(wide(spectrum[i])-expected);
                 if (!std::isfinite(error) || error>3e-6*(1+plan.stages())*magnitude*scale)
                     throw std::runtime_error("FFT reference mismatch");
@@ -149,7 +152,7 @@ void qualify_fourier_case(Device& device, const Plan& plan, const char* name,
             if (std::abs(spectrum_energy-energy*n*scale*scale)>5e-6*(1+plan.stages())*energy*n*scale*scale)
                 throw std::runtime_error("FFT Parseval mismatch");
         }
-        if (spectrum_guards!=seed || roundtrip_guards!=input_guards)
+        if (spectrum_guards!=(aliased?input_guards:seed) || roundtrip_guards!=input_guards)
             throw std::runtime_error("FFT pitch or guard modified");
     }
     device.begin();

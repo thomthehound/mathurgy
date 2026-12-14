@@ -133,6 +133,40 @@ FOURIER_CASES |= {
     if op == "fft_bluestein_fused"
 }
 
+# Variant 0 is unnormalized forward; variant 1 is length-normalized inverse.
+# Preparation cases time generation, upload and (for Bluestein) spectrum FFT.
+REAL_FOURIER_CASES = set()
+for n in (60, 256, 625, 1000):
+    REAL_FOURIER_CASES.add(("fft_prepare_full_roots", n, 1, 0, 0))
+    for batches in (1, 64):
+        for op in ("realbench_complex_local", "realbench_real_local"):
+            for direction in (0, 1):
+                REAL_FOURIER_CASES.add((op, n, batches, 0, direction))
+for n, full, packed in ((5400, 60, 45), (65536, 256, 128), (192000, 384, 256),
+                        (3375, 45, 0), (10125, 81, 0)):
+    REAL_FOURIER_CASES.add(("fft_prepare_full_roots", n, 1, full, 0))
+    for batches in (1, 8):
+        for direction in (0, 1):
+            REAL_FOURIER_CASES.add(("realbench_complex_staged", n, batches, full, direction))
+            REAL_FOURIER_CASES.add(("realbench_real_staged" if packed else "realbench_real_odd",
+                                    n, batches, packed or full, direction))
+for n in (127, 254, 509, 521, 1018, 1034, 4106, 65521, 131042, 524286, 524287):
+    m = 1 << (2*n - 2).bit_length()
+    REAL_FOURIER_CASES.add(("fft_prepare_bluestein", n, 1, m, 0))
+    for batches in ((1,) if n >= 524286 else (1, 8)):
+        for direction in (0, 1):
+            for domain in ("complex", "real"):
+                REAL_FOURIER_CASES.add((f"realbench_{domain}_blue_staged", n, batches, m, direction))
+                if m <= 1024:
+                    REAL_FOURIER_CASES.add((f"realbench_{domain}_blue_local", n, batches, m, direction))
+            if n % 2 == 0:
+                h = 1 << (n - 2).bit_length()
+                REAL_FOURIER_CASES.add(("fft_prepare_packed_blue", n, 1, h, 0))
+                for schedule in ("staged", "tiled"):
+                    REAL_FOURIER_CASES.add((f"realbench_packed_blue_{schedule}", n, batches, h, direction))
+                if h <= 1024:
+                    REAL_FOURIER_CASES.add(("realbench_packed_blue_local", n, batches, h, direction))
+
 COMPLEX_CASES = {
     (op, n, 1, 0, variant)
     for n in (1024, 65536, 1048576, 8388608)
@@ -248,6 +282,7 @@ FOUNDATION_SUITES = {
     "bandwidth": {case[0] for case in BANDWIDTH_CASES},
     "complex": {case[0] for case in COMPLEX_CASES},
     "fourier": {case[0] for case in FOURIER_CASES},
+    "real-fourier": {case[0] for case in REAL_FOURIER_CASES},
     "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
@@ -266,7 +301,7 @@ FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in
 def foundation_cases(suite):
     if suite in COMPLETION_CASES:
         return COMPLETION_CASES[suite]
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 

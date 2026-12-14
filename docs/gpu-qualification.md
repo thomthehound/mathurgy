@@ -273,3 +273,20 @@ Both native APIs passed resident complex elementwise arithmetic, hierarchical su
 The initial 16-by-16 output-tile intermediate representations specify 16-by-16 workgroups, two 256-element FP32 shared-memory tiles (2048 bytes total), two workgroup barriers per outer tile iteration, and matching 16-byte dimension layouts. DXIL expands the inner loop into 16 multiply/add pairs with fast-math flags; SPIR-V retains an inner loop with an explicit unroll hint and separate floating-point multiply and add operations.
 
 These observations concern intermediate representations, not final machine instructions. Final register allocation, occupancy and memory bandwidth remain unmeasured.
+
+The `real-fourier` foundation suite compares resident complex and real
+forward (variant 0, unnormalized) and inverse (variant 1, by length)
+transforms of the same real signal. Each inverse consumes independently
+prepared frequency data. Complex baselines already have complex input
+storage; real conversion costs are not added. The `inner` field records
+the first factor of staged smooth transforms or the convolution length.
+Each sample verifies the entire logical output against an analytic fixture.
+
+Preparation operations (`fft_prepare_*`) use the same timing fields:
+record time includes host coefficient generation and writing upload memory,
+GPU time covers copies and the convolution-spectrum FFT where applicable,
+and wall time includes recording and completion. Allocation, pipeline
+creation and readback checks are excluded. Smooth real and complex
+transforms share full-circle coefficients. Bluestein preparation checks
+coefficient uploads, selected independently calculated spectrum bins and
+Parseval; the resulting spectrum is then used in the resident benchmark.

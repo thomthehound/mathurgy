@@ -297,6 +297,10 @@ fourier_cases = foundation_cases("fourier")
 if len(fourier_cases) != 162 or fourier_cases & foundation_cases("campaign"):
     raise AssertionError("Fourier benchmark matrix mismatch")
 
+real_fourier_cases = foundation_cases("real-fourier")
+if len(real_fourier_cases) != 254 or real_fourier_cases & (fourier_cases | foundation_cases("campaign")):
+    raise AssertionError("real Fourier benchmark matrix mismatch")
+
 complex_cases = foundation_cases("complex")
 if len(complex_cases) != 54 or complex_cases & foundation_cases("campaign"):
     raise AssertionError("complex benchmark matrix mismatch")
