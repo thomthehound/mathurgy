@@ -285,7 +285,7 @@ struct device::implementation {
     uint32_t timestamp_bits{};
     float timestamp_period{};
     VkDeviceSize storage_limit{}, storage_offset_alignment{};
-    unsigned binding_limit{};
+    unsigned binding_limit{}, parameter_limit{};
     bool recording = false;
     bool cooperative = false;
 
@@ -311,6 +311,7 @@ struct device::implementation {
                   << ", device " << props.deviceID << ", driver " << props.driverVersion << '\n';
         vkGetPhysicalDeviceMemoryProperties(adapter, &memory_properties);
         storage_limit = props.limits.maxStorageBufferRange;
+        parameter_limit = props.limits.maxPushConstantsSize / sizeof(std::uint32_t);
         storage_offset_alignment = props.limits.minStorageBufferOffsetAlignment;
         binding_limit = std::min({props.limits.maxPerStageDescriptorStorageBuffers,
                                   props.limits.maxDescriptorSetStorageBuffers,
@@ -597,6 +598,8 @@ std::vector<buffer> device::allocate_group(std::span<const std::size_t> sizes,
 pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings layout, unsigned subgroup_size) {
     if (subgroup_size && (!impl->cooperative || subgroup_size != 32))
         throw std::invalid_argument("requested subgroup size not enabled");
+    if (!layout.parameter_words || layout.parameter_words > impl->parameter_limit)
+        throw std::invalid_argument("invalid push constant count");
     if (!layout.writes || layout.reads > impl->binding_limit ||
         layout.writes > impl->binding_limit - layout.reads)
         throw std::invalid_argument("storage binding count exceeds limit");
@@ -619,7 +622,7 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
     VkPipelineLayoutCreateInfo pipeline_layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pipeline_layout_info.setLayoutCount = 1;
     pipeline_layout_info.pSetLayouts = &result->descriptors;
-    const VkPushConstantRange parameters{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(gpu::constants)};
+    const VkPushConstantRange parameters{VK_SHADER_STAGE_COMPUTE_BIT, 0, layout.parameter_words * static_cast<std::uint32_t>(sizeof(std::uint32_t))};
     pipeline_layout_info.pushConstantRangeCount = 1;
     pipeline_layout_info.pPushConstantRanges = &parameters;
     check(vkCreatePipelineLayout(impl->device, &pipeline_layout_info, nullptr, &result->pipeline_layout), "vkCreatePipelineLayout");
@@ -737,10 +740,11 @@ void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> de
 
 template<class Binding>
 void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
-                           std::span<const Binding> writes, const gpu::constants& constants) {
+                           std::span<const Binding> writes, gpu::constants constants) {
     impl->require_recording();
     if (kernel.impl->owner != impl->device ||
-        reads.size() != kernel.impl->layout.reads || writes.size() != kernel.impl->layout.writes)
+        reads.size() != kernel.impl->layout.reads || writes.size() != kernel.impl->layout.writes ||
+        constants.size() != kernel.impl->layout.parameter_words)
         throw std::invalid_argument("pipeline binding mismatch");
     const auto allocation = [](const Binding& b) -> buffer* {
         if constexpr (std::is_same_v<Binding, buffer*>) return b;
@@ -788,11 +792,11 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
     vkCmdPushDescriptorSet(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline_layout,
                            0, static_cast<uint32_t>(p.writes.size()), p.writes.data());
     vkCmdPushConstants(impl->active->commands, p.pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
-                       0, sizeof(constants), constants.data());
+                       0, static_cast<std::uint32_t>(constants.size() * sizeof(std::uint32_t)), constants.begin());
 }
 
 void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,
-                      std::span<buffer* const> writes, const gpu::constants& constants) {
+                      std::span<buffer* const> writes, gpu::constants constants) {
     if (!groups.x || !groups.y || !groups.z || groups.x > 65535 || groups.y > 65535 || groups.z > 65535)
         throw std::invalid_argument("invalid dispatch groups");
     bind_dispatch(kernel, reads, writes, constants);
@@ -801,7 +805,7 @@ void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* co
 
 void device::dispatch(pipeline& kernel, gpu::groups groups,
                       std::span<const gpu::buffer_range<buffer>> reads,
-                      std::span<const gpu::buffer_range<buffer>> writes, const gpu::constants& constants) {
+                      std::span<const gpu::buffer_range<buffer>> writes, gpu::constants constants) {
     if (!groups.x || !groups.y || !groups.z || groups.x > 65535 || groups.y > 65535 || groups.z > 65535)
         throw std::invalid_argument("invalid dispatch groups");
     bind_dispatch(kernel, reads, writes, constants);
@@ -810,7 +814,7 @@ void device::dispatch(pipeline& kernel, gpu::groups groups,
 
 template<class Binding>
 void device::dispatch_indirect_impl(pipeline& kernel, buffer& arguments, std::span<const Binding> reads,
-                                    std::span<const Binding> writes, const gpu::constants& constants) {
+                                    std::span<const Binding> writes, gpu::constants constants) {
     const auto aliases = [&](const Binding& b) {
         if constexpr (std::is_same_v<Binding, buffer*>) return b == &arguments;
         else return &b.allocation() == &arguments;
@@ -827,13 +831,13 @@ void device::dispatch_indirect_impl(pipeline& kernel, buffer& arguments, std::sp
 }
 
 void device::dispatch_indirect(pipeline& kernel, buffer& arguments, std::span<buffer* const> reads,
-                               std::span<buffer* const> writes, const gpu::constants& constants) {
+                               std::span<buffer* const> writes, gpu::constants constants) {
     dispatch_indirect_impl(kernel, arguments, reads, writes, constants);
 }
 
 void device::dispatch_indirect(pipeline& kernel, buffer& arguments,
                                std::span<const gpu::buffer_range<buffer>> reads,
-                               std::span<const gpu::buffer_range<buffer>> writes, const gpu::constants& constants) {
+                               std::span<const gpu::buffer_range<buffer>> writes, gpu::constants constants) {
     dispatch_indirect_impl(kernel, arguments, reads, writes, constants);
 }
 

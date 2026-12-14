@@ -15,8 +15,22 @@
     uint rows;
     uint cols;
     uint inner;
+#ifdef MATHURGY_GEMM_STRIDED
+    uint a_row, a_col, b_row, b_col, c_row;
+#else
     uint operation;
+#endif
 };
+
+#ifdef MATHURGY_GEMM_STRIDED
+#define A_INDEX(r, k) ((r) * a_row + (k) * a_col)
+#define B_INDEX(k, c) ((k) * b_row + (c) * b_col)
+#define C_INDEX(r, c) ((r) * c_row + (c))
+#else
+#define A_INDEX(r, k) ((r) * inner + (k))
+#define B_INDEX(k, c) ((k) * cols + (c))
+#define C_INDEX(r, c) ((r) * cols + (c))
+#endif
 
 #ifdef MATHURGY_GEMM_ACTIVATION
 #include "activation.slangh"
@@ -40,13 +54,13 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
         float a0 = 0.0f, a1 = 0.0f, b0 = 0.0f, b1 = 0.0f;
         if (ka < inner)
         {
-            if (row0 < rows) a0 = a[row0 * inner + ka];
-            if (row1 < rows) a1 = a[row1 * inner + ka];
+            if (row0 < rows) a0 = a[A_INDEX(row0, ka)];
+            if (row1 < rows) a1 = a[A_INDEX(row1, ka)];
         }
         if (kb < inner)
         {
-            if (col0 < cols) b0 = b[kb * cols + col0];
-            if (col1 < cols) b1 = b[kb * cols + col1];
+            if (col0 < cols) b0 = b[B_INDEX(kb, col0)];
+            if (col1 < cols) b1 = b[B_INDEX(kb, col1)];
         }
         tile_a[lane.y][lane.x] = a0;
         tile_a[lane.y + 16][lane.x] = a1;
@@ -69,7 +83,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
         uint col = col0 + (i % 2) * 16;
         if (row < rows && col < cols)
         {
-            uint index = row * cols + col;
+            uint index = C_INDEX(row, col);
 #if defined(MATHURGY_GEMM_RESIDUAL)
             c[index] = residual[index] + (sum[i] + bias[col]);
 #elif defined(MATHURGY_GEMM_ACTIVATION)
@@ -95,9 +109,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID)
         uint k_b = base + lane.y;
         float va = 0.0f, vb = 0.0f;
         if (id.y < rows && k_a < inner)
-            va = a[id.y * inner + k_a];
+            va = a[A_INDEX(id.y, k_a)];
         if (id.x < cols && k_b < inner)
-            vb = b[k_b * cols + id.x];
+            vb = b[B_INDEX(k_b, id.x)];
         tile_a[lane.y][lane.x] = va;
         tile_b[lane.y][lane.x] = vb;
         GroupMemoryBarrierWithGroupSync();
@@ -108,7 +122,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID)
     }
     if (id.y < rows && id.x < cols)
     {
-        uint index = id.y * cols + id.x;
+        uint index = C_INDEX(id.y, id.x);
 #if defined(MATHURGY_GEMM_RESIDUAL)
         c[index] = residual[index] + (sum + bias[id.x]);
 #elif defined(MATHURGY_GEMM_ACTIVATION)

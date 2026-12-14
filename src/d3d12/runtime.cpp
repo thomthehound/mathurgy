@@ -338,7 +338,10 @@ std::vector<buffer> device::allocate_group(std::span<const std::size_t> sizes) {
 }
 
 pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings layout) {
-    if (!layout.writes || layout.reads > 30 || layout.writes > 30 - layout.reads)
+    if (!layout.parameter_words || layout.parameter_words > 64)
+        throw std::invalid_argument("invalid root constant count");
+    const auto binding_limit = (64 - layout.parameter_words) / 2;
+    if (!layout.writes || layout.reads > binding_limit || layout.writes > binding_limit - layout.reads)
         throw std::invalid_argument("root signature binding count exceeds limit");
     auto result = std::make_unique<pipeline::implementation>();
     result->owner = impl->device.Get();
@@ -354,7 +357,7 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
         parameter.Descriptor.ShaderRegister = i;
     }
     parameters.back().ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    parameters.back().Constants.Num32BitValues = 4;
+    parameters.back().Constants.Num32BitValues = layout.parameter_words;
     D3D12_ROOT_SIGNATURE_DESC root_desc{};
     root_desc.NumParameters = static_cast<UINT>(parameters.size());
     root_desc.pParameters = parameters.data();
@@ -447,10 +450,11 @@ void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> de
 
 template<class Binding>
 void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
-                           std::span<const Binding> writes, const gpu::constants& constants) {
+                           std::span<const Binding> writes, gpu::constants constants) {
     impl->require_recording();
     if (kernel.impl->owner != impl->device.Get() ||
-        reads.size() != kernel.impl->layout.reads || writes.size() != kernel.impl->layout.writes)
+        reads.size() != kernel.impl->layout.reads || writes.size() != kernel.impl->layout.writes ||
+        constants.size() != kernel.impl->layout.parameter_words)
         throw std::invalid_argument("pipeline binding mismatch");
     const auto allocation = [](const Binding& b) -> buffer* {
         if constexpr (std::is_same_v<Binding, buffer*>) return b;
@@ -500,11 +504,11 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
         x.transition(cmd, impl->fence_value + 1, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         cmd->SetComputeRootUnorderedAccessView(slot++, x.resource->GetGPUVirtualAddress() + range_offset(b));
     }
-    cmd->SetComputeRoot32BitConstants(slot, 4, constants.data(), 0);
+    cmd->SetComputeRoot32BitConstants(slot, static_cast<UINT>(constants.size()), constants.begin(), 0);
 }
 
 void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,
-                      std::span<buffer* const> writes, const gpu::constants& constants) {
+                      std::span<buffer* const> writes, gpu::constants constants) {
     if (!groups.x || !groups.y || !groups.z || groups.x > 65535 || groups.y > 65535 || groups.z > 65535)
         throw std::invalid_argument("invalid dispatch groups");
     bind_dispatch(kernel, reads, writes, constants);
@@ -513,7 +517,7 @@ void device::dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* co
 
 void device::dispatch(pipeline& kernel, gpu::groups groups,
                       std::span<const gpu::buffer_range<buffer>> reads,
-                      std::span<const gpu::buffer_range<buffer>> writes, const gpu::constants& constants) {
+                      std::span<const gpu::buffer_range<buffer>> writes, gpu::constants constants) {
     if (!groups.x || !groups.y || !groups.z || groups.x > 65535 || groups.y > 65535 || groups.z > 65535)
         throw std::invalid_argument("invalid dispatch groups");
     bind_dispatch(kernel, reads, writes, constants);
@@ -522,7 +526,7 @@ void device::dispatch(pipeline& kernel, gpu::groups groups,
 
 template<class Binding>
 void device::dispatch_indirect_impl(pipeline& kernel, buffer& arguments, std::span<const Binding> reads,
-                                    std::span<const Binding> writes, const gpu::constants& constants) {
+                                    std::span<const Binding> writes, gpu::constants constants) {
     const auto aliases = [&](const Binding& b) {
         if constexpr (std::is_same_v<Binding, buffer*>) return b == &arguments;
         else return &b.allocation() == &arguments;
@@ -538,13 +542,13 @@ void device::dispatch_indirect_impl(pipeline& kernel, buffer& arguments, std::sp
 }
 
 void device::dispatch_indirect(pipeline& kernel, buffer& arguments, std::span<buffer* const> reads,
-                               std::span<buffer* const> writes, const gpu::constants& constants) {
+                               std::span<buffer* const> writes, gpu::constants constants) {
     dispatch_indirect_impl(kernel, arguments, reads, writes, constants);
 }
 
 void device::dispatch_indirect(pipeline& kernel, buffer& arguments,
                                std::span<const gpu::buffer_range<buffer>> reads,
-                               std::span<const gpu::buffer_range<buffer>> writes, const gpu::constants& constants) {
+                               std::span<const gpu::buffer_range<buffer>> writes, gpu::constants constants) {
     dispatch_indirect_impl(kernel, arguments, reads, writes, constants);
 }
 

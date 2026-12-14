@@ -1,5 +1,5 @@
 #pragma once
-#include <array>
+#include <initializer_list>
 #include <cstddef>
 #include <cstdint>
 
@@ -12,10 +12,10 @@ struct groups {
     std::uint32_t x, y = 1, z = 1;
 };
 static_assert(sizeof(groups) == 12);
-using constants = std::array<std::uint32_t, 4>;
-static_assert(sizeof(constants) == 16);
+// Immediate parameter words, consumed during recording.
+using constants = std::initializer_list<std::uint32_t>;
 
 struct bindings {
-    unsigned reads, writes;
+    unsigned reads, writes, parameter_words = 4;
 };
 }

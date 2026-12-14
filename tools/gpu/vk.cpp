@@ -121,14 +121,16 @@ int main(int argc, char** argv) {
         auto gradient_sum = device.create_pipeline(gpu::kernel::edge_gradient_sum, shaders);
         qualify_springs(device, iota, network, rank, scan, scan_add, scatter, offsets_kernel,
                         spring, gradient_sum, fp32_reduce);
-        auto contraction = device.create_pipeline(gpu::kernel::gemm, shaders);
+        auto gemm = gpu::make_gemm_pipelines(device, shaders);
+        auto& contraction = gemm.compact;
         auto norm = device.create_pipeline(gpu::kernel::layer_norm, shaders);
         auto affine = device.create_pipeline(gpu::kernel::affine_norm, shaders);
         auto activation = device.create_pipeline(gpu::kernel::bias_activation, shaders);
         auto residual = device.create_pipeline(gpu::kernel::bias_residual, shaders);
         auto mean = device.create_pipeline(gpu::kernel::csr_mean, shaders);
         qualify_device(device, contraction, norm);
-        qualify_views(device, contraction, fp32_reduce, fp32_dot);
+        qualify_views(device, gemm, fp32_reduce, fp32_dot);
+        qualify_strided_gemm(device, gemm);
         auto matrix_copy = device.create_pipeline(gpu::kernel::matrix_copy_32, shaders);
         auto matrix_transpose = device.create_pipeline(gpu::kernel::matrix_transpose_32, shaders);
         auto matrix_row_sum = device.create_pipeline(gpu::kernel::matrix_row_sum_fp32, shaders);

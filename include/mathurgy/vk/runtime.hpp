@@ -60,10 +60,10 @@ class device {
     std::unique_ptr<implementation> impl;
     template<class Binding>
     void bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
-                       std::span<const Binding> writes, const gpu::constants& constants);
+                       std::span<const Binding> writes, gpu::constants constants);
     template<class Binding>
     void dispatch_indirect_impl(pipeline& kernel, buffer& arguments, std::span<const Binding> reads,
-                                std::span<const Binding> writes, const gpu::constants& constants);
+                                std::span<const Binding> writes, gpu::constants constants);
 public:
     static constexpr unsigned gemm_tile = gpu::specification(gpu::kernel::gemm).spirv_tile;
     explicit device(unsigned adapter, unsigned in_flight = 1,
@@ -79,7 +79,7 @@ public:
     // Each returned buffer owns its share of the heap lifetime; no aliasing or growth.
     std::vector<buffer> allocate_group(std::span<const std::size_t> sizes,
                                        std::optional<unsigned> memory_type = std::nullopt);
-    // SPIR-V uses contiguous storage bindings at set zero and 16 bytes of push constants.
+    // SPIR-V uses contiguous storage bindings at set zero and the declared number of push-constant words.
     pipeline create_pipeline(std::span<const char> shader, gpu::bindings layout, unsigned subgroup_size = 0);
     // Load a library kernel from the selected backend's shader artifact directory.
     pipeline create_pipeline(gpu::kernel id, const std::filesystem::path& shaders);
@@ -94,19 +94,19 @@ public:
     void copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> destination);
     // Read-only buffers may repeat; writable buffers may not alias other bindings.
     void dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,
-                  std::span<buffer* const> writes, const gpu::constants& constants);
+                  std::span<buffer* const> writes, gpu::constants constants);
     // Range offsets satisfy storage_alignment() and the shader's element alignment.
     // Empty ranges cannot be bound. Writable allocations remain exclusive.
     void dispatch(pipeline& kernel, gpu::groups groups,
                   std::span<const gpu::buffer_range<buffer>> reads,
-                  std::span<const gpu::buffer_range<buffer>> writes, const gpu::constants& constants);
+                  std::span<const gpu::buffer_range<buffer>> writes, gpu::constants constants);
     // A device-generated packet contains three uint32 group counts (zero is permitted).
     // Its producer guarantees each count is <= 65535. The packet may not alias bindings.
     void dispatch_indirect(pipeline& kernel, buffer& arguments, std::span<buffer* const> reads,
-                           std::span<buffer* const> writes, const gpu::constants& constants);
+                           std::span<buffer* const> writes, gpu::constants constants);
     void dispatch_indirect(pipeline& kernel, buffer& arguments,
                            std::span<const gpu::buffer_range<buffer>> reads,
-                           std::span<const gpu::buffer_range<buffer>> writes, const gpu::constants& constants);
+                           std::span<const gpu::buffer_range<buffer>> writes, gpu::constants constants);
     // Publish device writes to host-visible storage after its last recorded write.
     // CPU access begins only after the publishing submission completes.
     void publish_host(buffer& storage);

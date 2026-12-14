@@ -6,7 +6,7 @@
 namespace mathurgy::qualification {
 
 template<class Device, class Pipeline>
-void qualify_views(Device& device, Pipeline& contraction, Pipeline& reduce, Pipeline& dot) {
+void qualify_views(Device& device, gpu::gemm_pipelines<Pipeline>& contraction, Pipeline& reduce, Pipeline& dot) {
     using gpu::memory;
     constexpr gpu::dimensions d{17, 33, 19};
     const auto align = device.storage_alignment() / sizeof(float);
@@ -83,18 +83,87 @@ void qualify_views(Device& device, Pipeline& contraction, Pipeline& reduce, Pipe
     if (!rejected) throw std::runtime_error("out-of-range typed subview accepted");
     // Equal element counts do not imply compatible matrix shapes.
     const auto ma = gpu::matrix<float>(arena, {d.rows, d.inner}, a_start);
-    const auto mb = gpu::matrix<float>(arena, {d.inner, d.cols}, b_start);
     const auto mc = gpu::matrix<float>(result, {d.rows, d.cols}, c_start);
     rejected = false;
     try { gpu::gemm(device, contraction, ma,
               gpu::matrix<float>(arena, {d.cols, d.inner}, b_start), mc); }
     catch (const std::invalid_argument&) { rejected = true; }
     if (!rejected) throw std::runtime_error("incompatible GEMM shape accepted");
-    rejected = false;
-    try { gpu::gemm(device, contraction,
-              gpu::matrix<float>(arena, {d.rows, d.inner, d.inner + 1}, a_start), mb, mc); }
-    catch (const std::invalid_argument&) { rejected = true; }
-    if (!rejected) throw std::runtime_error("pitched GEMM input accepted");
     std::cout << "Resident typed views: partial copies, shared input allocation, dependent GEMM/sum/dot, exact guards\n";
+}
+
+template<class Device, class Pipeline>
+void qualify_strided_gemm(Device& device, gpu::gemm_pipelines<Pipeline>& kernels) {
+    using gpu::memory;
+    using gpu::matrix_op;
+    const auto start = device.storage_alignment() / sizeof(float);
+    constexpr float guard = -12345.f;
+    const auto stage = [&](const auto& values) {
+        auto bytes = std::as_bytes(std::span(values));
+        auto buffer = device.allocate(bytes.size(), memory::upload);
+        buffer.write(bytes);
+        return buffer;
+    };
+    for (const auto d : {gpu::dimensions{1,1,1}, gpu::dimensions{17,33,19}, gpu::dimensions{35,21,97}})
+        for (bool ta : {false, true})
+            for (bool tb : {false, true}) {
+                const row_major_layout al{ta ? d.inner : d.rows, ta ? d.rows : d.inner,
+                                          (ta ? d.rows : d.inner) + 3};
+                const row_major_layout bl{tb ? d.cols : d.inner, tb ? d.inner : d.cols,
+                                          (tb ? d.inner : d.cols) + 5};
+                const row_major_layout cl{d.rows, d.cols, d.cols + 7};
+                std::vector<float> a(start + al.span_size() + 3, guard),
+                    b(start + bl.span_size() + 3, guard), c(start + cl.span_size() + 3, guard);
+                auto expected = c;
+                const auto ai = [&](unsigned row, unsigned k) {
+                    return start + (ta ? k * al.row_stride + row : row * al.row_stride + k);
+                };
+                const auto bi = [&](unsigned k, unsigned col) {
+                    return start + (tb ? col * bl.row_stride + k : k * bl.row_stride + col);
+                };
+                for (unsigned row = 0; row < d.rows; ++row)
+                    for (unsigned k = 0; k < d.inner; ++k)
+                        a[ai(row,k)] = float(int((row * 13 + k * 7) % 19) - 9) / 8.f;
+                for (unsigned k = 0; k < d.inner; ++k)
+                    for (unsigned col = 0; col < d.cols; ++col)
+                        b[bi(k,col)] = float(int((k * 11 + col * 17) % 23) - 11) / 8.f;
+                for (unsigned row = 0; row < d.rows; ++row)
+                    for (unsigned col = 0; col < d.cols; ++col) {
+                        double sum = 0;
+                        for (unsigned k = 0; k < d.inner; ++k)
+                            sum += double(a[ai(row,k)]) * b[bi(k,col)];
+                        expected[start + row * cl.row_stride + col] = static_cast<float>(sum);
+                    }
+                auto ha = stage(a), hb = stage(b), hc = stage(c);
+                auto da = device.allocate(ha.size(), memory::device);
+                auto db = device.allocate(hb.size(), memory::device);
+                auto dc = device.allocate(hc.size(), memory::device);
+                auto ra = device.allocate(ha.size(), memory::readback);
+                auto rb = device.allocate(hb.size(), memory::readback);
+                auto rc = device.allocate(hc.size(), memory::readback);
+                device.begin();
+                device.copy(ha, da); device.copy(hb, db); device.copy(hc, dc);
+                if (d.rows == 1 && !ta && !tb) {
+                    const gpu::buffer_range<decltype(da)> reads[]{gpu::buffer_range(da), gpu::buffer_range(db)},
+                        writes[]{gpu::buffer_range(dc)};
+                    bool rejected = false;
+                    try { device.dispatch(kernels.strided, {1}, reads, writes, {1, 1, 1, 0}); }
+                    catch (const std::invalid_argument&) { rejected = true; }
+                    if (!rejected) throw std::runtime_error("incomplete GEMM parameter block accepted");
+                }
+                gpu::gemm(device, kernels, gpu::matrix<float>(da, al, start),
+                    gpu::matrix<float>(db, bl, start), gpu::matrix<float>(dc, cl, start),
+                    ta ? matrix_op::transpose : matrix_op::none,
+                    tb ? matrix_op::transpose : matrix_op::none);
+                device.copy(da, ra); device.copy(db, rb); device.copy(dc, rc);
+                device.submit();
+                auto observed_a = a, observed_b = b;
+                ra.read(std::as_writable_bytes(std::span(observed_a)));
+                rb.read(std::as_writable_bytes(std::span(observed_b)));
+                rc.read(std::as_writable_bytes(std::span(c)));
+                if (observed_a != a || observed_b != b || c != expected)
+                    throw std::runtime_error("strided GEMM or guard mismatch");
+            }
+    std::cout << "Pitched GEMM: 12 exact contractions, all input orientations and guards passed\n";
 }
 }

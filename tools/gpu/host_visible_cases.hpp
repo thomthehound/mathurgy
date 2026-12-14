@@ -9,7 +9,7 @@ template<class Device>
 void qualify_host_visible(Device& device, const std::filesystem::path& shaders) {
     using gpu::memory;
     using gpu::host_access;
-    auto gemm = device.create_pipeline(gpu::kernel::gemm, shaders);
+    auto gemm = gpu::make_gemm_pipelines(device, shaders);
     auto reduce = device.create_pipeline(gpu::kernel::reduce_fp32, shaders);
     for (const auto d : {gpu::dimensions{1, 1, 1}, gpu::dimensions{17, 5, 19}}) {
         const auto alignment = device.storage_alignment() / sizeof(float);

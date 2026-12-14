@@ -2,6 +2,8 @@
 #include <mathurgy/gpu/runtime.hpp>
 #include <mathurgy/gpu/matrix.hpp>
 #include <mathurgy/gpu/matrix_view.hpp>
+#include <mathurgy/gpu/kernels.hpp>
+#include <filesystem>
 
 namespace mathurgy::gpu {
 struct dimensions {
@@ -23,24 +25,50 @@ void validate_gemm(dimensions d, unsigned tile, const Buffer& a, const Buffer& b
         throw std::invalid_argument("invalid contraction dimensions");
 }
 
-// Compact row-major FP32 contraction, C = A*B. Shape belongs to the views.
-// Pitched matrices require a distinct numerical implementation.
+template<class Pipeline>
+struct gemm_pipelines {
+    Pipeline compact, strided;
+};
+
+template<class Device>
+auto make_gemm_pipelines(Device& device, const std::filesystem::path& shaders) {
+    return gemm_pipelines{device.create_pipeline(kernel::gemm, shaders),
+                          device.create_pipeline(kernel::gemm_strided, shaders)};
+}
+
+enum class matrix_op { none, transpose };
+
+// C = op(A)*op(B), directly over row-major physical storage. Transposition
+// changes indexing, not storage. Compact untransposed operands select the
+// compact kernel; other layouts use the same tiled algorithm with strides.
 template<class Device, class Pipeline, class Buffer>
-void gemm(Device& device, Pipeline& pipeline, matrix_view<float, Buffer> a,
-          matrix_view<float, Buffer> b, matrix_view<float, Buffer> c) {
+void gemm(Device& device, gemm_pipelines<Pipeline>& pipelines, matrix_view<float, Buffer> a,
+          matrix_view<float, Buffer> b, matrix_view<float, Buffer> c,
+          matrix_op op_a = matrix_op::none, matrix_op op_b = matrix_op::none) {
     const auto al = a.layout(), bl = b.layout(), cl = c.layout();
-    if (al.cols != bl.rows || cl.rows != al.rows || cl.cols != bl.cols ||
-        al.row_stride != al.cols || bl.row_stride != bl.cols || cl.row_stride != cl.cols ||
-        al.rows > UINT32_MAX || al.cols > UINT32_MAX || bl.cols > UINT32_MAX)
-        throw std::invalid_argument("invalid compact GEMM shape");
-    const dimensions d{static_cast<std::uint32_t>(al.rows), static_cast<std::uint32_t>(bl.cols),
-                       static_cast<std::uint32_t>(al.cols)};
-    const auto ar = a.bytes(), br = b.bytes(), cr = c.bytes();
-    validate_gemm(d, Device::gemm_tile, ar, br, cr);
-    const buffer_range<Buffer> reads[]{ar, br}, writes[]{cr};
-    device.dispatch(pipeline, {(d.cols + Device::gemm_tile - 1) / Device::gemm_tile,
-                               (d.rows + Device::gemm_tile - 1) / Device::gemm_tile}, reads, writes,
-                    {d.rows, d.cols, d.inner, 0});
+    const bool ta = op_a == matrix_op::transpose, tb = op_b == matrix_op::transpose;
+    const auto m = ta ? al.cols : al.rows, k = ta ? al.rows : al.cols;
+    const auto n = tb ? bl.rows : bl.cols;
+    if (k != (tb ? bl.cols : bl.rows) || cl.rows != m || cl.cols != n ||
+        m > UINT32_MAX || n > UINT32_MAX || k > UINT32_MAX)
+        throw std::invalid_argument("invalid GEMM shape");
+    const dimensions d{static_cast<std::uint32_t>(m), static_cast<std::uint32_t>(n),
+                       static_cast<std::uint32_t>(k)};
+    if (!valid_dispatch(d, Device::gemm_tile))
+        throw std::invalid_argument("invalid GEMM dispatch extent");
+    validate_matrix_indexing(a); validate_matrix_indexing(b); validate_matrix_indexing(c);
+    const buffer_range<Buffer> reads[]{a.bytes(), b.bytes()}, writes[]{c.bytes()};
+    const groups grid{(d.cols + Device::gemm_tile - 1) / Device::gemm_tile,
+                      (d.rows + Device::gemm_tile - 1) / Device::gemm_tile};
+    if (!ta && !tb && al.row_stride == al.cols && bl.row_stride == bl.cols && cl.row_stride == cl.cols)
+        device.dispatch(pipelines.compact, grid, reads, writes, {d.rows, d.cols, d.inner, 0});
+    else {
+        const auto ar = static_cast<std::uint32_t>(al.row_stride);
+        const auto br = static_cast<std::uint32_t>(bl.row_stride);
+        device.dispatch(pipelines.strided, grid, reads, writes,
+                        {d.rows, d.cols, d.inner, ta ? 1u : ar, ta ? ar : 1u,
+                         tb ? 1u : br, tb ? br : 1u, static_cast<std::uint32_t>(cl.row_stride)});
+    }
 }
 
 template<class Device, class Pipeline, class Buffer>

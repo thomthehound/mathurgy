@@ -6,7 +6,7 @@
 namespace mathurgy::gpu {
 
 enum class kernel {
-#define MATHURGY_KERNEL(name, reads, writes, dxil, spirv, subgroup, family) name,
+#define MATHURGY_KERNEL(name, reads, writes, dxil, spirv, subgroup, words, family) name,
 #include <mathurgy/gpu/kernels.def>
 #undef MATHURGY_KERNEL
 };
@@ -22,8 +22,8 @@ struct kernel_specification {
 
 constexpr kernel_specification specification(kernel id) {
     switch (id) {
-#define MATHURGY_KERNEL(name, reads, writes, dxil, spirv, subgroup, family) \
-    case kernel::name: return {#name, {reads, writes}, dxil, spirv, subgroup, kernel_family::family};
+#define MATHURGY_KERNEL(name, reads, writes, dxil, spirv, subgroup, words, family) \
+    case kernel::name: return {#name, {reads, writes, words}, dxil, spirv, subgroup, kernel_family::family};
 #include <mathurgy/gpu/kernels.def>
 #undef MATHURGY_KERNEL
     }

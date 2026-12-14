@@ -27,19 +27,22 @@ int main(int argc, char** argv) {
 #else
         vk::device device(adapter);
 #endif
-        auto gemm = device.create_pipeline(gpu::kernel::gemm, argv[1]);
+        auto gemm = gpu::make_gemm_pipelines(device, argv[1]);
         auto cg = gpu::make_cg_pipelines(device, argv[1]);
         constexpr gpu::dimensions d{17, 33, 19};
-        std::vector<float> a(d.rows * d.inner), b(d.inner * d.cols), expected(d.rows * d.cols),
+        constexpr unsigned a_pitch = d.inner + 3;
+        std::vector<float> a(d.rows * a_pitch, -12345.f), b(d.inner * d.cols), expected(d.rows * d.cols),
             actual(expected.size());
-        for (unsigned i = 0; i < a.size(); ++i) a[i] = float(int(i % 7) - 3);
+        for (unsigned r = 0; r < d.rows; ++r)
+            for (unsigned k = 0; k < d.inner; ++k)
+                a[r * a_pitch + k] = float(int((r * d.inner + k) % 7) - 3);
         for (unsigned i = 0; i < b.size(); ++i) b[i] = float(int(i % 11) - 5);
         float expected_sum = 0;
         for (unsigned r = 0; r < d.rows; ++r)
             for (unsigned c = 0; c < d.cols; ++c) {
                 int sum = 0;
                 for (unsigned k = 0; k < d.inner; ++k)
-                    sum += int(a[r * d.inner + k]) * int(b[k * d.cols + c]);
+                    sum += int(a[r * a_pitch + k]) * int(b[k * d.cols + c]);
                 expected[r * d.cols + c] = float(sum);
                 expected_sum += float(sum);
             }
@@ -62,7 +65,7 @@ int main(int argc, char** argv) {
         device.copy(ha, da);
         device.copy(hb, db);
         gpu::gemm(device, gemm,
-            gpu::matrix<float>(da, {d.rows, d.inner}),
+            gpu::matrix<float>(da, {d.rows, d.inner, a_pitch}),
             gpu::matrix<float>(db, {d.inner, d.cols}),
             gpu::matrix<float>(dc, {d.rows, d.cols}));
         sum.record(cg.reduce, gpu::view<float>(dc, 0, expected.size()), gpu::view<float>(total, 0, 1));
@@ -75,7 +78,7 @@ int main(int argc, char** argv) {
         read_total.read(std::as_writable_bytes(std::span(observed)));
         if (actual != expected || observed[0] != expected_sum)
             throw std::runtime_error("installed GPU contraction/reduction mismatch");
-        std::cout << "Installed GPU consumer: exact dependent GEMM and reduction passed\n";
+        std::cout << "Installed GPU consumer: exact dependent pitched GEMM and reduction passed\n";
 
         // Solve a diagonal system across a reduction tile boundary.
         constexpr unsigned n = 257;
