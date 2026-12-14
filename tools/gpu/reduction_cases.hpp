@@ -2,6 +2,7 @@
 #include <mathurgy/gpu/reduction.hpp>
 #include <mathurgy/gpu/scan.hpp>
 #include "gemm_cases.hpp"
+#include "fp32_reduction_cases.hpp"
 
 namespace mathurgy::qualification {
 
@@ -100,6 +101,23 @@ void qualify_reduction(Device& device, Pipeline& reduce, gpu::segmented_sum_pipe
         std::cout << "Uint32 reduction + segmented sum + histogram/scan: " << n
                   << " elements, " << segments << " segments, " << bins << " bins, exact\n";
     }
+}
+
+template<class Device, class Pipeline>
+void qualify_subgroup_reduction(Device& device, const std::filesystem::path& shaders,
+                                Pipeline& fill, Pipeline& histogram, Pipeline& scan, Pipeline& add) {
+    if (!device.supports_subgroup_arithmetic()) {
+        std::cout << "Subgroup arithmetic unavailable; subgroup kernels not qualified\n";
+        return;
+    }
+    auto uint_reduce = device.create_pipeline(gpu::kernel::reduce_subgroup_uint, shaders);
+    auto fp32_reduce = device.create_pipeline(gpu::kernel::reduce_subgroup_fp32, shaders);
+    auto dot = device.create_pipeline(gpu::kernel::dot_subgroup_fp32, shaders);
+    gpu::segmented_sum_pipelines segments{
+        device.create_pipeline(gpu::kernel::segmented_sum_subgroup_uint, shaders),
+        device.create_pipeline(gpu::kernel::segmented_sum_subgroup_fp32, shaders), fill};
+    qualify_reduction(device, uint_reduce, segments, histogram, scan, add);
+    qualify_fp32_reduction(device, fp32_reduce, dot, segments);
 }
 
 template<class T, class Device, class Pipeline>

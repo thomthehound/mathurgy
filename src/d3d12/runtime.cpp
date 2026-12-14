@@ -184,11 +184,15 @@ struct device::implementation {
     mutable UINT64 completed = 0;
     UINT64 fence_value = 0;
     bool recording = false;
+    bool subgroup_arithmetic = false;
     const pipeline::implementation* bound_pipeline = nullptr;
 
     implementation(IDXGIAdapter1* adapter, unsigned in_flight) : contexts(in_flight) {
         if (!in_flight) throw std::invalid_argument("zero recording contexts");
         check(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)), "D3D12CreateDevice");
+        D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves{};
+        check(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves)), "Wave capabilities");
+        subgroup_arithmetic = waves.WaveOps != FALSE;
         D3D12_COMMAND_QUEUE_DESC queue_desc{};
         queue_desc.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
         check(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)), "CreateCommandQueue");
@@ -395,6 +399,8 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
 
 pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& shaders) {
     const auto spec = gpu::specification(id);
+    if (spec.family == gpu::kernel_family::subgroup && !supports_subgroup_arithmetic())
+        throw std::invalid_argument("kernel requires subgroup arithmetic");
     if (spec.family == gpu::kernel_family::matrix)
         throw std::invalid_argument("kernel unavailable on D3D12");
     const auto code = gpu::detail::read_shader(shaders / (std::string(spec.name) + ".dxil"));
@@ -443,6 +449,8 @@ double device::elapsed_ms() const {
     impl->active->timestamp_readback->Unmap(0, &empty);
     return double(values[1] - values[0]) * 1000.0 / double(impl->timestamp_frequency);
 }
+
+bool device::supports_subgroup_arithmetic() const noexcept { return impl->subgroup_arithmetic; }
 
 std::size_t device::storage_alignment() const noexcept {
     return 4;

@@ -288,6 +288,8 @@ Every sample checks numerical output. Preparation, allocation and validation are
 
 The CSV `variant` identifies radix key width, GEMV orientation (0/1), CSR lanes per row or dense CG/PCG (0). For CSR contractions, `inner` is stored entries per row; for CG/PCG it is the recording budget. Completed iterations are reported separately from terminal slots.
 
+The `subgroup` suite compares shared-memory and native subgroup sum/dot reductions (variants 0 and 1). Native subgroup pipelines require reported compute subgroup arithmetic support; FP32 addition order is not fixed.
+
 The separate `sparse-irregular` suite compares four fixed-width SpMV schedules with the adaptive schedule (variant 0). Its `inner` field identifies isolated long rows (0), clustered long rows (1), or alternating empty and long rows (2).
 
 The separate `iterative-phases` suite measures initialization, one active iteration and 32 terminal slots independently. Each phase validates the initial state, the first iteration against an independent reference, or exact preservation of terminal state and solution. The iteration field counts completed iterations in the measured interval. This suite is excluded from `all` to preserve baseline compatibility.

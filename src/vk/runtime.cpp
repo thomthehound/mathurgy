@@ -306,6 +306,7 @@ struct device::implementation {
     bool recording = false;
     VkPipeline bound_pipeline = VK_NULL_HANDLE;
     bool cooperative = false;
+    bool subgroup_arithmetic = false;
     wide_arithmetic wide{};
 
     ~implementation() {
@@ -328,8 +329,13 @@ struct device::implementation {
             throw std::runtime_error("VK_KHR_push_descriptor required on Vulkan 1.3");
         VkPhysicalDevicePushDescriptorPropertiesKHR push_limits{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
         VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+        push_limits.pNext = &subgroup;
         properties.pNext = &push_limits;
         vkGetPhysicalDeviceProperties2(adapter, &properties);
+        constexpr auto subgroup_ops = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+        subgroup_arithmetic = (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
+                              (subgroup.supportedOperations & subgroup_ops) == subgroup_ops;
         if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) throw std::runtime_error("physical adapter required");
         std::cout << "Vulkan adapter: " << props.deviceName << ", vendor " << props.vendorID
                   << ", device " << props.deviceID << ", driver " << props.driverVersion
@@ -711,6 +717,8 @@ pipeline device::create_pipeline(std::span<const char> shader, gpu::bindings lay
 
 pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& shaders) {
     const auto spec = gpu::specification(id);
+    if (spec.family == gpu::kernel_family::subgroup && !supports_subgroup_arithmetic())
+        throw std::invalid_argument("kernel requires subgroup arithmetic");
     if (spec.family == gpu::kernel_family::dxil)
         throw std::invalid_argument("kernel unavailable on Vulkan");
     if (((id == gpu::kernel::gemm_significand_int64 || id == gpu::kernel::gemm_significand_int64_blocked ||
@@ -764,6 +772,8 @@ double device::elapsed_ms() const {
         ticks &= (uint64_t{1} << impl->timestamp_bits) - 1;
     return double(ticks) * impl->timestamp_period / 1e6;
 }
+
+bool device::supports_subgroup_arithmetic() const noexcept { return impl->subgroup_arithmetic; }
 
 std::size_t device::storage_alignment() const noexcept {
     return static_cast<std::size_t>(std::max<VkDeviceSize>(4, impl->storage_offset_alignment));

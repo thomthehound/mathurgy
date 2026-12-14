@@ -301,7 +301,7 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
 
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,10> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "iterative", "direct", "iterative-phases", "sparse-irregular"};
+    constexpr std::array<std::string_view,11> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "iterative", "direct", "iterative-phases", "sparse-irregular", "subgroup"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     using gpu::memory;
@@ -340,6 +340,45 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         foundation_exact(device,fill,"dot",n,1,0,0,total,std::vector<float>{float(dot_reference)},[&] {
             workspace.record_dot(dot,reduce,fill,da.view(),db.view(),total.view());
         });
+    }
+
+    if (suite == "subgroup") {
+        auto uint_reduce=device.create_pipeline(gpu::kernel::reduce_uint,shaders);
+        auto subgroup_uint=device.create_pipeline(gpu::kernel::reduce_subgroup_uint,shaders);
+        auto subgroup_fp32=device.create_pipeline(gpu::kernel::reduce_subgroup_fp32,shaders);
+        auto subgroup_dot=device.create_pipeline(gpu::kernel::dot_subgroup_fp32,shaders);
+        for (unsigned n : {1024u,65536u,1048576u,8388608u}) {
+            std::vector<std::uint32_t> words(n);
+            std::vector<float> a(n), b(n);
+            std::uint32_t uint_reference=0;
+            float sum_reference=0, dot_reference=0;
+            for (unsigned i=0;i<n;++i) {
+                words[i]=0xf1234567u*(i+1u)^(i>>3);
+                uint_reference+=words[i];
+                a[i]=float(int(i%3)-1);
+                b[i]=float(int((i/7+i)%3)-1);
+                sum_reference+=a[i]; dot_reference+=a[i]*b[i];
+            }
+            auto dw=foundation_upload(device,words);
+            auto da=foundation_upload(device,a), db=foundation_upload(device,b);
+            auto ut=gpu::allocate<std::uint32_t>(device,1,memory::device);
+            auto ft=gpu::allocate<float>(device,1,memory::device);
+            gpu::sum32 workspace(device,n);
+            for (unsigned variant : {0u,1u}) {
+                auto& ur=variant ? subgroup_uint : uint_reduce;
+                auto& fr=variant ? subgroup_fp32 : reduce;
+                auto& fd=variant ? subgroup_dot : dot;
+                foundation_exact(device,fill,"subgroup_uint_sum",n,1,0,variant,ut,std::vector{uint_reference},[&] {
+                    workspace.record(ur,fill,dw.view(),ut.view());
+                });
+                foundation_exact(device,fill,"subgroup_fp32_sum",n,1,0,variant,ft,std::vector{sum_reference},[&] {
+                    workspace.record(fr,fill,da.view(),ft.view());
+                });
+                foundation_exact(device,fill,"subgroup_fp32_dot",n,1,0,variant,ft,std::vector{dot_reference},[&] {
+                    workspace.record_dot(fd,fr,fill,da.view(),db.view(),ft.view());
+                });
+            }
+        }
     }
 
     if (suite == "all" || suite == "ordering") for (unsigned n : {1024u,65536u,1048576u}) {

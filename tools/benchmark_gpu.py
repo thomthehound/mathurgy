@@ -59,6 +59,11 @@ IRREGULAR_CASES = {
     for pattern in (0, 1, 2) for lanes in (0, 1, 8, 32, 128)
 }
 
+SUBGROUP_CASES = {
+    (op, n, 1, 0, variant) for op in ("subgroup_uint_sum", "subgroup_fp32_sum", "subgroup_fp32_dot")
+    for n in (1024, 65536, 1048576, 8388608) for variant in (0, 1)
+}
+
 FOUNDATION_SUITES = {
     "all": {case[0] for case in FOUNDATION_CASES},
     "vector": {"axpby", "dot"},
@@ -67,6 +72,7 @@ FOUNDATION_SUITES = {
     "gemv": {"gemv"},
     "sparse": {"spmv", "spmm"},
     "sparse-irregular": {"spmv_irregular"},
+    "subgroup": {case[0] for case in SUBGROUP_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
     "direct": {"cholesky", "cholesky_solve"},
@@ -74,7 +80,7 @@ FOUNDATION_SUITES = {
 
 
 def foundation_cases(suite):
-    return {case for case in FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES if case[0] in FOUNDATION_SUITES[suite]}
+    return {case for case in FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SUBGROUP_CASES if case[0] in FOUNDATION_SUITES[suite]}
 
 
 MATRIX_FIELDS = "operation,rows,cols,inner,pattern,method,channels,scratch_bytes,sample,gpu_ms,wall_ms".split(",")
