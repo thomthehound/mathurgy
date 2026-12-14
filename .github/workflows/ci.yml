@@ -45,6 +45,45 @@ jobs:
       - name: Qualify placement model
         run: python research/experiments/placement_model.py
 
+  gpu-build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      VULKAN_SDK_VERSION: '1.4.363.1'
+    steps:
+      - name: Fetch revision
+        shell: pwsh
+        run: |
+          git init
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.sha }}"
+          git checkout --detach FETCH_HEAD
+      - name: Install Vulkan SDK toolchain
+        shell: pwsh
+        run: |
+          $version = $env:VULKAN_SDK_VERSION
+          $sdk = "C:\VulkanSDK\$version"
+          $installer = Join-Path $env:RUNNER_TEMP "vulkansdk-windows-X64-$version.exe"
+          Invoke-WebRequest -Uri "https://sdk.lunarg.com/sdk/download/$version/windows/vulkansdk-windows-X64-$version.exe" -OutFile $installer
+          $process = Start-Process -FilePath $installer -ArgumentList @('--root', $sdk, '--accept-licenses', '--default-answer', '--confirm-command', 'install', 'copy_only=1') -Wait -PassThru
+          if ($process.ExitCode -ne 0) { exit $process.ExitCode }
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+          "$sdk\Bin" >> $env:GITHUB_PATH
+      - name: Configure GPU libraries and qualification targets
+        shell: pwsh
+        run: |
+          cmake -S . -B build-gpu -A x64 -DCMAKE_SYSTEM_VERSION=10.0.26100.0 -DBUILD_TESTING=OFF -DMATHURGY_GPU_QUALIFICATION=ON -DMATHURGY_COOPERATIVE_MATRIX_QUALIFICATION=ON -DMATHURGY_COMPLETION_QUALIFICATION=ON -DMATHURGY_WORK_GRAPH_QUALIFICATION=ON
+      - name: Compile GPU targets without warnings
+        shell: pwsh
+        run: |
+          cmake --build build-gpu --config Release --parallel --target mathurgy-qualify-d3d12 mathurgy-qualify-vk mathurgy-work-graph 2>&1 | Tee-Object -FilePath gpu-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $warnings = Select-String -Path gpu-build.log -Pattern '(?i)\bwarning(?:\[[^\]]+\])?(?:\s+[A-Z]+[0-9]+)?\s*:|\bCMake Warning\b'
+          if ($warnings) {
+              $warnings | ForEach-Object { Write-Host $_.Line }
+              throw "GPU compilation produced warnings"
+          }
+
   linux:
     runs-on: ubuntu-24.04
     steps:

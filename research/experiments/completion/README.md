@@ -8,7 +8,7 @@ The probe retains all partials and verifies every one, the exact modulo-uint32 t
 
 ## Physical qualification
 
-The Radeon 8060S (driver 26.11.2) passed all four extents on D3D12 and Vulkan. Each backend completed 32 reductions, including eight repetitions with 4,097 workgroups. Partial results, totals, reset counters and guards matched the independent references. This qualifies the serial last-arrival gather on this adapter, not a parallel gather or a fused solver controller.
+The Radeon 8060S (driver 26.11.2) passed all four extents on D3D12 and Vulkan. Each backend completed 32 reductions, including eight repetitions with 4,097 workgroups. Partial results, totals, reset counters and guards matched the independent references. The cooperative gather subsequently passed the same four extents on both APIs, with eight repetitions of each gather schedule per extent (64 dispatches per backend). The counter was reused across both schedules. Fused numerical controllers remain unqualified.
 
 A completion join can combine a global reduction with a scalar continuation decision in the producer dispatch. It cannot launch a new ordinary compute grid. Measure the parallel final gather and fused numerical controllers before integrating the mechanism into production solvers. No inter-workgroup spin or residency assumption is permitted.
 
