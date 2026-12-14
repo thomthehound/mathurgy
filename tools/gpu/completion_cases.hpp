@@ -38,22 +38,26 @@ void qualify_completion(Device& device, Pipeline& probe) {
             upload.write(std::as_bytes(std::span(values)));
             cases.push_back({std::move(expected),std::move(upload),device.allocate(scratch.size(),memory::readback)});
         }
-        device.begin();
-        device.copy(seed,scratch);
-        for (auto& c:cases) {
-            device.copy(c.upload,input);
-            Buffer* reads[]{&input}; Buffer* writes[]{&scratch};
-            device.dispatch(probe,{groups},reads,writes,{n,groups,0,0});
-            device.copy(scratch,c.readback);
+        for (unsigned parallel : {0u,1u}) {
+            device.begin();
+            if (!parallel) device.copy(seed,scratch);
+            for (auto& c:cases) {
+                device.copy(c.upload,input);
+                Buffer* reads[]{&input}; Buffer* writes[]{&scratch};
+                device.dispatch(probe,{groups},reads,writes,{n,groups,parallel,0});
+                device.copy(scratch,c.readback);
+            }
+            device.submit();
+            std::vector<std::uint32_t> actual(initial.size());
+            for (auto& c:cases) {
+                c.readback.read(std::as_writable_bytes(std::span(actual)));
+                if (actual!=c.expected)
+                    throw std::runtime_error("cross-workgroup completion mismatch at extent "+std::to_string(n)+
+                                             ", gather "+std::to_string(parallel));
+            }
+            std::cout<<n<<" values, "<<groups<<" workgroups, "<<(parallel?"parallel":"serial")
+                     <<" gather: eight exact reductions, counter reuse and guard passed\n";
         }
-        device.submit();
-        std::vector<std::uint32_t> actual(initial.size());
-        for (auto& c:cases) {
-            c.readback.read(std::as_writable_bytes(std::span(actual)));
-            if (actual!=c.expected)
-                throw std::runtime_error("cross-workgroup completion mismatch at extent "+std::to_string(n));
-        }
-        std::cout<<n<<" values, "<<groups<<" workgroups: eight exact reductions, counter reuse and guard passed\n";
     }
 }
 }
