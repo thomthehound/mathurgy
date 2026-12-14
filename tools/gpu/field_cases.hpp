@@ -21,21 +21,31 @@ void qualify_field_cg(Device& device,const std::filesystem::path& shaders) {
     struct fixture {
         std::array<std::uint32_t,3> shape;
         std::array<field_boundary,3> boundary;
-        bool limited, exact;
+        bool limited, exact, modal;
     };
     constexpr fixture cases[]{
-        {{17,9,1},{periodic,periodic,periodic},false,false},
-        {{9,7,5},{periodic,zero,periodic},false,false},
-        {{17,9,1},{periodic,periodic,periodic},true,false},
-        {{9,7,5},{periodic,zero,periodic},false,true}};
+        {{17,9,1},{periodic,periodic,periodic},false,false,false},
+        {{9,7,5},{periodic,zero,periodic},false,false,false},
+        {{17,9,1},{periodic,periodic,periodic},true,false,false},
+        {{9,7,5},{periodic,zero,periodic},false,true,false},
+        {{66,34,32},{periodic,periodic,periodic},false,false,true},
+        {{128,128,128},{periodic,periodic,periodic},false,false,true}};
     for (const auto& test:cases) {
         const auto [nx,ny,nz]=test.shape;
         const gpu::field_laplacian op(test.shape,weights,test.boundary);
         const auto n=op.rows();
         std::vector<float> expected(n),rhs(n),initial(n),actual(n);
-        for (unsigned i=0;i<n;++i)
-            expected[i]=float(int((i*13)%31)-15)*.0625f;
-        if (test.boundary[1]==periodic) {
+        for (unsigned i=0;i<n;++i) {
+            if (test.modal) {
+                // Three distinct exact periodic eigenmodes on even extents.
+                expected[i]=((i%nx)&1u?-.5f:.5f)+
+                            ((i/nx%ny)&1u?-.25f:.25f)+
+                            ((i/(nx*ny))&1u?-.125f:.125f);
+            } else {
+                expected[i]=float(int((i*13)%31)-15)*.0625f;
+            }
+        }
+        if (!test.modal && test.boundary[1]==periodic) {
             // A dyadic zero-mean solution, without a DC component.
             float sum=0;
             for (unsigned i=0;i+1<n;++i) sum+=expected[i];
@@ -80,7 +90,7 @@ void qualify_field_cg(Device& device,const std::filesystem::path& shaders) {
         device.begin();
         gpu::copy(device,hb.view(),db.view()); gpu::copy(device,hx.view(),dx.view());
         solver.record_init(db.view()); device.submit();
-        const unsigned budget=test.limited?1:128;
+        const unsigned budget=test.limited?1:test.modal?8:128;
         for (unsigned i=0;i<budget;i+=8) {
             device.begin();
             for (unsigned j=i;j<(std::min)(i+8,budget);++j) solver.record_step();
@@ -117,7 +127,8 @@ void qualify_field_cg(Device& device,const std::filesystem::path& shaders) {
                 !(state.residual_squared>=0 && state.residual_squared<=tolerance) ||
                 residual>1e-10*rhs_sq || error>2e-4 ||
                 (test.boundary[1]==periodic && std::abs(mean/n)>2e-5) ||
-                (test.exact ? state.iterations!=0 || actual!=initial : state.iterations==0))
+                (test.exact ? state.iterations!=0 || actual!=initial : state.iterations==0) ||
+                (test.modal && state.iterations!=3))
                 throw std::runtime_error("matrix-free CG convergence mismatch");
             const auto saved=actual;
             device.begin(); solver.record_step(); device.submit();

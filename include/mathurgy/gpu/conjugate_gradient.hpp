@@ -129,7 +129,9 @@ class conjugate_gradient {
                 if (!a.nnz() || a.nnz() > 65535u * 256)
                     throw std::invalid_argument("invalid CG CSR extent");
         }
-        if (!n || n > 65535 || cols != n || x.size() != n ||
+        // Dense and CSR retain their existing matrix execution domains.
+        constexpr auto max_rows=(dense || csr)?65535u:65535u*256;
+        if (!n || n > max_rows || cols != n || x.size() != n ||
             !std::isfinite(tolerance) || tolerance < 0 ||
             (preconditioner && preconditioner->inverse.size() != n))
             throw std::invalid_argument("invalid CG extent or squared tolerance");
@@ -314,7 +316,7 @@ public:
             device.dispatch(kernels.squared_distance,{tiles},reads,partial_output,{rows,256,0,0});
         }
         if (tiles > 1)
-            reduce_blocks_32(device,kernels.reduce,tiles,256,norm_partials,total.bytes());
+            reduce_blocks_32(device,kernels.reduce,tiles,tiles,norm_partials,total.bytes());
     }
 
     // Copy the public state prefix after any recorded batch. The optional
