@@ -12,11 +12,10 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline>& kernels, Pipeline& 
     using gpu::memory;
     // Qualify the control shader's dispatch packets across terminal transitions.
     {
-        auto scalar = device.allocate(4, memory::device);
+        auto scalar = device.allocate(256*sizeof(float), memory::device);
         auto state = device.allocate(sizeof(iteration_state), memory::device);
         auto rows = device.allocate(sizeof(gpu::groups), memory::device, gpu::buffer_usage::indirect);
         auto tiles = device.allocate(sizeof(gpu::groups), memory::device, gpu::buffer_usage::indirect);
-        auto tail = device.allocate(sizeof(gpu::groups), memory::device, gpu::buffer_usage::indirect);
         struct phase_case { unsigned phase; float value; bool running; float coefficient; };
         constexpr phase_case cases[]{
             {0, 4.f, true, 0.f}, {1, 0.f, false, 0.f}, {1, 2.f, false, 0.f},
@@ -32,22 +31,26 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline>& kernels, Pipeline& 
             {0, 0x1.fffffep+127f, true, 0.f}, {1, 0.5f, false, 0.f}};
         std::vector<decltype(scalar)> uploads, snapshots, states;
         for (const auto& c : cases) {
-            auto upload = device.allocate(4, memory::upload);
-            upload.write(std::as_bytes(std::span(&c.value, 1)));
+            auto upload = device.allocate(scalar.size(), memory::upload);
+            std::array<float,256> partials{};
+            if (c.value >= 2*std::numeric_limits<float>::min()) {
+                partials[0] = c.value*0.5f;
+                partials[255] = c.value*0.5f;
+            } else partials[255] = c.value;
+            upload.write(std::as_bytes(std::span(partials)));
             uploads.push_back(std::move(upload));
             states.push_back(device.allocate(sizeof(iteration_state), memory::readback));
-            for (unsigned i = 0; i < 3; ++i)
+            for (unsigned i = 0; i < 2; ++i)
                 snapshots.push_back(device.allocate(sizeof(gpu::groups), memory::readback));
         }
         device.begin();
         decltype(scalar)* reads[]{&scalar};
-        decltype(scalar)* writes[]{&state, &rows, &tiles, &tail};
+        decltype(scalar)* writes[]{&state, &rows, &tiles};
         for (unsigned i = 0; i < std::size(cases); ++i) {
             device.copy(uploads[i], scalar);
-            device.dispatch(kernels.control, {1}, reads, writes, {cases[i].phase, 0, 1025, 5});
-            device.copy(rows, snapshots[3*i]);
-            device.copy(tiles, snapshots[3*i+1]);
-            device.copy(tail, snapshots[3*i+2]);
+            device.dispatch(kernels.control, {1}, reads, writes, {cases[i].phase, 0, 65535, 256});
+            device.copy(rows, snapshots[2*i]);
+            device.copy(tiles, snapshots[2*i+1]);
             device.copy(state, states[i]);
         }
         device.submit();
@@ -56,10 +59,10 @@ void qualify_cg(Device& device, gpu::cg_pipelines<Pipeline>& kernels, Pipeline& 
             states[i].read(std::as_writable_bytes(std::span(&observed, 1)));
             if (observed.coefficient != cases[i].coefficient)
                 throw std::runtime_error("CG scalar coefficient mismatch");
-            const std::array<std::uint32_t, 3> full{1025, 5, 1};
+            const std::array<std::uint32_t, 2> full{65535, 256};
             for (unsigned j = 0; j < full.size(); ++j) {
                 std::array<std::uint32_t, 3> packet{};
-                snapshots[3*i+j].read(std::as_writable_bytes(std::span(packet)));
+                snapshots[2*i+j].read(std::as_writable_bytes(std::span(packet)));
                 if (packet != std::array<std::uint32_t, 3>{cases[i].running ? full[j] : 0, 1, 1})
                     throw std::runtime_error("CG dispatch packet mismatch");
             }
@@ -218,6 +221,7 @@ void qualify_pcg(Device& device, const std::filesystem::path& shaders, gpu::cg_p
     using gpu::memory;
     auto multiply=device.create_pipeline(gpu::kernel::vector_multiply_fp32,shaders);
     auto control=device.create_pipeline(gpu::kernel::pcg_control,shaders);
+    auto update=device.create_pipeline(gpu::kernel::pcg_update,shaders);
     auto reciprocal=device.create_pipeline(gpu::kernel::vector_reciprocal_fp32,shaders);
     auto dense_diag=device.create_pipeline(gpu::kernel::matrix_diagonal_fp32,shaders);
     auto sparse_diag=device.create_pipeline(gpu::kernel::csr_diagonal_fp32,shaders);
@@ -266,7 +270,7 @@ void qualify_pcg(Device& device, const std::filesystem::path& shaders, gpu::cg_p
         gpu::copy(device,hv.view(),dv.view()); gpu::copy(device,ho.view(),doff.view());
         gpu::copy(device,hi.view(),di.view()); device.submit();
         const auto exercise=[&](auto matrix, Pipeline& matvec, const char* name) {
-            const gpu::diagonal_preconditioner preconditioner{inverse.view(),multiply,control};
+            const gpu::diagonal_preconditioner preconditioner{inverse.view(),multiply,control,update};
             constexpr float tolerance=1e-8f;
             gpu::conjugate_gradient solver(device,kernels,matvec,matrix,tolerance,dx.view(),preconditioner);
             device.begin();

@@ -4,12 +4,10 @@
 [[vk::binding(2, 0)]] RWStructuredBuffer<uint> state : register(u0);
 [[vk::binding(3, 0)]] RWStructuredBuffer<uint> row_args : register(u1);
 [[vk::binding(4, 0)]] RWStructuredBuffer<uint> tile_args : register(u2);
-[[vk::binding(5, 0)]] RWStructuredBuffer<uint> scalar_args : register(u3);
 #else
 [[vk::binding(1, 0)]] RWStructuredBuffer<uint> state : register(u0);
 [[vk::binding(2, 0)]] RWStructuredBuffer<uint> row_args : register(u1);
 [[vk::binding(3, 0)]] RWStructuredBuffer<uint> tile_args : register(u2);
-[[vk::binding(4, 0)]] RWStructuredBuffer<uint> scalar_args : register(u3);
 #endif
 [[vk::push_constant]] cbuffer Parameters
 {
@@ -69,9 +67,8 @@ bool positive_normal(float value)
     return bits >= 0x00800000u && bits < 0x7f800000u;
 }
 
-void advance()
+void advance(float value, float next_rho)
 {
-    float value = scalar_value[0];
     if (phase == 0)
     {
         state[0] = !nonnegative_finite(value) ? 2u : (value <= tolerance_squared ? 1u : 0u);
@@ -79,7 +76,7 @@ void advance()
         state[2] = asuint(value);
         state[3] = 0;
 #ifdef MATHURGY_PRECONDITIONED
-        float rho = rho_value[0];
+        float rho = next_rho;
         if (state[0] == 0 && !positive_normal(rho))
             state[0] = 2;
         state[4] = asuint(rho);
@@ -123,7 +120,6 @@ void advance()
         return;
     }
 #ifdef MATHURGY_PRECONDITIONED
-    float next_rho = rho_value[0];
     if (!positive_normal(next_rho))
     {
         state[0] = 2;
@@ -147,22 +143,61 @@ void advance()
     state[3] = asuint(beta);
 }
 
-[shader("compute")]
-[numthreads(1, 1, 1)]
-void main()
+#ifdef MATHURGY_PRECONDITIONED
+typealias Partial = float2;
+#else
+typealias Partial = float;
+#endif
+groupshared Partial partial[128];
+
+Partial load_partial(uint i)
 {
-    if (phase != 0)
-        if (state[0] != 0) return;
-    advance();
+#ifdef MATHURGY_PRECONDITIONED
+    return float2(scalar_value[i], phase == 1 ? 0.0f : rho_value[i]);
+#else
+    return scalar_value[i];
+#endif
+}
+
+[shader("compute")]
+[numthreads(128, 1, 1)]
+void main(uint3 lane : SV_GroupThreadID)
+{
+    if (tiles == 1 && lane.x != 0) return;
+    if (phase != 0 && state[0] != 0) return;
+    Partial sum = Partial(0);
+    // The solver has at most 256 tiles. The final reduction is the same
+    // tree as reduce_fp32, but its result is consumed in this workgroup.
+    if (tiles == 1)
+    {
+        sum = load_partial(0);
+    }
+    else
+    {
+        for (uint i = lane.x; i < tiles; i += 128)
+            sum += load_partial(i);
+        partial[lane.x] = sum;
+        GroupMemoryBarrierWithGroupSync();
+        for (uint stride = 64; stride > 0; stride >>= 1)
+        {
+            if (lane.x < stride) partial[lane.x] += partial[lane.x + stride];
+            GroupMemoryBarrierWithGroupSync();
+        }
+        if (lane.x != 0) return;
+        sum = partial[0];
+    }
+#ifdef MATHURGY_PRECONDITIONED
+    advance(sum.x, sum.y);
+#else
+    advance(sum, 0.0f);
+#endif
     // Initialize full grids; terminal transitions disable every numerical pass.
     if (phase == 0 || state[0] != 0)
     {
         bool running = state[0] == 0;
         row_args[0] = running ? rows : 0;
         tile_args[0] = running ? tiles : 0;
-        scalar_args[0] = running ? 1 : 0;
         row_args[1] = row_args[2] = 1;
         tile_args[1] = tile_args[2] = 1;
-        scalar_args[1] = scalar_args[2] = 1;
     }
 }

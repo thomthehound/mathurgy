@@ -35,12 +35,13 @@ auto make_cg_pipelines(Device& device, const std::filesystem::path& shaders, Pip
 
 // Optional Jacobi preconditioning. The producer establishes that inverse
 // contains finite positive diagonal reciprocals with representable products.
-// The multiply and PCG control pipelines are retained by the caller.
+// The multiply, PCG control and fused update pipelines are retained by the caller.
 template<class Pipeline, class Buffer>
 struct diagonal_preconditioner {
     buffer_view<float, Buffer> inverse;
     Pipeline& multiply;
     Pipeline& control;
+    Pipeline& update;
 };
 
 // FP32 conjugate gradient for a square SPD dense or CSR matrix. The matrix,
@@ -67,15 +68,14 @@ class conjugate_gradient {
     static constexpr bool dense = std::is_same_v<Matrix, matrix_view<float, buffer>>;
     static_assert(dense || std::is_same_v<Matrix, csr_view<float, std::uint32_t, buffer>>);
     using range = buffer_range<buffer>;
-    std::uint32_t rows;
+    std::uint32_t rows, tiles;
     float tolerance_squared;
     Matrix matrix;
     vector solution;
     std::optional<preconditioner_type> preconditioner;
-    buffer residual, direction, product, scalar, state;
-    std::optional<buffer> rho;
-    buffer row_args, tile_args, scalar_args;
-    sum32<Device> reduction;
+    buffer residual, direction, product, partials, state;
+    std::optional<buffer> rho_partials;
+    buffer row_args, tile_args;
 
     static std::uint32_t extent(Matrix a, vector x, float tolerance,
                                 const std::optional<preconditioner_type>& preconditioner) {
@@ -104,21 +104,28 @@ class conjugate_gradient {
             spmv(device, matvec, kernels.fill, matrix, input, output, arguments);
     }
 
-    // A*p is dead after the solution/residual update; reuse product for z=M^-1*r.
-    void apply_preconditioner(buffer* arguments = nullptr, std::span<buffer* const> dot_args = {}) {
+    // Emit one partial per 256 elements for the scalar controller.
+    void dot_first(range a, range b, range output, buffer* arguments = nullptr) {
+        const range reads[]{a,b}, writes[]{output};
+        if (arguments) device.dispatch_indirect(kernels.dot,*arguments,reads,writes,{rows,256,0,0});
+        else device.dispatch(kernels.dot,{tiles},reads,writes,{rows,256,0,0});
+    }
+
+    // Initialization uses product for z; iteration updates produce it in place.
+    void apply_preconditioner() {
         gpu::multiply(device, preconditioner->multiply, preconditioner->inverse,
-                      view<float>(residual, 0, rows), view<float>(product, 0, rows), arguments);
-        reduction.record_dot(kernels.dot, kernels.reduce, kernels.fill, residual, product, *rho, dot_args);
+                      view<float>(residual, 0, rows), view<float>(product, 0, rows));
+        dot_first(range(residual),range(product),range(*rho_partials));
     }
 
     void control(std::uint32_t phase) {
-        buffer* writes[]{&state, &row_args, &tile_args, &scalar_args};
-        const constants params{phase, std::bit_cast<std::uint32_t>(tolerance_squared), rows, scan_tiles(rows)};
+        buffer* writes[]{&state, &row_args, &tile_args};
+        const constants params{phase, std::bit_cast<std::uint32_t>(tolerance_squared), rows, tiles};
         if (preconditioner) {
-            buffer* reads[]{&scalar, &*rho};
+            buffer* reads[]{&partials, &*rho_partials};
             device.dispatch(preconditioner->control, {1}, reads, writes, params);
         } else {
-            buffer* reads[]{&scalar};
+            buffer* reads[]{&partials};
             device.dispatch(kernels.control, {1}, reads, writes, params);
         }
     }
@@ -127,18 +134,16 @@ public:
     conjugate_gradient(Device& d, cg_pipelines<Pipeline>& p, Pipeline& matrix_vector,
                        Matrix a, float tolerance, vector x,
                        std::optional<preconditioner_type> diagonal = std::nullopt)
-        : device(d), kernels(p), matvec(matrix_vector), rows(extent(a, x, tolerance, diagonal)),
+        : device(d), kernels(p), matvec(matrix_vector), rows(extent(a, x, tolerance, diagonal)), tiles(scan_tiles(rows)),
           tolerance_squared(tolerance), matrix(a), solution(x), preconditioner(diagonal),
           residual(d.allocate(std::size_t(rows) * 4, memory::device)),
           direction(d.allocate(residual.size(), memory::device)),
           product(d.allocate(residual.size(), memory::device)),
-          scalar(d.allocate(4, memory::device)),
+          partials(d.allocate(std::size_t(tiles)*4, memory::device)),
           state(d.allocate(sizeof(iteration_state) + (preconditioner ? sizeof(float) : 0), memory::device)),
           row_args(d.allocate(sizeof(groups), memory::device, buffer_usage::indirect)),
-          tile_args(d.allocate(sizeof(groups), memory::device, buffer_usage::indirect)),
-          scalar_args(d.allocate(sizeof(groups), memory::device, buffer_usage::indirect)),
-          reduction(d, rows) {
-        if (preconditioner) rho.emplace(d.allocate(sizeof(float), memory::device));
+          tile_args(d.allocate(sizeof(groups), memory::device, buffer_usage::indirect)) {
+        if (preconditioner) rho_partials.emplace(d.allocate(partials.size(), memory::device));
     }
 
     void record_init(vector rhs) {
@@ -150,22 +155,23 @@ public:
             apply_preconditioner();
             device.copy(product, direction);
         } else device.copy(residual, direction);
-        reduction.record_dot(kernels.dot, kernels.reduce, kernels.fill, residual, residual, scalar);
+        dot_first(range(residual),range(residual),range(partials));
         control(0);
     }
 
     void record_step() {
         multiply(view<float>(direction, 0, rows), &row_args);
-        // At most 256 first-level tiles, followed by one final reduction group.
-        buffer* packets[]{&tile_args, &scalar_args};
-        const std::span<buffer* const> dot_args(packets, scan_tiles(rows) > 1 ? 2 : 1);
-        reduction.record_dot(kernels.dot, kernels.reduce, kernels.fill, direction, product, scalar, dot_args);
+        dot_first(range(direction),range(product),range(partials),&tile_args);
         control(1);
-        const range reads[]{range(direction), range(product), range(state)},
-                    writes[]{solution.bytes(), range(residual)};
-        device.dispatch_indirect(kernels.update, tile_args, reads, writes, {rows, 0, 0, 0});
-        reduction.record_dot(kernels.dot, kernels.reduce, kernels.fill, residual, residual, scalar, dot_args);
-        if (preconditioner) apply_preconditioner(&tile_args, dot_args);
+        if (preconditioner) {
+            const range reads[]{range(direction),preconditioner->inverse.bytes(),range(state)},
+                        writes[]{solution.bytes(),range(residual),range(product),range(partials),range(*rho_partials)};
+            device.dispatch_indirect(preconditioner->update,tile_args,reads,writes,{rows,0,0,0});
+        } else {
+            const range reads[]{range(direction),range(product),range(state)},
+                        writes[]{solution.bytes(),range(residual),range(partials)};
+            device.dispatch_indirect(kernels.update,tile_args,reads,writes,{rows,0,0,0});
+        }
         control(2);
         buffer* direction_reads[]{preconditioner ? &product : &residual, &state};
         buffer* direction_writes[]{&direction};
@@ -181,7 +187,11 @@ public:
         multiply(solution);
         const auto difference = view<float>(product, 0, rows);
         axpby_inplace(device, kernels.combine_inplace, 1.0f, rhs, -1.0f, difference);
-        reduction.record_dot(kernels.dot, kernels.reduce, kernels.fill, difference, difference, total);
+        if (tiles == 1) dot_first(difference.bytes(),difference.bytes(),total.bytes());
+        else {
+            dot_first(difference.bytes(),difference.bytes(),range(partials));
+            reduce_blocks_32(device,kernels.reduce,tiles,256,range(partials),total.bytes());
+        }
     }
 
     // Copy the public state prefix after any recorded batch. The optional
