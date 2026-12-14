@@ -457,3 +457,20 @@ The 19:49 UTC campaign on 2026-12-14 passed all 21 stages and 972 measured batch
 | Matrix 1024 square | 9.5627 / 8.7877 / 9.1297 | 15.2681 / 14.4366 / 14.4831 |
 
 For vector 65536 the D3D12 process ranges are 0.4214–0.7536, 0.2425–0.5164 and 0.2159–0.3692 ms; Vulkan ranges are 0.4847–0.5432, 0.3119–0.4027 and 0.3065–0.3954 ms. Vulkan median explicit wait time falls from 0.1826 to 0.0258 ms with two workspaces, while submission remains 0.2513 ms. At matrix 1024, two workspaces give the lowest medians on both APIs, with overlapping two/four process ranges. For vector 8388608, increasing capacity from one to four raises resident logical storage from 160 to 352 MiB; the readback population is another 256 MiB for every capacity. D3D12 gains 1.09x and Vulkan approximately 1.00x. Small and medium jobs benefit from admission pipelining, but four slots are not universally justified. This is single-queue throughput, not simultaneous multi-queue execution. Compare direct host-visible result publication against staged delivery before drawing conclusions about physical memory traffic.
+
+### Direct host-visible result placement
+
+The 19:58 UTC campaign on 2026-12-14 passed all 21 stages and 1944 measured batches (36 configurations per API, nine processes, three samples). Error logs were empty. All numerical outputs matched the independent references. The sum of recorded stage durations was 251.42 s; median D3D12/Vulkan process durations were 3.59/23.28 s. Delivery times below are medians of process medians of the sample-wise sum of queue completion and CPU consumption, excluding reference verification. Units are milliseconds; two workspaces and eight jobs per batch.
+
+| Workload | D3D12 staged / direct delivery | Vulkan staged / direct delivery |
+|---|---:|---:|
+| Vector 65536 | 0.2862 / 0.2948 | 0.3863 / 3.6793 |
+| Vector 1048576 | 2.8332 / 2.6201 | 2.9936 / 162.4793 |
+| Vector 8388608 | 28.5373 / 25.9643 | 28.8966 / 1298.0035 |
+| Matrix 128 square | 0.3704 / 0.3384 | 0.4537 / 1.1288 |
+| Matrix 512 square | 2.5287 / 2.5160 | 3.3136 / 33.5402 |
+| Matrix 1024 square | 9.8526 / 9.7234 | 15.3889 / 176.0819 |
+
+For vector 8388608, D3D12 staged/direct queue medians are 18.9274/16.1997 ms and host reads 9.7021/9.7407 ms. Vulkan queue medians are 19.3379/17.4791 ms and host reads 9.7281/1280.5826 ms. Direct publication eliminates 256 MiB of explicit copy payload per batch, but does not guarantee faster host access.
+
+The Vulkan capability report exposes uncached coherent host-visible types (1, 2 and equivalent variants) and cached coherent host-visible types (3 and equivalent variants). The measured revision preferred cached memory for readback, but selected the first compatible type for unspecified host-visible shader storage. Native indices were not recorded per sample, so the exact selected type is unverified. The large host-read penalty is consistent with uncached placement rather than numerical execution. Align unspecified host-visible storage with the existing cached readback preference, preserve explicit index selection, and record actual result placement in subsequent runs. Compare the same workload before attributing the measured penalty to caching definitively.

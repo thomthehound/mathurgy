@@ -280,9 +280,9 @@ for cases, count in ((INFLIGHT_CASES, 18), (INFLIGHT_PLACEMENT_CASES, 36)):
                 for sample in range(3):
                     writer.writerow((*key, sample, (3+2*key[4])*size, 8*size,
                                      0 if key[0].endswith("_direct") else 8*size,
-                                     0.01, 0.02, 0.03, 0.07, 0.04))
+                                     "vk:3", 0.01, 0.02, 0.03, 0.07, 0.04))
         groups, data = read_inflight(raw, cases)
-        summarize_phase_runs(root, "inflight", [groups], INFLIGHT_FIELDS, 3)
+        summarize_phase_runs(root, "inflight", [groups], INFLIGHT_FIELDS, 4)
         raw.write_text("\n".join(data[:-1]) + "\n", encoding="utf-8")
         try:
             read_inflight(raw, cases)

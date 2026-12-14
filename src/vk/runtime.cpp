@@ -641,7 +641,7 @@ buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage p
         flags = staging_flags;
     }
     if (purpose == gpu::buffer_usage::indirect) usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
-    const VkMemoryPropertyFlags preferred = kind == gpu::memory::readback ?
+    const VkMemoryPropertyFlags preferred = kind == gpu::memory::readback || kind == gpu::memory::host_visible ?
         VK_MEMORY_PROPERTY_HOST_CACHED_BIT : 0;
     result->storage.allocate(impl->memory_properties, bytes, usage, flags, memory_type, preferred);
     return buffer(std::move(result));

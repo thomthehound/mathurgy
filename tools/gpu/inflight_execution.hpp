@@ -9,6 +9,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <string>
 #include <vector>
 
 namespace mathurgy::qualification {
@@ -26,7 +27,7 @@ void benchmark_inflight(Device& device, const std::filesystem::path& shaders, bo
     auto combine=device.create_pipeline(gpu::kernel::vector_combine_fp32,shaders);
     auto gemm=gpu::make_gemm_pipelines(device,shaders,fill);
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
-              << "operation,rows,cols,inner,variant,sample,device_bytes,host_result_bytes,copy_bytes,record_ms,submit_ms,wait_ms,wall_ms,host_read_ms\n";
+              << "operation,rows,cols,inner,variant,sample,device_bytes,host_result_bytes,copy_bytes,host_result_placement,record_ms,submit_ms,wait_ms,wall_ms,host_read_ms\n";
 
     for (bool matrix : {false,true}) for (unsigned rows : matrix ? std::array{128u,512u,1024u} :
                                                                   std::array{65536u,1048576u,8388608u}) {
@@ -60,6 +61,11 @@ void benchmark_inflight(Device& device, const std::filesystem::path& shaders, bo
             results.reserve(jobs);
             for (unsigned j=0;j<jobs;++j)
                 results.push_back(device.allocate(bytes,direct?memory::host_visible:memory::readback));
+            const auto native_placement = [&] {
+                if constexpr (requires { results.front().memory_type_index(); })
+                    return std::string("vk:") + std::to_string(results.front().memory_type_index());
+                else return std::string(direct ? "d3d12:write_back" : "d3d12:readback");
+            }();
             for (unsigned capacity : {1u,2u,4u}) {
                 const std::array scratch_sizes{bytes,bytes};
                 gpu::workspace_pool pool(device,capacity,[&] {return device.allocate_group(scratch_sizes);});
@@ -140,6 +146,7 @@ void benchmark_inflight(Device& device, const std::filesystem::path& shaders, bo
                         std::cout << (matrix?"matrix_chain":"vector_chain") << (direct?"_direct":"")
                                   << ',' << rows << ',' << cols << ',' << jobs << ',' << capacity << ',' << sample-1
                                   << ',' << (3+2*capacity)*bytes << ',' << jobs*bytes << ',' << (direct?0:jobs*bytes)
+                                  << ',' << native_placement
                                   << ',' << ms(recording) << ',' << ms(submitting) << ',' << ms(waiting)
                                   << ',' << ms(completed-start) << ',' << ms(host_read) << '\n';
                 }

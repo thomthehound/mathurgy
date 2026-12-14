@@ -517,7 +517,7 @@ def summarize_provisioned(stdout, directory, name):
     return groups
 
 
-INFLIGHT_FIELDS = "operation,rows,cols,inner,variant,sample,device_bytes,host_result_bytes,copy_bytes,record_ms,submit_ms,wait_ms,wall_ms,host_read_ms".split(",")
+INFLIGHT_FIELDS = "operation,rows,cols,inner,variant,sample,device_bytes,host_result_bytes,copy_bytes,host_result_placement,record_ms,submit_ms,wait_ms,wall_ms,host_read_ms".split(",")
 INFLIGHT_CASES = {
     (op, n, n if op == "matrix_chain" else 1, 8, capacity)
     for op, extents in (("vector_chain", (65536, 1048576, 8388608)),
@@ -544,17 +544,26 @@ def read_inflight(stdout, cases=INFLIGHT_CASES):
         key = (row["operation"], *(int(row[f]) for f in INFLIGHT_FIELDS[1:5]))
         sample = int(row["sample"])
         sizes = tuple(int(row[f]) for f in INFLIGHT_FIELDS[6:9])
-        times = tuple(float(row[f]) for f in INFLIGHT_FIELDS[9:])
+        placement = row["host_result_placement"]
+        direct = key[0].endswith("_direct")
+        if placement.startswith("vk:"):
+            if not 0 <= int(placement[3:]) < 32:
+                raise ValueError("invalid Vulkan memory type")
+        elif placement != ("d3d12:write_back" if direct else "d3d12:readback"):
+            raise ValueError("invalid host result placement")
+        times = tuple(float(row[f]) for f in INFLIGHT_FIELDS[10:])
         size = key[1]*key[2]*4
         if (key not in cases or not 0 <= sample < SAMPLES
-                or sizes != ((3+2*key[4])*size, 8*size, 0 if key[0].endswith("_direct") else 8*size)
+                or sizes != ((3+2*key[4])*size, 8*size, 0 if direct else 8*size)
                 or not all(math.isfinite(v) and v >= 0 for v in times)
                 or times[3] <= 0 or sum(times[:3]) > times[3]+1e-8):
             raise ValueError("invalid in-flight sample")
         samples = groups.setdefault(key, {})
         if sample in samples:
             raise ValueError("duplicate in-flight sample")
-        samples[sample] = (*sizes, *times)
+        if any(v[3] != placement for v in samples.values()):
+            raise ValueError("inconsistent in-flight placement")
+        samples[sample] = (*sizes, placement, *times)
     if set(groups) != cases or any(len(s) != SAMPLES for s in groups.values()):
         raise ValueError("incomplete in-flight matrix")
     return groups, data
@@ -563,7 +572,7 @@ def read_inflight(stdout, cases=INFLIGHT_CASES):
 def summarize_inflight(stdout, directory, name, cases):
     groups, data = read_inflight(stdout, cases)
     (directory / (name + ".csv")).write_text("\n".join(data) + "\n", encoding="utf-8")
-    summarize_phase_runs(directory, name, [groups], INFLIGHT_FIELDS, 3)
+    summarize_phase_runs(directory, name, [groups], INFLIGHT_FIELDS, 4)
     return groups
 
 
@@ -704,7 +713,7 @@ def main():
                 elif provisioned:
                     summarize_phase_runs(directory, backend, runs, PROVISION_FIELDS, 4)
                 elif inflight:
-                    summarize_phase_runs(directory, backend, runs, INFLIGHT_FIELDS, 3)
+                    summarize_phase_runs(directory, backend, runs, INFLIGHT_FIELDS, 4)
                 else:
                     summarize_runs(directory, backend, runs, matrix)
     manifest["complete"] = True
