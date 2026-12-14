@@ -97,9 +97,17 @@ void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
             device.begin();
             gpu::copy(device,hz.view(),dy.view());
             gpu::copy(device,hx.view(),dz.view());
-            transform(dx.matrix(a,start),dy.matrix(b,start),fft_direction::forward,normalization);
-            transform(dy.matrix(b,start),dz.matrix(a,start),fft_direction::inverse,inverse_normalization);
-            gpu::copy(device,dy.view(),ry.view()); gpu::copy(device,dz.view(),rz.view());
+            if (staged && normalization==fft_normalization::unitary) {
+                transform(dz.matrix(a,start),dz.matrix(a,start),fft_direction::forward,normalization);
+                transform(dz.matrix(a,start),dz.matrix(a,start),fft_direction::inverse,inverse_normalization);
+                gpu::copy(device,dz.view(),rz.view());
+                transform(dx.matrix(a,start),dy.matrix(b,start),fft_direction::forward,normalization);
+            } else {
+                transform(dx.matrix(a,start),dy.matrix(b,start),fft_direction::forward,normalization);
+                transform(dy.matrix(b,start),dz.matrix(a,start),fft_direction::inverse,inverse_normalization);
+                gpu::copy(device,dz.view(),rz.view());
+            }
+            gpu::copy(device,dy.view(),ry.view());
             device.submit();
             std::vector<complex32> spectrum(seed.size()), roundtrip(input.size());
             ry.read(spectrum); rz.read(roundtrip);
