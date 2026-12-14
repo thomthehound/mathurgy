@@ -16,6 +16,10 @@ cmake --build build-work-graph --config Release --target mathurgy-work-graph
 
 An unsupported adapter, state-object creation failure, or numerical mismatch fails qualification. The experiment builds independently of Slang, the production GPU runtimes and the common shader profile.
 
+## Physical capability
+
+On the Radeon 8060S, driver 32.0.32029.2010 (26.11.2), Windows build 26300, inbox runtime 10.0.26100.10068: the host and shader compiled, but the D3D12 work-graph tier was unsupported. The Vulkan driver did not advertise shader enqueue. Native graph execution remains unqualified on this adapter; ordinary compute qualification is independent.
+
 ## Extension to numerical execution
 
 A reusable execution contract must describe the task domain, disjoint writes, dependency completion and bounded continuation. Graph-private payloads and backing memory remain native execution storage; matrix representation and numerical accuracy remain independent.

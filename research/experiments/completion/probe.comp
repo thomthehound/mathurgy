@@ -1,0 +1,35 @@
+#version 460
+#extension GL_KHR_memory_scope_semantics : require
+#pragma use_vulkan_memory_model
+layout(local_size_x=128) in;
+layout(set=0,binding=0,std430) readonly buffer Values { uint values[]; };
+layout(set=0,binding=1,std430) devicecoherent buffer Completion { uint completed[]; };
+layout(push_constant) uniform Parameters { uint count, groups, unused0, unused1; };
+shared uint partial[128];
+
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint i = gl_WorkGroupID.x*256+lane;
+    uint sum = 0;
+    if (i < count) sum = values[i];
+    if (i+128 < count) sum += values[i+128];
+    partial[lane] = sum;
+    barrier();
+    for (uint stride=64; stride>0; stride>>=1)
+    {
+        if (lane < stride) partial[lane] += partial[lane+stride];
+        barrier();
+    }
+    if (lane != 0) return;
+    completed[2+gl_WorkGroupID.x] = partial[0];
+    // Device-coherent accesses publish directly to the shader domain.
+    // The RMW chain orders those publications before the final gather.
+    uint previous = atomicAdd(completed[0],1u,gl_ScopeDevice,gl_StorageSemanticsBuffer,
+        gl_SemanticsAcquireRelease);
+    if (previous+1 != groups) return;
+    uint total = 0;
+    for (uint g=0; g<groups; ++g) total += completed[2+g];
+    completed[1] = total;
+    atomicStore(completed[0],0u,gl_ScopeDevice,gl_StorageSemanticsBuffer,gl_SemanticsRelaxed);
+}

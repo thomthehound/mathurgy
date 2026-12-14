@@ -28,6 +28,7 @@
 #include "csr_transpose_cases.hpp"
 #include "run_cases.hpp"
 #include "indirect_cases.hpp"
+#include "completion_cases.hpp"
 #include "reduce_by_key_cases.hpp"
 #include "energy_cases.hpp"
 
@@ -35,6 +36,12 @@ int main(int argc, char** argv) {
     using namespace mathurgy;
     using namespace mathurgy::qualification;
     try {
+        if (argc == 4 && std::string_view(argv[1]) == "--completion") {
+            d3d12::device device(adapter_index(argv[3]));
+            auto probe = device.create_pipeline(read_shader(std::filesystem::path(argv[2]) / "completion_probe.dxil"), {1,1});
+            qualify_completion(device, probe);
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--list") {
             d3d12::list_adapters();
             return 0;

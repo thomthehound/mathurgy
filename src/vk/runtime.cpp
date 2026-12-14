@@ -317,7 +317,8 @@ struct device::implementation {
         vkDestroyDevice(device, nullptr);
     }
 
-    void initialize(unsigned index, unsigned in_flight, matrix_arithmetic matrix, wide_arithmetic requested) {
+    void initialize(unsigned index, unsigned in_flight, matrix_arithmetic matrix, wide_arithmetic requested,
+                    shader_memory memory_model) {
         wide = requested;
         cooperative = matrix != matrix_arithmetic::none;
         if (!in_flight) throw std::invalid_argument("invalid recording context count");
@@ -398,8 +399,21 @@ struct device::implementation {
             subgroup_min = limits13.minSubgroupSize;
             subgroup_max = limits13.maxSubgroupSize;
         }
-        info.pNext = core_push ? static_cast<const void*>(&enabled14) : &enabled13;
-        if (core_push) enabled14.pNext = &enabled13;
+        if (memory_model == shader_memory::device_scope) {
+            VkPhysicalDeviceVulkan12Features available12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+            VkPhysicalDeviceFeatures2 available{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            available.pNext = &available12;
+            vkGetPhysicalDeviceFeatures2(adapter, &available);
+            if (!available12.vulkanMemoryModel || !available12.vulkanMemoryModelDeviceScope)
+                throw std::runtime_error("device-scope shader memory model unavailable");
+            enabled12.vulkanMemoryModel = VK_TRUE;
+            enabled12.vulkanMemoryModelDeviceScope = VK_TRUE;
+        }
+        enabled12.pNext = &enabled13;
+        void* shader_features = memory_model == shader_memory::device_scope ?
+            static_cast<void*>(&enabled12) : &enabled13;
+        info.pNext = core_push ? static_cast<const void*>(&enabled14) : shader_features;
+        if (core_push) enabled14.pNext = shader_features;
         VkPhysicalDeviceCooperativeMatrixFeaturesKHR enabled_matrix{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
         if (cooperative) {
             const bool fp16 = matrix == matrix_arithmetic::fp16;
@@ -588,9 +602,10 @@ void report_capabilities(unsigned index) {
                   << ", saturating " << c.saturatingAccumulation << '\n';
 }
 
-device::device(unsigned adapter, unsigned in_flight, matrix_arithmetic matrix, wide_arithmetic wide)
+device::device(unsigned adapter, unsigned in_flight, matrix_arithmetic matrix, wide_arithmetic wide,
+               shader_memory memory_model)
     : impl(std::make_unique<implementation>()) {
-    impl->initialize(adapter, in_flight, matrix, wide);
+    impl->initialize(adapter, in_flight, matrix, wide, memory_model);
 }
 device::~device() = default;
 

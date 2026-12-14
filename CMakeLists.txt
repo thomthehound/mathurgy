@@ -44,6 +44,10 @@ option(MATHURGY_D3D12 "Build the native D3D12 library" ${MATHURGY_GPU_QUALIFICAT
 option(MATHURGY_VK "Build the native Vulkan library" ${MATHURGY_GPU_QUALIFICATION})
 option(MATHURGY_COOPERATIVE_MATRIX_QUALIFICATION "Build optional Vulkan matrix shaders and qualification controls" OFF)
 option(MATHURGY_WORK_GRAPH_QUALIFICATION "Build the native D3D12 work-graph experiment" OFF)
+option(MATHURGY_COMPLETION_QUALIFICATION "Build cross-workgroup completion probes" OFF)
+if(MATHURGY_COMPLETION_QUALIFICATION AND NOT MATHURGY_GPU_QUALIFICATION)
+    message(FATAL_ERROR "Completion probes require GPU qualification")
+endif()
 set(MATHURGY_DXIL_PROFILE "sm_6_6" CACHE STRING "Shader profile for the common D3D12 kernels")
 set_property(CACHE MATHURGY_DXIL_PROFILE PROPERTY STRINGS sm_6_4 sm_6_6)
 if(MATHURGY_D3D12 AND NOT MATHURGY_DXIL_PROFILE MATCHES "^sm_6_[46]$")
@@ -314,6 +318,30 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
             endif()
         endif()
     endforeach()
+    if(MATHURGY_COMPLETION_QUALIFICATION)
+        set(completion_source "${CMAKE_CURRENT_SOURCE_DIR}/research/experiments/completion")
+        if(MATHURGY_D3D12)
+            find_program(DXC_EXECUTABLE NAMES dxc REQUIRED)
+            set(completion_dxil "${shader_dir}/completion_probe.dxil")
+            add_custom_command(OUTPUT "${completion_dxil}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
+                COMMAND "${DXC_EXECUTABLE}" -T cs_6_4 -E main -Fo "${completion_dxil}" "${completion_source}/probe.hlsl"
+                DEPENDS "${completion_source}/probe.hlsl" VERBATIM)
+            list(APPEND dxil_outputs "${completion_dxil}")
+        endif()
+        if(MATHURGY_VK)
+            find_program(GLSLANG_EXECUTABLE NAMES glslangValidator glslang REQUIRED)
+            find_program(SPIRV_VAL_EXECUTABLE NAMES spirv-val REQUIRED)
+            set(completion_spirv "${shader_dir}/completion_probe.spv")
+            add_custom_command(OUTPUT "${completion_spirv}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
+                COMMAND "${GLSLANG_EXECUTABLE}" -V --target-env vulkan1.3
+                        "${completion_source}/probe.comp" -o "${completion_spirv}"
+                COMMAND "${SPIRV_VAL_EXECUTABLE}" --target-env vulkan1.3 "${completion_spirv}"
+                DEPENDS "${completion_source}/probe.comp" VERBATIM)
+            list(APPEND spirv_outputs "${completion_spirv}")
+        endif()
+    endif()
     if(MATHURGY_COOPERATIVE_MATRIX_QUALIFICATION)
         foreach(matrix_shader IN LISTS matrix_kernels)
             set(matrix_source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${matrix_shader}.slang")

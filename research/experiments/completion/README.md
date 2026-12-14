@@ -1,0 +1,20 @@
+# Nonblocking cross-workgroup completion
+
+Each workgroup publishes one disjoint partial and advances a shared arrival counter. The last arrival gathers the partials, publishes the total and resets the counter for the next dispatch. Other groups finish without waiting. The counter is initialized once and successive dispatches must be ordered by the native runtime.
+
+The DXIL implementation uses globally coherent storage, device memory barriers and an interlocked arrival. SPIR-V uses the Vulkan memory model, device-coherent storage and device-scope acquire-release atomic RMW operations. The publication protocol must be established separately for each backend; an atomic increment without publication ordering is insufficient. Every Vulkan producer publishes directly to the shader domain and the final reader acquires from that same domain; no multi-domain availability or visibility chain is required. The reset is ordered against the next use by the inter-dispatch dependency.
+
+The probe retains all partials and verifies every one, the exact modulo-uint32 total, the reset counter and an untouched guard across eight consecutive uses of each allocation. Extents range from one value to 1,048,579 values (4,097 groups). The final gather is deliberately serial for qualification of the memory contract, not a throughput schedule.
+
+A completion join can combine a global reduction with a scalar continuation decision in the producer dispatch. It cannot launch a new ordinary compute grid. After qualification, measure a parallel final gather and fused numerical controllers before integrating the mechanism into production solvers. No inter-workgroup spin or residency assumption is permitted.
+
+Build from a Windows x64 developer shell with Slang, DXC and the Vulkan SDK:
+
+```powershell
+cmake -S . -B build-completion -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DMATHURGY_GPU_QUALIFICATION=ON -DMATHURGY_COMPLETION_QUALIFICATION=ON
+cmake --build build-completion --target mathurgy-qualify-d3d12 mathurgy-qualify-vk
+& .\build-completion\mathurgy-qualify-d3d12.exe --completion .\build-completion\shaders 0
+& .\build-completion\mathurgy-qualify-vk.exe --completion .\build-completion\shaders 0
+```
+
+Vulkan explicitly requires device-scope shader memory model features for this mode. Common kernels retain their existing requirements. Neither probe is installed with the production shader catalog.

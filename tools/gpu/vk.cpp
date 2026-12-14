@@ -27,6 +27,7 @@
 #include "csr_transpose_cases.hpp"
 #include "run_cases.hpp"
 #include "indirect_cases.hpp"
+#include "completion_cases.hpp"
 #include "reduce_by_key_cases.hpp"
 #include "energy_cases.hpp"
 #include "matrix_cases.hpp"
@@ -38,6 +39,12 @@ int main(int argc, char** argv) {
     using namespace mathurgy;
     using namespace mathurgy::qualification;
     try {
+        if (argc == 4 && std::string_view(argv[1]) == "--completion") {
+            vk::device device(adapter_index(argv[3]), 1, vk::matrix_arithmetic::none, {}, vk::shader_memory::device_scope);
+            auto probe = device.create_pipeline(read_shader(std::filesystem::path(argv[2]) / "completion_probe.spv"), {1,1});
+            qualify_completion(device, probe);
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--list") {
             vk::list_adapters();
             return 0;
