@@ -14,6 +14,20 @@ CRT is a host comparison of mathematical algorithms; Python timing does not pred
 
 Keep platform and timing output in a local evidence directory. Record the compiler and runtime versions, installed driver, power profile and device architecture with each run. Repeat on AIE2 and AIE2P independently. No host substitution is supported.
 
+## Resident GPU dot benchmarks
+
+From a configured Release build on Windows:
+
+```powershell
+foreach ($api in @("d3d12", "vk")) {
+    & ".\build-gpu\Release\mathurgy-qualify-$api.exe" --bench-dot build-gpu/shaders 0 |
+        Tee-Object "build-gpu/dot-$api.csv"
+    if ($LASTEXITCODE -ne 0) { throw "$api dot benchmark failed" }
+}
+```
+
+Identical finite dyadic inputs across FP16, BF16 and FP32 permit an exact independent integer reference. The common inputs use full BF16 significands; concentrated and spread exponents exercise band contention. Error reporting uses a binary64 reference approximation, while exact comparison and rounding use the independent integer reference. Ordinary FP32 accumulation, retained exact accumulation and exact accumulation followed by resident FP32 rounding are separate measurements, not equivalent numerical contracts. Each case has three warmup and seven measured submissions. GPU timestamps bracket the complete resident operation; wall time includes command recording, submission and completion. Allocation, upload, output poisoning, readback and verification are outside both timings. Each result is checked, including retained exact values converted to binary80 without rounding. Output contains adapter identification followed by CSV rows. Compare raw samples, median, and input product throughput; do not interpret the latter as hardware floating-point instruction throughput.
+
 ## Numerical studies
 
 ```sh
