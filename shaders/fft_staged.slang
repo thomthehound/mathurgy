@@ -13,6 +13,20 @@
 
 #include "fft_butterfly.slangh"
 
+#ifdef MATHURGY_FFT_SECOND
+float2 fft_root(uint index, uint length, uint conjugate_root)
+{
+    // Cross-factor twiddles span the full circle.
+    uint half_length=length/2;
+    bool negate=index>=half_length;
+    float2 w=roots[negate?index-half_length:index];
+    if (negate) w=-w;
+    w.y=asfloat(asuint(w.y)^conjugate_root);
+    return w;
+}
+
+#endif
+
 [shader("compute")]
 [numthreads(128,1,1)]
 void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
@@ -23,7 +37,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
 #else
     uint local_length=second_factor;
 #endif
-    uint stages=firstbithigh(local_length);
+    uint stages=uint(firstbithigh(local_length));
     for (uint i=lane.x;i<local_length;i+=128)
     {
 #ifdef MATHURGY_FFT_SECOND

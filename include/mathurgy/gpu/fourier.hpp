@@ -51,8 +51,9 @@ inline row_major_layout fft_staged_workspace(const radix2_fft_plan& plan, std::s
     return {batches,plan.length()};
 }
 
-// Two native dispatches. Scratch, input and output allocations are distinct.
-// Coefficients are shared with fft_local; the caller retains all storage.
+// Two native dispatches. Scratch is distinct from input, output and roots;
+// output may reuse input storage after the first pass. Native exclusive-write
+// binding rules apply to each pass. The caller retains all storage.
 template<class Device, class Pipeline, class Buffer>
 void fft_staged(Device& device, Pipeline& first, Pipeline& second,
                 const radix2_fft_plan& plan, buffer_view<complex32,Buffer> coefficients,
@@ -72,6 +73,7 @@ void fft_staged(Device& device, Pipeline& first, Pipeline& second,
     validate_matrix_indexing(scratch);
     const auto batches=static_cast<std::uint32_t>(a.rows);
     const auto sign=direction==fft_direction::inverse?0x80000000u:0u;
+    const auto scale=std::bit_cast<std::uint32_t>(plan.scale(normalization));
     const buffer_range<Buffer> first_reads[]{input.bytes(),coefficients.bytes()}, first_writes[]{scratch.bytes()};
     device.dispatch(first,{f.first,batches},first_reads,first_writes,
                     {n,f.first,f.second,static_cast<std::uint32_t>(a.row_stride),
@@ -79,7 +81,7 @@ void fft_staged(Device& device, Pipeline& first, Pipeline& second,
     const buffer_range<Buffer> second_reads[]{scratch.bytes(),coefficients.bytes()}, second_writes[]{output.bytes()};
     device.dispatch(second,{f.second,batches},second_reads,second_writes,
                     {n,f.first,f.second,n,static_cast<std::uint32_t>(b.row_stride),sign,
-                     std::bit_cast<std::uint32_t>(plan.scale(normalization)),0});
+                     scale,0});
 }
 
 }
