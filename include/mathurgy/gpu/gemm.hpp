@@ -78,11 +78,13 @@ void gemm(Device& device, gemm_pipelines<Pipeline>& pipelines, matrix_view<float
 }
 
 // y = op(A)*x, using the ordinary FP32 dot-product contract. No
-// materialized transpose, temporary matrix or intermediate result.
+// materialized transpose, temporary matrix or intermediate result. Indirect
+// packets select the full row grid (fill grid for zero inner) or zero X groups.
 template<class Device, class Pipeline, class Buffer>
 void gemv(Device& device, Pipeline& pipeline, Pipeline& fill,
           matrix_view<float, Buffer> a, buffer_view<float, Buffer> x,
-          buffer_view<float, Buffer> y, matrix_op op = matrix_op::none) {
+          buffer_view<float, Buffer> y, matrix_op op = matrix_op::none,
+          Buffer* arguments = nullptr) {
     const auto l = a.layout();
     const bool transpose = op == matrix_op::transpose;
     const auto rows = transpose ? l.cols : l.rows;
@@ -92,15 +94,16 @@ void gemv(Device& device, Pipeline& pipeline, Pipeline& fill,
         throw std::invalid_argument("invalid GEMV extent");
     if (!rows) return;
     if (!inner) {
-        fill32(device, fill, y, 0.f);
+        fill32(device, fill, y, 0.f, arguments);
         return;
     }
     validate_matrix_indexing(a);
     const auto pitch = static_cast<std::uint32_t>(l.row_stride);
     const buffer_range<Buffer> reads[]{a.bytes(), x.bytes()}, writes[]{y.bytes()};
-    device.dispatch(pipeline, {static_cast<std::uint32_t>(rows)}, reads, writes,
-                    {0, static_cast<std::uint32_t>(inner), transpose ? 1u : pitch,
-                     transpose ? pitch : 1u});
+    const constants params{0, static_cast<std::uint32_t>(inner), transpose ? 1u : pitch,
+                           transpose ? pitch : 1u};
+    if (arguments) device.dispatch_indirect(pipeline, *arguments, reads, writes, params);
+    else device.dispatch(pipeline, {static_cast<std::uint32_t>(rows)}, reads, writes, params);
 }
 
 template<class Device, class Pipeline, class Buffer>

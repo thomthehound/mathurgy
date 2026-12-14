@@ -41,7 +41,8 @@ void qualify_diagonal_algebra(Device& device, const std::filesystem::path& shade
             indices.push_back(i); values.push_back(d/2);
             offsets[i+1] = static_cast<std::uint32_t>(indices.size());
         }
-        auto ha=upload(a), hv=upload(v), ho=upload(offsets), hi=upload(indices), hc=upload(values);
+        auto ha=upload(a), hv=upload(v), hc=upload(values);
+        auto ho=upload(offsets), hi=upload(indices);
         auto da=gpu::allocate<float>(device,a.size(),memory::device);
         auto diag=gpu::allocate<float>(device,v.size(),memory::device),
              csrdiag=gpu::allocate<float>(device,v.size(),memory::device),

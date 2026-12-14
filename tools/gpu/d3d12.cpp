@@ -124,7 +124,7 @@ int main(int argc, char** argv) {
         auto gather = device.create_pipeline(gpu::kernel::gather_uint, shaders);
         auto offsets_kernel = device.create_pipeline(gpu::kernel::csr_offsets, shaders);
         auto cg = gpu::make_cg_pipelines(device, shaders, fill);
-        auto& spmv = cg.spmv;
+        auto spmv = device.create_pipeline(gpu::kernel::csr_spmv, shaders);
         qualify_sparse(device, iota, network, rank, scan, scan_add, scatter, offsets_kernel, gather, spmv, fill);
         auto segmented_scan = device.create_pipeline(gpu::kernel::segmented_scan_uint, shaders);
         auto run_heads = device.create_pipeline(gpu::kernel::run_heads_uint, shaders);
@@ -192,7 +192,8 @@ int main(int argc, char** argv) {
         auto resident_combine = device.create_pipeline(gpu::kernel::vector_combine_resident_fp32, shaders);
         auto resident_update = device.create_pipeline(gpu::kernel::vector_update_resident_fp32, shaders);
         qualify_vector(device, combine, update, resident_combine, resident_update, fp32_dot, fp32_reduce, fill);
-        qualify_cg(device, cg);
+        qualify_cg(device, cg, spmv, gemv);
+        qualify_pcg(device, shaders, cg, spmv, gemv);
         qualify_graph(device, contraction, affine, activation, residual, mean);
         auto rms = device.create_pipeline(gpu::kernel::masked_rms, shaders);
         auto rms_final = device.create_pipeline(gpu::kernel::masked_rms_final, shaders);

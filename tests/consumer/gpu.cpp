@@ -32,6 +32,7 @@ int main(int argc, char** argv) {
         auto fill = device.create_pipeline(gpu::kernel::fill32, argv[1]);
         auto gemm = gpu::make_gemm_pipelines(device, argv[1], fill);
         auto cg = gpu::make_cg_pipelines(device, argv[1], fill);
+        auto spmv = device.create_pipeline(gpu::kernel::csr_spmv, argv[1]);
         auto segmented = gpu::make_segmented_sum_pipelines(device, argv[1], fill);
         constexpr gpu::dimensions d{17, 33, 19};
         constexpr unsigned a_pitch = d.inner + 3;
@@ -204,7 +205,7 @@ int main(int argc, char** argv) {
         auto rs = device.allocate(sizeof(iteration_state), memory::readback);
         const gpu::csr_view matrix(n, o.view(start, n + 1), c.view(start, n), v.view(start, n));
         const auto rhs_view = r.view(start, n);
-        gpu::conjugate_gradient solver(device, cg, matrix, 0.f, dx.view(start, n));
+        gpu::conjugate_gradient solver(device, cg, spmv, matrix, 0.f, dx.view(start, n));
         device.begin();
         gpu::copy(device, ho.view(), o.view()); gpu::copy(device, hc.view(), c.view());
         gpu::copy(device, hv.view(), v.view()); gpu::copy(device, hr.view(), r.view());
@@ -213,7 +214,7 @@ int main(int argc, char** argv) {
         for (unsigned i = 0; i < 3; ++i) solver.record_step();
         solver.record_residual_sq(rhs_view, total.view());
         gpu::copy(device, dx.view(), rx.view());
-        device.copy(solver.status_buffer(), rs);
+        device.copy(solver.status_view().bytes(), gpu::buffer_range(rs));
         gpu::copy(device, total.view(), read_total.view());
         device.submit();
         std::array<iteration_state, 1> state{};

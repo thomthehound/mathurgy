@@ -150,7 +150,8 @@ For sparse computation, a CSR view combines typed row offsets, column indices an
 ```cpp
 mathurgy::gpu::csr_view a(cols, offsets, columns, values);
 auto kernels = mathurgy::gpu::make_cg_pipelines(device, shader_directory, fill);
-mathurgy::gpu::conjugate_gradient solver(device, kernels, a, tolerance_squared, x);
+auto spmv = device.create_pipeline(mathurgy::gpu::kernel::csr_spmv, shader_directory);
+mathurgy::gpu::conjugate_gradient solver(device, kernels, spmv, a, tolerance_squared, x);
 
 device.begin();
 solver.record_init(b);
@@ -160,7 +161,7 @@ solver.record_residual_sq(b, norm_squared);
 device.submit();
 ```
 
-The collection owns its native pipelines; multiple solvers and other operations can share them. The caller retains the collection, buffers and solver through completion. See the installed consumer fixture for upload, readback and convergence checks.
+The collection owns the recurrence pipelines; multiple solvers and other operations can share them. Dense matrices use a pitched matrix view and the `gemv_fp32` pipeline instead. Optional Jacobi preconditioning borrows a resident positive inverse diagonal and the `vector_multiply_fp32` and `pcg_control` pipelines. The caller retains the collection, borrowed pipelines, buffers and solver through completion. See the installed consumer fixture for upload, readback and convergence checks.
 
 ## Physical GPU qualification
 

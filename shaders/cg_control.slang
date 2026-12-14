@@ -1,8 +1,16 @@
 [[vk::binding(0, 0)]] StructuredBuffer<float> scalar_value : register(t0);
+#ifdef MATHURGY_PRECONDITIONED
+[[vk::binding(1, 0)]] StructuredBuffer<float> rho_value : register(t1);
+[[vk::binding(2, 0)]] RWStructuredBuffer<uint> state : register(u0);
+[[vk::binding(3, 0)]] RWStructuredBuffer<uint> row_args : register(u1);
+[[vk::binding(4, 0)]] RWStructuredBuffer<uint> tile_args : register(u2);
+[[vk::binding(5, 0)]] RWStructuredBuffer<uint> scalar_args : register(u3);
+#else
 [[vk::binding(1, 0)]] RWStructuredBuffer<uint> state : register(u0);
 [[vk::binding(2, 0)]] RWStructuredBuffer<uint> row_args : register(u1);
 [[vk::binding(3, 0)]] RWStructuredBuffer<uint> tile_args : register(u2);
 [[vk::binding(4, 0)]] RWStructuredBuffer<uint> scalar_args : register(u3);
+#endif
 [[vk::push_constant]] cbuffer Parameters
 {
     uint phase;
@@ -10,7 +18,8 @@
     uint rows, tiles;
 };
 
-// State words: status, completed iterations, squared residual, coefficient.
+// Public state: status, completed iterations, squared residual, coefficient.
+// Preconditioned execution retains r^T z in the following private word.
 bool nonnegative_finite(float value)
 {
     return asuint(value) < 0x7f800000u || asuint(value) == 0x80000000u;
@@ -25,9 +34,19 @@ void advance()
         state[1] = 0;
         state[2] = asuint(value);
         state[3] = 0;
+#ifdef MATHURGY_PRECONDITIONED
+        float rho = rho_value[0];
+        if (state[0] == 0 && (!nonnegative_finite(rho) || rho <= 0.0f))
+            state[0] = 2;
+        state[4] = asuint(rho);
+#endif
         return;
     }
+#ifdef MATHURGY_PRECONDITIONED
+    float rho = asfloat(state[4]);
+#else
     float rho = asfloat(state[2]);
+#endif
     if (phase == 1)
     {
         // A positive curvature is required before modifying the solution.
@@ -59,7 +78,18 @@ void advance()
         state[0] = 1;
         return;
     }
+#ifdef MATHURGY_PRECONDITIONED
+    float next_rho = rho_value[0];
+    if (!nonnegative_finite(next_rho) || next_rho <= 0.0f)
+    {
+        state[0] = 2;
+        return;
+    }
+    state[4] = asuint(next_rho);
+    float beta = next_rho / rho;
+#else
     float beta = value / rho;
+#endif
     if (!nonnegative_finite(beta) || beta <= 0.0f)
     {
         state[0] = 2;
