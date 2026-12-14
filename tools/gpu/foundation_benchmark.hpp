@@ -552,21 +552,39 @@ void benchmark_real_fourier(Device& device, const std::filesystem::path& shaders
     run(524287,1,{0,0},{0,0},true);
 }
 
+inline constexpr fourier_grid_case nd_fourier_cases[]{
+    {1,16,32,1},{1,16,32,64},{1,60,125,1},{1,60,125,8},
+    {1,256,256,1},{1,256,256,8},{1,1000,1024,1},
+    {8,12,15,1},{8,12,15,8},{32,40,60,1},{32,40,60,8},
+    {64,64,64,1},{64,64,64,4},{96,100,120,1},{96,100,120,2},{128,128,128,1}
+};
+
 template<class Device>
 void benchmark_nd_fourier(Device& device, const std::filesystem::path& shaders) {
-    constexpr fourier_grid_case cases[]{
-        {1,16,32,1},{1,16,32,64},{1,60,125,1},{1,60,125,8},
-        {1,256,256,1},{1,256,256,8},{1,1000,1024,1},
-        {8,12,15,1},{8,12,15,8},{32,40,60,1},{32,40,60,8},
-        {64,64,64,1},{64,64,64,4},{96,100,120,1},{96,100,120,2},{128,128,128,1}
-    };
     const auto run=[&](std::string_view op,fourier_grid_case grid,unsigned schedule,unsigned direction,
                        auto prepare,auto record,auto verify) {
         foundation_samples(device,op,grid.nz,grid.ny,grid.nx,8*grid.batches+4*direction+schedule,
                            prepare,record,verify);
     };
-    exercise_fourier_nd<complex32>(device,shaders,cases,run);
-    exercise_fourier_nd<float>(device,shaders,cases,run);
+    exercise_fourier_nd<complex32>(device,shaders,nd_fourier_cases,run);
+    exercise_fourier_nd<float>(device,shaders,nd_fourier_cases,run);
+}
+
+template<class Device>
+void benchmark_periodic_poisson(Device& device,const std::filesystem::path& shaders) {
+    constexpr double periods[]{2.0,3.5,7.0};
+    constexpr unsigned schedules[]{0,1,2,3};
+    for (const auto grid:nd_fourier_cases) {
+        const unsigned lengths[]{grid.nx,grid.ny,grid.nz};
+        const unsigned rank=grid.nz==1?2:3;
+        exercise_periodic_poisson(device,shaders,std::span(lengths).first(rank),
+            std::span(periods).first(rank),std::span(schedules).first(grid.nz==1?2:4),grid.batches,
+            [&](unsigned schedule,auto prepare_source,auto prepare,auto record,auto verify) {
+                prepare_source(0);
+                foundation_samples(device,"periodic_poisson",grid.nz,grid.ny,grid.nx,
+                    4*grid.batches+schedule,prepare,record,verify);
+            });
+    }
 }
 
 template<class Device>
@@ -1575,7 +1593,7 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
 }
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,23> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier",
+    constexpr std::array<std::string_view,24> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
         "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
@@ -1588,6 +1606,8 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         benchmark_real_fourier(device,shaders);
     } else if (suite == "nd-fourier") {
         benchmark_nd_fourier(device,shaders);
+    } else if (suite == "poisson") {
+        benchmark_periodic_poisson(device,shaders);
     } else if (suite == "complex") {
         benchmark_complex(device,shaders);
     } else if (suite == "campaign") {

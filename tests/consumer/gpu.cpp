@@ -5,6 +5,8 @@
 #endif
 #include <mathurgy/gpu/gemm.hpp>
 #include <mathurgy/gpu/complex.hpp>
+#include <mathurgy/gpu/spectral.hpp>
+#include <cmath>
 #include <mathurgy/gpu/significand_gemm.hpp>
 #include <mathurgy/gpu/storage.hpp>
 #include <mathurgy/gpu/conjugate_gradient.hpp>
@@ -141,6 +143,49 @@ int main(int argc, char** argv) {
                 throw std::runtime_error("installed complex contraction composition mismatch");
         }
         std::cout << "Installed GPU consumer: dependent complex batch, Hermitian product and adjoint passed\n";
+        {
+            // On periods 2*pi, cos(x)*cos(y) has eigenvalue 2.
+            const std::array<gpu::fft_grid_axis,1> axes{{{4,gpu::fft_axis_access::transposed}}};
+            const gpu::fft_grid_plan<real_fft_plan> grid(real_fft_plan(4),axes,1);
+            const std::array<double,2> periods{2*std::numbers::pi,2*std::numbers::pi};
+            const std::array<float,16> solution{1,0,-1,0, 0,0,0,0, -1,0,1,0, 0,0,0,0};
+            std::array<float,16> source{};
+            for (std::size_t i=0;i<source.size();++i) source[i]=3.f+2.f*solution[i];
+            auto hs=upload(source), hd=upload(gpu::periodic_poisson_diagonal(grid,periods));
+            auto hr=upload(grid.contiguous_plan().coefficients());
+            auto ds=gpu::allocate<float>(device,source.size(),memory::device);
+            auto du=gpu::allocate<float>(device,solution.size(),memory::device);
+            auto dd=gpu::allocate<float>(device,grid.spectrum_elements_per_grid(),memory::device);
+            auto dr=gpu::allocate<complex32>(device,4,memory::device);
+            auto spectrum=gpu::allocate<complex32>(device,grid.spectrum_layout().span_size(),memory::device);
+            auto w0=gpu::allocate<complex32>(device,grid.workspace_elements(),memory::device);
+            auto w1=gpu::allocate<complex32>(device,grid.workspace_elements(),memory::device);
+            auto out=gpu::allocate<float>(device,solution.size(),memory::readback);
+            const std::array coeff{dr.view(),dr.view()};
+            const std::array workspace{w0.view(),w1.view()};
+            auto forward=device.create_pipeline(gpu::kernel::fft_real_forward,argv[1]);
+            auto inverse=device.create_pipeline(gpu::kernel::fft_real_inverse,argv[1]);
+            auto rows=device.create_pipeline(gpu::kernel::fft_mixed,argv[1]);
+            auto columns=device.create_pipeline(gpu::kernel::fft_mixed_columns,argv[1]);
+            auto transpose=device.create_pipeline(gpu::kernel::matrix_transpose_64,argv[1]);
+            auto diagonal=device.create_pipeline(gpu::kernel::spectral_diagonal,argv[1]);
+            device.begin();
+            gpu::copy(device,hs.view(),ds.view()); gpu::copy(device,hd.view(),dd.view());
+            gpu::copy(device,hr.view(),dr.view());
+            gpu::fft_grid<fft_direction::forward>(device,forward,rows,columns,transpose,grid,coeff,
+                ds.matrix(grid.signal_layout()),spectrum.matrix(grid.spectrum_layout()),workspace,fft_normalization::none);
+            gpu::apply_spectral_diagonal(device,diagonal,grid,dd.view(),spectrum.matrix(grid.spectrum_layout()));
+            gpu::fft_grid<fft_direction::inverse>(device,inverse,rows,columns,transpose,grid,coeff,
+                spectrum.matrix(grid.spectrum_layout()),du.matrix(grid.signal_layout()),workspace,fft_normalization::by_length);
+            gpu::copy(device,du.view(),out.view());
+            device.submit();
+            std::array<float,16> actual{};
+            out.read(actual);
+            for (std::size_t i=0;i<actual.size();++i)
+                if (!std::isfinite(actual[i]) || std::abs(actual[i]-solution[i])>2e-5f)
+                    throw std::runtime_error("installed periodic Poisson mismatch");
+            std::cout << "Installed GPU consumer: resident periodic Poisson passed\n";
+        }
 
         // Full-width signed significands and explicit resident exact results.
         const auto qualify_significands = [&]<unsigned Bits, class T, class R>(T maximum, R positive, R negative) {

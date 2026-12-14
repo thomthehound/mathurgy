@@ -305,6 +305,10 @@ nd_fourier_cases = foundation_cases("nd-fourier")
 if len(nd_fourier_cases) != 200 or nd_fourier_cases & (fourier_cases | real_fourier_cases | foundation_cases("campaign")):
     raise AssertionError("multidimensional Fourier benchmark matrix mismatch")
 
+poisson_cases = foundation_cases("poisson")
+if len(poisson_cases) != 50 or poisson_cases & (nd_fourier_cases | foundation_cases("campaign")):
+    raise AssertionError("periodic Poisson benchmark matrix mismatch")
+
 complex_cases = foundation_cases("complex")
 if len(complex_cases) != 54 or complex_cases & foundation_cases("campaign"):
     raise AssertionError("complex benchmark matrix mismatch")

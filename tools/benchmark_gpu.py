@@ -181,6 +181,13 @@ ND_FOURIER_CASES = {
     for schedule in range(2 if nz == 1 else 4)
 }
 
+# Match the real forward grid matrix, timing a complete solve.
+POISSON_CASES = {
+    ("periodic_poisson", nz, ny, nx, 4*(variant//8)+variant%4)
+    for op,nz,ny,nx,variant in ND_FOURIER_CASES
+    if op == "nd_fft_real" and variant%8 < 4
+}
+
 COMPLEX_CASES = {
     (op, n, 1, 0, variant)
     for n in (1024, 65536, 1048576, 8388608)
@@ -298,6 +305,7 @@ FOUNDATION_SUITES = {
     "fourier": {case[0] for case in FOURIER_CASES},
     "real-fourier": {case[0] for case in REAL_FOURIER_CASES},
     "nd-fourier": {case[0] for case in ND_FOURIER_CASES},
+    "poisson": {case[0] for case in POISSON_CASES},
     "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
@@ -316,7 +324,7 @@ FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in
 def foundation_cases(suite):
     if suite in COMPLETION_CASES:
         return COMPLETION_CASES[suite]
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES | ND_FOURIER_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES | ND_FOURIER_CASES | POISSON_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 

@@ -332,3 +332,13 @@ or canonical spectrum conversion is required. Qualification uses
 anisotropic domains, mixed signed frequencies, Nyquist modes, a
 constant-only source, and successive distinct sources with the same
 prepared diagonal.
+
+The `poisson` suite uses the same grid shapes, batch counts and
+permutation choices as the real multidimensional Fourier campaign.
+Variant is `4*batches + schedule`. Timing includes the forward FFT,
+in-place diagonal multiplication and inverse FFT in one submission;
+source upload, diagonal preparation, guard seeding and readback
+verification are excluded. The independent manufactured solution uses
+bounded wave numbers at larger extents to avoid a changing source
+dynamic range dominating the FP32 error contract. Small qualification
+cases retain Nyquist modes and repeated distinct sources.
