@@ -408,24 +408,30 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         }
     }
 
-    if (suite == "all" || suite == "gemm") for (auto d : {gpu::dimensions{32,32,32},gpu::dimensions{128,128,128},
-                   gpu::dimensions{512,512,512},gpu::dimensions{1024,1024,1024},
-                   gpu::dimensions{64,1024,128}}) {
-        const auto m=d.rows,n=d.cols,k=d.inner;
-        std::vector<float> a(std::size_t(m)*k),b(std::size_t(k)*n),expected(std::size_t(m)*n);
-        int contraction=0;
-        for (unsigned i=0;i<k;++i) contraction+=(int(i%5)-2)*(int(i%3)+1);
-        for (unsigned r=0;r<m;++r) for (unsigned i=0;i<k;++i)
-            a[r*k+i]=float((int(r%7)-3)*(int(i%5)-2));
-        for (unsigned i=0;i<k;++i) for (unsigned c=0;c<n;++c)
-            b[i*n+c]=float((int(c%9)-4)*(int(i%3)+1));
-        for (unsigned r=0;r<m;++r) for (unsigned c=0;c<n;++c)
-            expected[r*n+c]=float((int(r%7)-3)*(int(c%9)-4)*contraction);
-        auto da=foundation_upload(device,a),db=foundation_upload(device,b);
-        auto dc=gpu::allocate<float>(device,expected.size(),memory::device);
-        foundation_exact(device,fill,"gemm",m,n,k,0,dc,expected,[&] {
-            gpu::gemm(device,gemm,da.matrix({m,k}),db.matrix({k,n}),dc.matrix({m,n}));
-        });
+    if (suite == "all" || suite == "gemm") {
+        auto blocked = gpu::make_gemm_pipelines<64>(device,shaders,fill);
+        for (auto d : {gpu::dimensions{32,32,32},gpu::dimensions{128,128,128},
+                       gpu::dimensions{512,512,512},gpu::dimensions{1024,1024,1024},
+                       gpu::dimensions{64,1024,128}}) {
+            const auto m=d.rows,n=d.cols,k=d.inner;
+            std::vector<float> a(std::size_t(m)*k),b(std::size_t(k)*n),expected(std::size_t(m)*n);
+            int contraction=0;
+            for (unsigned i=0;i<k;++i) contraction+=(int(i%5)-2)*(int(i%3)+1);
+            for (unsigned r=0;r<m;++r) for (unsigned i=0;i<k;++i)
+                a[r*k+i]=float((int(r%7)-3)*(int(i%5)-2));
+            for (unsigned i=0;i<k;++i) for (unsigned c=0;c<n;++c)
+                b[i*n+c]=float((int(c%9)-4)*(int(i%3)+1));
+            for (unsigned r=0;r<m;++r) for (unsigned c=0;c<n;++c)
+                expected[r*n+c]=float((int(r%7)-3)*(int(c%9)-4)*contraction);
+            auto da=foundation_upload(device,a),db=foundation_upload(device,b);
+            auto dc=gpu::allocate<float>(device,expected.size(),memory::device);
+            foundation_exact(device,fill,"gemm",m,n,k,0,dc,expected,[&] {
+                if (m >= 512 && n >= 512)
+                    gpu::gemm(device,blocked,da.matrix({m,k}),db.matrix({k,n}),dc.matrix({m,n}));
+                else
+                    gpu::gemm(device,gemm,da.matrix({m,k}),db.matrix({k,n}),dc.matrix({m,n}));
+            });
+        }
     }
 
     if (suite == "all" || suite == "gemv") for (auto d : {gpu::dimensions{32,128,0},gpu::dimensions{256,4096,0},

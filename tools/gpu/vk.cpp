@@ -226,6 +226,9 @@ int main(int argc, char** argv) {
         qualify_device(device, contraction, norm);
         qualify_views(device, gemm, fp32_reduce, fp32_dot);
         qualify_strided_gemm(device, gemm);
+        auto blocked_gemm = gpu::make_gemm_pipelines<64>(device, shaders, fill);
+        qualify_views(device, blocked_gemm, fp32_reduce, fp32_dot);
+        qualify_strided_gemm(device, blocked_gemm);
         qualify_empty_matrices(device, gemm, spmv);
         qualify_large_fill(device, fill);
         auto matrix_copy = device.create_pipeline(gpu::kernel::matrix_copy_32, shaders);

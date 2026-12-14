@@ -167,7 +167,7 @@ auto c = mathurgy::gpu::matrix<float>(c_buffer, {m, n});
 mathurgy::gpu::gemm(device, contraction, a, b, c);
 ```
 
-Pass `gpu::matrix_op::transpose` for either input operation to consume its transposed orientation without a copy. The destination remains row-major.
+Pass `gpu::matrix_op::transpose` for either input operation to consume its transposed orientation without a copy. The destination remains row-major. Select `make_gemm_pipelines<64>` for the larger output-tile schedule; the default is 32. Both schedules accept the same layouts and FP32 contract.
 
 Segmented sums consume typed values, uint32 offsets and output views. Offsets are relative to the logical values and the producer guarantees valid monotone boundaries. The output extent determines the segment count.
 

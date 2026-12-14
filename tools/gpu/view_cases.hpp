@@ -7,10 +7,10 @@
 
 namespace mathurgy::qualification {
 
-template<class Device, class Pipeline>
-void qualify_views(Device& device, gpu::gemm_pipelines<Pipeline>& contraction, Pipeline& reduce, Pipeline& dot) {
+template<class Device, class Pipeline, unsigned Tile>
+void qualify_views(Device& device, gpu::gemm_pipelines<Pipeline, Tile>& contraction, Pipeline& reduce, Pipeline& dot) {
     using gpu::memory;
-    constexpr gpu::dimensions d{17, 33, 19};
+    constexpr gpu::dimensions d = Tile == 64 ? gpu::dimensions{65, 67, 33} : gpu::dimensions{17, 33, 19};
     const auto align = device.storage_alignment() / sizeof(float);
     const auto round = [&](std::size_t n) { return (n + align - 1) / align * align; };
     const auto a_start = align, b_start = round(a_start + d.rows * d.inner);
@@ -94,8 +94,8 @@ void qualify_views(Device& device, gpu::gemm_pipelines<Pipeline>& contraction, P
     std::cout << "Resident typed views: partial copies, shared input allocation, dependent GEMM/sum/dot, exact guards\n";
 }
 
-template<class Device, class Pipeline>
-void qualify_strided_gemm(Device& device, gpu::gemm_pipelines<Pipeline>& kernels) {
+template<class Device, class Pipeline, unsigned Tile>
+void qualify_strided_gemm(Device& device, gpu::gemm_pipelines<Pipeline, Tile>& kernels) {
     using gpu::memory;
     using gpu::matrix_op;
     const auto start = device.storage_alignment() / sizeof(float);
@@ -106,7 +106,8 @@ void qualify_strided_gemm(Device& device, gpu::gemm_pipelines<Pipeline>& kernels
         buffer.write(bytes);
         return buffer;
     };
-    for (const auto d : {gpu::dimensions{1,1,1}, gpu::dimensions{17,33,19}, gpu::dimensions{35,21,97}})
+    for (const auto d : {gpu::dimensions{1,1,1}, gpu::dimensions{17,33,19},
+                         gpu::dimensions{35,21,97}, gpu::dimensions{65,67,33}})
         for (bool ta : {false, true})
             for (bool tb : {false, true}) {
                 const row_major_layout al{ta ? d.inner : d.rows, ta ? d.rows : d.inner,
@@ -166,7 +167,7 @@ void qualify_strided_gemm(Device& device, gpu::gemm_pipelines<Pipeline>& kernels
                 if (observed_a != a || observed_b != b || c != expected)
                     throw std::runtime_error("strided GEMM or guard mismatch");
             }
-    std::cout << "Pitched GEMM: 12 exact contractions, all input orientations and guards passed\n";
+    std::cout << "Pitched GEMM (" << Tile << "): 16 exact contractions, all input orientations and guards passed\n";
 }
 
 template<class Device, class Pipeline>

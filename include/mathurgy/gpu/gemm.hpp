@@ -26,16 +26,21 @@ void validate_gemm(dimensions d, unsigned tile, const Buffer& a, const Buffer& b
         throw std::invalid_argument("invalid contraction dimensions");
 }
 
-template<class Pipeline>
+template<class Pipeline, unsigned Tile = 32>
 struct gemm_pipelines {
+    static_assert(Tile == 32 || Tile == 64);
     Pipeline compact, strided;
     Pipeline& fill;
 };
 
-template<class Device, class Pipeline>
+template<unsigned Tile = 32, class Device, class Pipeline>
 auto make_gemm_pipelines(Device& device, const std::filesystem::path& shaders, Pipeline& fill) {
-    return gemm_pipelines{device.create_pipeline(kernel::gemm, shaders),
-                          device.create_pipeline(kernel::gemm_strided, shaders), fill};
+    constexpr auto compact = Tile == 64 ? kernel::gemm_blocked : kernel::gemm;
+    constexpr auto strided = Tile == 64 ? kernel::gemm_blocked_strided : kernel::gemm_strided;
+    static_assert(specification(compact).dxil_tile == Tile && specification(compact).spirv_tile == Tile &&
+                  specification(strided).dxil_tile == Tile && specification(strided).spirv_tile == Tile);
+    return gemm_pipelines<Pipeline, Tile>{device.create_pipeline(compact, shaders),
+                                          device.create_pipeline(strided, shaders), fill};
 }
 
 enum class matrix_op { none, transpose };
@@ -43,8 +48,9 @@ enum class matrix_op { none, transpose };
 // C = op(A)*op(B), directly over row-major physical storage. Transposition
 // changes indexing, not storage. Compact untransposed operands select the
 // compact kernel; other layouts use the same tiled algorithm with strides.
-template<class Device, class Pipeline, class Buffer>
-void gemm(Device& device, gemm_pipelines<Pipeline>& pipelines, matrix_view<float, Buffer> a,
+// The pipeline collection fixes the output tile geometry at creation.
+template<class Device, class Pipeline, unsigned Tile, class Buffer>
+void gemm(Device& device, gemm_pipelines<Pipeline, Tile>& pipelines, matrix_view<float, Buffer> a,
           matrix_view<float, Buffer> b, matrix_view<float, Buffer> c,
           matrix_op op_a = matrix_op::none, matrix_op op_b = matrix_op::none) {
     const auto al = a.layout(), bl = b.layout(), cl = c.layout();
@@ -61,12 +67,12 @@ void gemm(Device& device, gemm_pipelines<Pipeline>& pipelines, matrix_view<float
     }
     const dimensions d{static_cast<std::uint32_t>(m), static_cast<std::uint32_t>(n),
                        static_cast<std::uint32_t>(k)};
-    if (!valid_dispatch(d, Device::gemm_tile))
+    if (!valid_dispatch(d, Tile))
         throw std::invalid_argument("invalid GEMM dispatch extent");
     validate_matrix_indexing(a); validate_matrix_indexing(b); validate_matrix_indexing(c);
     const buffer_range<Buffer> reads[]{a.bytes(), b.bytes()}, writes[]{c.bytes()};
-    const groups grid{(d.cols + Device::gemm_tile - 1) / Device::gemm_tile,
-                      (d.rows + Device::gemm_tile - 1) / Device::gemm_tile};
+    const groups grid{(d.cols + Tile - 1) / Tile,
+                      (d.rows + Tile - 1) / Tile};
     if (!ta && !tb && al.row_stride == al.cols && bl.row_stride == bl.cols && cl.row_stride == cl.cols)
         device.dispatch(pipelines.compact, grid, reads, writes, {d.rows, d.cols, d.inner, 0});
     else {
