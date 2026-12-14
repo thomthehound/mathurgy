@@ -87,19 +87,24 @@ void benchmark_dot_format(Device& device, Pipeline& round, ExactPipelines& exact
             gpu::copy(device, hb.view(), b.view());
             device.submit();
 
-            for (unsigned mode = 0; mode < 3; ++mode) {
-                const char* method = mode == 0 ? "ordinary" : mode == 1 ? "exact" : "exact_round";
-                for (unsigned sample = 0; sample < 10; ++sample) {
+            constexpr const char* methods[]{"ordinary", "exact", "exact_round", "round_only"};
+            // Rotate method order to distribute short-term clock and cache effects.
+            for (unsigned sample = 0; sample < 4; ++sample) {
+                for (unsigned slot = 0; slot < 4; ++slot) {
+                    const unsigned mode = (slot + sample) % 4;
+                    const char* method = methods[mode];
                     device.begin();
                     if (mode != 1) gpu::copy(device, seed.view(), total.view());
                     if (mode != 0) gpu::copy(device, exact_seed.view(), retained.view());
+                    if (mode == 3)
+                        exact_workspace.record(exact, a.view(), b.view(), retained.view());
                     device.submit();
                     const auto start = clock::now();
                     device.begin(true);
                     if (mode == 0) ordinary(ordinary_workspace, a.view(), b.view(), total.view());
                     else {
-                        exact_workspace.record(exact, a.view(), b.view(), retained.view());
-                        if (mode == 2) gpu::round_fp32(device, round, retained.view(), total.view());
+                        if (mode != 3) exact_workspace.record(exact, a.view(), b.view(), retained.view());
+                        if (mode >= 2) gpu::round_fp32(device, round, retained.view(), total.view());
                     }
                     device.submit();
                     const double wall = std::chrono::duration<double, std::milli>(clock::now() - start).count();
@@ -126,9 +131,9 @@ void benchmark_dot_format(Device& device, Pipeline& round, ExactPipelines& exact
                             std::bit_cast<std::uint32_t>(actual[0]) != rounded)
                             throw std::runtime_error("dot benchmark result mismatch");
                     }
-                    if (sample >= 3)
+                    if (sample != 0)
                         std::cout << "dot," << name << ',' << n << ',' << (spread ? "spread" : "concentrated")
-                                  << ',' << method << ',' << sample - 3 << ',' << gpu_ms << ',' << wall
+                                  << ',' << method << ',' << sample - 1 << ',' << gpu_ms << ',' << wall
                                   << ',' << error << ',' << reference << ',' << magnitude << '\n';
                 }
             }
