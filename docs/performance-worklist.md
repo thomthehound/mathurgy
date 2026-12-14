@@ -2,27 +2,23 @@
 
 Complete the native numerical execution foundation before expanding the operator families. The [foundation performance evidence](../research/experiments/results/gpu-foundation.md) defines the measured starting point; the [architecture](architecture.md) defines the contracts. This is a temporary closeout list. Remove completed items and delete the list at milestone completion.
 
-## 1. Execution architecture and bounded performance work
+## Final acceptance
 
-- Review actual consumer paths for allocation and view lifetimes, placement and mapping, alignment, descriptor/binding costs, dependency tracking, async submission and workspace retirement. Provision persistent resources, numerical scratch and in-flight workspaces once for a bounded workload; separate provisioning and steady-state recording. Compare grouped native allocation with independent native buffers and reuse of provisioned storage in actual numerical compositions. Verify no native allocation, implicit transfer or wait enters repeated recording. Dynamic capacity growth belongs at explicit provisioning boundaries. Keep the existing explicit owner/borrower model; fix concrete defects and eliminate redundant work rather than introduce a general allocator, scheduler or graph abstraction.
-- The provisioned, in-flight, placement, fusion and bandwidth studies establish memory-flow tradeoffs on the qualified adapter. Retain their measured mechanisms. Larger streaming operators achieve 210–247 GB/s of logical operand throughput except fill; no end-to-end deficiency attributable to fill is established. Repeat medium-size vector cases in the final campaign; timing variability remains unresolved. Address material reproducible regressions or demonstrated high-cost memory/dependency bottlenecks, not isolated peak-bandwidth targets.
-- Review common mathematical types and public interfaces for unnecessary GPU-specific assumptions, inconsistent naming or ownership. Preserve native execution boundaries and explicit arithmetic/representation choices. No speculative common IR or unimplemented backend interface.
-
-## 2. Final acceptance
-
-- Complete a subtractive review of the cumulative changes: every retained kernel, schedule, allocation, synchronization operation, wrapper and test must have a concrete contract or measured purpose. Preserve independently qualified research paths with a stated reason for retention.
-- Run core and installed-package consumer tests, shader/build qualification and both native physical numerical/asynchronous suites. Run the cumulative foundation campaign and the prepared sparse, batched solver and new indexed-reduction/lifecycle measurements on both APIs. Add focused evidence for changed execution paths. Preserve numerical and lifetime qualification; report unsupported capabilities and unmeasured hardware explicitly.
-- Compare the original 107 cases with matched historical evidence; compare competing schedules within current runs. Retain medians, sample ranges, completed iterations, numerical checks and timing boundaries. Resolve material reproducible regressions attributable to this milestone; document unresolved timing variability rather than inventing causes or changing qualification.
-- Update current contracts and durable performance evidence. Record genuinely outstanding research separately; remove completed worklist and avoid retaining alternate implementations solely for hypothetical future use.
+- Complete cumulative source review and core, installed-package consumer, shader/build, native physical numerical and asynchronous qualification on both APIs. Preserve the independently qualified optional completion schedules. Report unsupported native execution and unmeasured hardware explicitly.
+- Run the cumulative foundation campaign (250 configurations per API) against the original 107 matched cases. Run prepared sparse (120), batched solver (18), indexed reduction (360), solver closeout (46) and sparse lifecycle (102) suites on both APIs. Use five independent processes per case; retain the existing provisioning, in-flight, placement, fusion and bandwidth evidence where the execution path is unchanged.
+- Review process medians and ranges, completed iterations, numerical checks and timing boundaries. Resolve material reproducible regressions attributable to this milestone. The earlier radix and medium-size vector timing variability is unresolved; write-only fill has no demonstrated end-to-end deficiency.
+- Update durable contracts and results, consolidate the completed evidence, and remove this worklist at milestone completion. Do not introduce new numerical families or speculative execution mechanisms.
 
 ```powershell
 python tools/benchmark_gpu.py --experiment foundation --suite campaign --backend both --runs 5 --baseline "build-evidence/<baseline-directory>"
 python tools/benchmark_gpu.py --experiment foundation --suite prepared-sparse --backend both --runs 5
 python tools/benchmark_gpu.py --experiment foundation --suite batched-solvers --backend both --runs 5
 python tools/benchmark_gpu.py --experiment foundation --suite indexed-reductions --backend both --runs 5
+python tools/benchmark_gpu.py --experiment foundation --suite solver-closeout --backend both --runs 5
+python tools/benchmark_gpu.py --experiment sparse-lifecycle --backend both --runs 5
 ```
 
-The existing campaign measures 250 configurations per API after numerical and asynchronous qualification; the prepared sparse and batched solver suites add 120 and 18 configurations. Extend the measurement matrix only for concrete closeout changes. The baseline directory must contain a successful manifest, raw CSVs and matching capability reports. Use independent process medians and ranges; neither speedup nor a fixed iteration budget establishes equal numerical accuracy.
+The baseline directory must contain a successful manifest, raw CSVs and matching capability reports. Use independent process medians and ranges; neither speedup nor a fixed iteration budget establishes equal numerical accuracy.
 
 ## Subsequent scope
 
