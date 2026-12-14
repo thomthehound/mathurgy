@@ -221,6 +221,38 @@ public:
     auto status_view() { return view<iteration_state>(scratch[state_slot], 0, 1); }
 };
 
+// One-shot CSR CG/PCG for systems fitting one workgroup (1..256 rows).
+// Uses the same FP32 recurrence and breakdown contract as conjugate_gradient.
+// Initialization starts from the supplied solution; the device stops at
+// convergence, breakdown or budget. No recurrence workspace survives the
+// dispatch. A subsequent call starts a new recurrence, not a continuation.
+// Select cg_resident or pcg_resident explicitly; PCG borrows a positive
+// inverse diagonal. RHS, matrix and inverse may not alias writable storage.
+template<bool Preconditioned = false, class Device, class Pipeline, class Buffer>
+void record_csr_cg(Device& device, Pipeline& pipeline, csr_view<float, std::uint32_t, Buffer> matrix,
+                   buffer_view<float, Buffer> rhs, buffer_view<float, Buffer> solution,
+                   buffer_view<iteration_state, Buffer> status, float tolerance_squared,
+                   std::uint32_t budget, buffer_view<float, Buffer> inverse = {}) {
+    const auto n = matrix.rows();
+    if (!n || n > 256 || matrix.cols() != n || !matrix.nnz() || matrix.nnz() > 65535u*256 ||
+        rhs.size() != n || solution.size() != n || status.size() != 1 ||
+        inverse.size() != (Preconditioned ? n : 0) ||
+        !std::isfinite(tolerance_squared) || tolerance_squared < 0)
+        throw std::invalid_argument("invalid resident CSR CG extent or tolerance");
+    const constants params{static_cast<std::uint32_t>(n), budget,
+                           std::bit_cast<std::uint32_t>(tolerance_squared), 0};
+    const buffer_range<Buffer> writes[]{solution.bytes(),status.bytes()};
+    if constexpr (Preconditioned) {
+        const buffer_range<Buffer> reads[]{matrix.offsets().bytes(),matrix.indices().bytes(),
+            matrix.values().bytes(),rhs.bytes(),inverse.bytes()};
+        device.dispatch(pipeline,{1},reads,writes,params);
+    } else {
+        const buffer_range<Buffer> reads[]{matrix.offsets().bytes(),matrix.indices().bytes(),
+            matrix.values().bytes(),rhs.bytes()};
+        device.dispatch(pipeline,{1},reads,writes,params);
+    }
+}
+
 // Device and pipeline determine the solver type; buffer arguments need not
 // deduce the dependent allocation type.
 template<class Device, class Pipeline, class Matrix, class Buffer>

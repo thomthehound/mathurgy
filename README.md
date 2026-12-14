@@ -298,6 +298,8 @@ The `contraction-schedules` suite compares 32/64 GEMM tiles and direct/split col
 
 The `factor-schedules` suite compares 16- and 32-row Cholesky panels on identical matrices. Select the wider implementation with `make_cholesky_pipelines<32>`; the default is 16.
 
+The `resident-solvers` suite compares bounded one-dispatch CSR CG/PCG with the scalar multipass implementation for 64, 129 and 256 rows. `record_csr_cg` uses `cg_resident` (or `record_csr_cg<true>` with `pcg_resident` and a supplied inverse diagonal). Each call initializes from the supplied solution and stops at convergence, breakdown or the budget; it does not retain recurrence storage for continuation.
+
 The separate `iterative-phases` suite measures initialization, one active iteration and 32 terminal slots independently. Each phase validates the initial state, the first iteration against an independent reference, or exact preservation of terminal state and solution. The iteration field counts completed iterations in the measured interval. This suite is excluded from `all` to preserve baseline compatibility.
 
-Use `--suite campaign` for physical and asynchronous qualification followed by all 247 configurations. With `--baseline`, the original 107 configurations are compared against historical evidence; the remaining configurations retain raw timings and summaries for current-revision comparisons.
+Use `--suite campaign` for physical and asynchronous qualification followed by all 259 configurations. With `--baseline`, the original 107 configurations are compared against historical evidence; the remaining configurations retain raw timings and summaries for current-revision comparisons.

@@ -108,7 +108,7 @@ with TemporaryDirectory() as tmp:
     root = Path(tmp)
     cases = foundation_cases("campaign")
     parts = [foundation_cases(suite) for suite in CAMPAIGN_SUITES]
-    if len(cases) != 247 or len(cases) != sum(map(len, parts)) or cases != set.union(*parts):
+    if len(cases) != 259 or len(cases) != sum(map(len, parts)) or cases != set.union(*parts):
         raise AssertionError("incorrect campaign workload matrix")
     baseline = root / "baseline"
     baseline.mkdir()
@@ -126,7 +126,7 @@ with TemporaryDirectory() as tmp:
             for key in sorted(selected):
                 for sample in range(3):
                     writer.writerow((*key, sample, 0.01, 0.02, 0.03, 0.05,
-                                     int(key[0] in ("cg", "pcg", "cg_step", "pcg_step"))))
+                                     int(key[0] in ("cg", "pcg", "cg_step", "pcg_step", "cg_resident", "pcg_resident"))))
     groups, _ = read_foundation(root / "vk-run-1.csv", cases)
     compare_foundation(root, baseline, "vk", dict(manifest, suite="campaign"), [groups])
     with (root / "vk.comparison.csv").open(newline="", encoding="utf-8") as source:

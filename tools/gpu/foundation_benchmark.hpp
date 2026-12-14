@@ -83,13 +83,15 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
                        Pipeline& fill, Pipeline& spmv, Pipeline& gemv, std::string_view suite) {
     using gpu::memory;
     const bool phases = suite == "iterative-phases";
-    if (suite == "all" || suite == "iterative" || phases) {
+    const bool resident = suite == "resident-solvers";
+    if (suite == "all" || suite == "iterative" || phases || resident) {
         auto cg=gpu::make_cg_pipelines(device,shaders,fill);
         auto scalar=device.create_pipeline(gpu::kernel::csr_cg_scalar,shaders);
         auto init=device.create_pipeline(gpu::kernel::pcg_init,shaders);
         auto control=device.create_pipeline(gpu::kernel::pcg_control,shaders);
         auto update=device.create_pipeline(gpu::kernel::pcg_update,shaders);
-        for (unsigned n : {1024u,32768u,65535u}) {
+        const auto extents=resident ? std::array{64u,129u,256u} : std::array{1024u,32768u,65535u};
+        for (unsigned n : extents) {
             std::vector<float> expected(n),rhs(n),inverse(n),values;
             std::vector<std::uint32_t> offsets(n+1),columns;
             for (unsigned i=0;i<n;++i) expected[i]=float(int((i*17u+i/11u)%29)-14)/16.f;
@@ -128,15 +130,16 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
                         gpu::fill32(device,fill,x.view(),0.f);
                         device.submit();
                     };
-                    const auto observe=[&] {
+                    const auto observe_status=[&](auto status_view) {
                         device.begin();
                         gpu::copy(device,x.view(),rx.view());
-                        gpu::copy(device,solver.status_view(),rs.view());
+                        gpu::copy(device,status_view,rs.view());
                         device.submit();
                         std::array<iteration_state,1> state{};
                         rs.read(state); rx.read(actual);
                         return state[0];
                     };
+                    const auto observe=[&] { return observe_status(solver.status_view()); };
                     const auto verify_converged=[&](iteration_state state) {
                         double residual=0;
                         for (unsigned r=0;r<n;++r) {
@@ -156,6 +159,23 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
                     const auto steps=[&] {
                         for (unsigned step=0;step<32;++step) solver.record_step();
                     };
+                    if constexpr (std::is_same_v<decltype(matrix),std::remove_cv_t<decltype(csr)>>) {
+                        if (resident) {
+                            auto native=device.create_pipeline(pcg?gpu::kernel::pcg_resident:gpu::kernel::cg_resident,shaders);
+                            auto status=gpu::allocate<iteration_state>(device,1,memory::device);
+                            for (unsigned method : {0u,1u}) {
+                                foundation_samples(device,pcg?"pcg_resident":"cg_resident",n,n,32,method,reset,[&] {
+                                    if (!method) {
+                                        solver.record_init(b.view()); steps();
+                                    } else if (pcg)
+                                        gpu::record_csr_cg<true>(device,native,matrix,b.view(),x.view(),status.view(),
+                                            tolerance,32,inv.view());
+                                    else gpu::record_csr_cg(device,native,matrix,b.view(),x.view(),status.view(),tolerance,32);
+                                },[&] { return verify_converged(observe_status(method?status.view():solver.status_view())); });
+                            }
+                            continue;
+                        }
+                    }
                     if (!phases) {
                         foundation_samples(device,pcg?"pcg":"cg",n,n,32,variant,reset,[&] {
                             solver.record_init(b.view());
@@ -228,6 +248,7 @@ void benchmark_solvers(Device& device, const std::filesystem::path& shaders,
                 }
             };
             exercise(csr,scalar,gpu::csr_row_lanes::scalar,1);
+            if (resident) continue;
             exercise(csr,spmv,gpu::csr_row_lanes::eight,8);
             exercise(csr,spmv,gpu::csr_row_lanes::workgroup,128);
             if (n==1024) {
@@ -605,21 +626,21 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
             });
         }
     }
-    if (suite == "all" || suite == "iterative" || suite == "direct" || suite == "iterative-phases" || suite == "factor-schedules")
+    if (suite == "all" || suite == "iterative" || suite == "direct" || suite == "iterative-phases" || suite == "factor-schedules" || suite == "resident-solvers")
         benchmark_solvers(device,shaders,fill,spmv,gemv,suite);
 }
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,14> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse",
+    constexpr std::array<std::string_view,15> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
-        "contraction-schedules", "factor-schedules", "campaign"};
+        "contraction-schedules", "factor-schedules", "resident-solvers", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
               << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
     if (suite == "campaign") {
         for (std::string_view part : {"all", "iterative-phases", "sparse-irregular",
-                                     "segmented-schedules", "contraction-schedules", "factor-schedules"})
+                                     "segmented-schedules", "contraction-schedules", "factor-schedules", "resident-solvers"})
             benchmark_foundation_suite(device,shaders,part);
     } else benchmark_foundation_suite(device,shaders,suite);
 }

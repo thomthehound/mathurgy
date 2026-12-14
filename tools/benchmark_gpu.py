@@ -79,6 +79,11 @@ FACTOR_SCHEDULE_CASES = {
     ("cholesky_schedule", n, n, 0, width) for n in (64, 256, 1024) for width in (16, 32)
 }
 
+RESIDENT_SOLVER_CASES = {
+    (op, n, n, 32, variant) for op in ("cg_resident", "pcg_resident")
+    for n in (64, 129, 256) for variant in (0, 1)
+}
+
 FOUNDATION_SUITES = {
     "all": {case[0] for case in FOUNDATION_CASES},
     "vector": {"axpby", "dot"},
@@ -93,15 +98,16 @@ FOUNDATION_SUITES = {
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
     "direct": {"cholesky", "cholesky_solve"},
     "factor-schedules": {"cholesky_schedule"},
+    "resident-solvers": {"cg_resident", "pcg_resident"},
 }
 
 
-CAMPAIGN_SUITES = ("all", "iterative-phases", "sparse-irregular", "segmented-schedules", "contraction-schedules", "factor-schedules")
+CAMPAIGN_SUITES = ("all", "iterative-phases", "sparse-irregular", "segmented-schedules", "contraction-schedules", "factor-schedules", "resident-solvers")
 FOUNDATION_SUITES["campaign"] = set.union(*(FOUNDATION_SUITES[suite] for suite in CAMPAIGN_SUITES))
 
 
 def foundation_cases(suite):
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | FACTOR_SCHEDULE_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | FACTOR_SCHEDULE_CASES | RESIDENT_SOLVER_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 
@@ -229,7 +235,7 @@ def read_foundation(stdout, cases):
         iterations = int(row["iterations"])
         gpu, record, submit, wall = timings
         expected_iterations = (
-            1 <= iterations <= key[3] if key[0] in ("cg", "pcg")
+            1 <= iterations <= key[3] if key[0] in ("cg", "pcg", "cg_resident", "pcg_resident")
             else iterations == (1 if key[0] in ("cg_step", "pcg_step") else 0))
         if (key not in cases or not 0 <= sample < SAMPLES
                 or not all(map(math.isfinite, timings))
