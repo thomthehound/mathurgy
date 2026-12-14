@@ -61,6 +61,9 @@ class device {
     template<class Binding>
     void bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
                        std::span<const Binding> writes, const gpu::constants& constants);
+    template<class Binding>
+    void dispatch_indirect_impl(pipeline& kernel, buffer& arguments, std::span<const Binding> reads,
+                                std::span<const Binding> writes, const gpu::constants& constants);
 public:
     static constexpr unsigned gemm_tile = gpu::specification(gpu::kernel::gemm).spirv_tile;
     explicit device(unsigned adapter, unsigned in_flight = 1,
@@ -101,6 +104,9 @@ public:
     // Its producer guarantees each count is <= 65535. The packet may not alias bindings.
     void dispatch_indirect(pipeline& kernel, buffer& arguments, std::span<buffer* const> reads,
                            std::span<buffer* const> writes, const gpu::constants& constants);
+    void dispatch_indirect(pipeline& kernel, buffer& arguments,
+                           std::span<const gpu::buffer_range<buffer>> reads,
+                           std::span<const gpu::buffer_range<buffer>> writes, const gpu::constants& constants);
     // Publish device writes to host-visible storage after its last recorded write.
     // CPU access begins only after the publishing submission completes.
     void publish_host(buffer& storage);

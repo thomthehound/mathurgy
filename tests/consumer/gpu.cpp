@@ -65,7 +65,7 @@ int main(int argc, char** argv) {
             gpu::matrix<float>(da, {d.rows, d.inner}),
             gpu::matrix<float>(db, {d.inner, d.cols}),
             gpu::matrix<float>(dc, {d.rows, d.cols}));
-        sum.record(cg.reduce, dc, total);
+        sum.record(cg.reduce, gpu::view<float>(dc, 0, expected.size()), gpu::view<float>(total, 0, 1));
         device.copy(dc, read_matrix);
         device.copy(total, read_total);
         device.submit();

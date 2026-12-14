@@ -1,5 +1,6 @@
 #pragma once
 #include <mathurgy/gpu/indirect.hpp>
+#include <mathurgy/gpu/view.hpp>
 #include <stdexcept>
 #include <span>
 #include <optional>
@@ -15,17 +16,23 @@ namespace mathurgy::gpu {
 // An indirect packet must select the full grid or zero X groups.
 template<class Device, class Pipeline, class Buffer>
 void reduce_blocks_32(Device& device, Pipeline& pipeline, std::uint32_t count,
-                      std::uint32_t width, Buffer& input, Buffer& output, Buffer* arguments = nullptr) {
+                      std::uint32_t width, buffer_range<Buffer> input, buffer_range<Buffer> output,
+                      Buffer* arguments = nullptr) {
     if (!count || count > 65535u * 256 || !width || width > 65535u * 256)
         throw std::invalid_argument("invalid reduction extent");
     const auto blocks = (count - 1) / width + 1;
     if (blocks > 65535 || input.size() != std::size_t(count) * 4 ||
         output.size() != std::size_t(blocks) * 4)
         throw std::invalid_argument("invalid reduction buffers");
-    Buffer* reads[]{&input};
-    Buffer* writes[]{&output};
+    const buffer_range<Buffer> reads[]{input}, writes[]{output};
     if (arguments) device.dispatch_indirect(pipeline, *arguments, reads, writes, {count, width, 0, 0});
     else device.dispatch(pipeline, {blocks}, reads, writes, {count, width, 0, 0});
+}
+
+template<class Device, class Pipeline, class Buffer>
+void reduce_blocks_32(Device& device, Pipeline& pipeline, std::uint32_t count,
+                      std::uint32_t width, Buffer& input, Buffer& output, Buffer* arguments = nullptr) {
+    reduce_blocks_32(device, pipeline, count, width, buffer_range(input), buffer_range(output), arguments);
 }
 
 template<class Device>
@@ -35,19 +42,42 @@ class sum32 {
     std::uint32_t count;
     std::vector<buffer> levels;
 
+    using range = buffer_range<buffer>;
+
     template<class Pipeline>
-    void finish(Pipeline& reduce, buffer& input, std::uint32_t n,
-                std::size_t first_level, buffer& total, std::span<buffer* const> arguments = {}) {
-        auto* source = &input;
+    void finish(Pipeline& reduce, range source, std::uint32_t n,
+                std::size_t first_level, range total, std::span<buffer* const> arguments = {}) {
         for (std::size_t i = first_level; i < levels.size(); ++i) {
-            auto& level = levels[i];
-            reduce_blocks_32(device, reduce, n, 256, *source, level,
+            const range level(levels[i]);
+            reduce_blocks_32(device, reduce, n, 256, source, level,
                              arguments.empty() ? nullptr : arguments[i - first_level]);
             n = (n + 255) / 256;
-            source = &level;
+            source = level;
         }
-        reduce_blocks_32(device, reduce, n, 256, *source, total,
+        reduce_blocks_32(device, reduce, n, 256, source, total,
                          arguments.empty() ? nullptr : arguments.back());
+    }
+
+    template<class Pipeline>
+    void sum_ranges(Pipeline& reduce, range input, range total) {
+        if (input.size() != std::size_t(count) * 4 || total.size() != 4)
+            throw std::invalid_argument("invalid sum buffers");
+        finish(reduce, input, count, 0, total);
+    }
+
+    template<class Pipeline>
+    void dot_ranges(Pipeline& dot, Pipeline& reduce, range a, range b, range total,
+                    std::span<buffer* const> arguments) {
+        if (a.size() != std::size_t(count) * 4 || b.size() != a.size() || total.size() != 4 ||
+            (!arguments.empty() && arguments.size() != levels.size() + 1))
+            throw std::invalid_argument("invalid dot product buffers");
+        const auto tiles = (count + 255) / 256;
+        const auto destination = levels.empty() ? total : range(levels.front());
+        const range reads[]{a, b}, writes[]{destination};
+        if (arguments.empty()) device.dispatch(dot, {tiles}, reads, writes, {count, 256, 0, 0});
+        else device.dispatch_indirect(dot, *arguments.front(), reads, writes, {count, 256, 0, 0});
+        if (!levels.empty()) finish(reduce, destination, tiles, 1, total,
+                                   arguments.empty() ? arguments : arguments.subspan(1));
     }
 
 public:
@@ -60,7 +90,14 @@ public:
 
     template<class Pipeline>
     void record(Pipeline& reduce, buffer& input, buffer& total) {
-        finish(reduce, input, count, 0, total);
+        sum_ranges(reduce, range(input), range(total));
+    }
+
+    // The pipeline must match the representation: ordinary FP32 or modulo uint32.
+    template<class Pipeline, class T>
+        requires (std::is_same_v<T, float> || std::is_same_v<T, std::uint32_t>)
+    void record(Pipeline& reduce, buffer_view<T, buffer> input, buffer_view<T, buffer> total) {
+        sum_ranges(reduce, input.bytes(), total.bytes());
     }
 
     // FP32 dot products fuse the initial product with the first reduction level.
@@ -70,17 +107,14 @@ public:
     template<class Pipeline>
     void record_dot(Pipeline& dot, Pipeline& reduce, buffer& a, buffer& b, buffer& total,
                     std::span<buffer* const> arguments = {}) {
-        if (a.size() != std::size_t(count) * 4 || b.size() != a.size() || total.size() != 4 ||
-            (!arguments.empty() && arguments.size() != levels.size() + 1))
-            throw std::invalid_argument("invalid dot product buffers");
-        const auto tiles = (count + 255) / 256;
-        auto& destination = levels.empty() ? total : levels.front();
-        buffer* reads[]{&a, &b};
-        buffer* writes[]{&destination};
-        if (arguments.empty()) device.dispatch(dot, {tiles}, reads, writes, {count, 256, 0, 0});
-        else device.dispatch_indirect(dot, *arguments.front(), reads, writes, {count, 256, 0, 0});
-        if (!levels.empty()) finish(reduce, destination, tiles, 1, total,
-                                   arguments.empty() ? arguments : arguments.subspan(1));
+        dot_ranges(dot, reduce, range(a), range(b), range(total), arguments);
+    }
+
+    template<class Pipeline>
+    void record_dot(Pipeline& dot, Pipeline& reduce, buffer_view<float, buffer> a,
+                    buffer_view<float, buffer> b, buffer_view<float, buffer> total,
+                    std::span<buffer* const> arguments = {}) {
+        dot_ranges(dot, reduce, a.bytes(), b.bytes(), total.bytes(), arguments);
     }
 };
 

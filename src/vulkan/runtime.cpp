@@ -808,17 +808,33 @@ void device::dispatch(pipeline& kernel, gpu::groups groups,
     vkCmdDispatch(impl->active->commands, groups.x, groups.y, groups.z);
 }
 
-void device::dispatch_indirect(pipeline& kernel, buffer& arguments, std::span<buffer* const> reads,
-                               std::span<buffer* const> writes, const gpu::constants& constants) {
+template<class Binding>
+void device::dispatch_indirect_impl(pipeline& kernel, buffer& arguments, std::span<const Binding> reads,
+                                    std::span<const Binding> writes, const gpu::constants& constants) {
+    const auto aliases = [&](const Binding& b) {
+        if constexpr (std::is_same_v<Binding, buffer*>) return b == &arguments;
+        else return &b.allocation() == &arguments;
+    };
     auto& packet = *arguments.impl;
     if (packet.storage.device != impl->device || packet.usage != gpu::buffer_usage::indirect ||
-        std::find(reads.begin(), reads.end(), &arguments) != reads.end() ||
-        std::find(writes.begin(), writes.end(), &arguments) != writes.end())
+        std::any_of(reads.begin(), reads.end(), aliases) ||
+        std::any_of(writes.begin(), writes.end(), aliases))
         throw std::invalid_argument("invalid indirect dispatch arguments");
     bind_dispatch(kernel, reads, writes, constants);
     static_assert(sizeof(VkDispatchIndirectCommand) == sizeof(gpu::groups));
     packet.use(impl->active->commands, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
     vkCmdDispatchIndirect(impl->active->commands, packet.storage.handle, 0);
+}
+
+void device::dispatch_indirect(pipeline& kernel, buffer& arguments, std::span<buffer* const> reads,
+                               std::span<buffer* const> writes, const gpu::constants& constants) {
+    dispatch_indirect_impl(kernel, arguments, reads, writes, constants);
+}
+
+void device::dispatch_indirect(pipeline& kernel, buffer& arguments,
+                               std::span<const gpu::buffer_range<buffer>> reads,
+                               std::span<const gpu::buffer_range<buffer>> writes, const gpu::constants& constants) {
+    dispatch_indirect_impl(kernel, arguments, reads, writes, constants);
 }
 
 void device::publish_host(buffer& storage) {

@@ -1,20 +1,22 @@
 #pragma once
 #include "gemm_cases.hpp"
 #include <mathurgy/gpu/view.hpp>
+#include <mathurgy/gpu/reduction.hpp>
 
 namespace mathurgy::qualification {
 
 template<class Device, class Pipeline>
-void qualify_views(Device& device, Pipeline& contraction, Pipeline& reduce) {
+void qualify_views(Device& device, Pipeline& contraction, Pipeline& reduce, Pipeline& dot) {
     using gpu::memory;
-    constexpr gpu::dimensions d{3, 5, 7};
+    constexpr gpu::dimensions d{17, 33, 19};
     const auto align = device.storage_alignment() / sizeof(float);
     const auto round = [&](std::size_t n) { return (n + align - 1) / align * align; };
     const auto a_start = align, b_start = round(a_start + d.rows * d.inner);
     const auto total_start = round(b_start + d.inner * d.cols);
+    const auto dot_start = round(total_start + 1);
     const auto c_start = align;
     constexpr float poison = -12345.0f;
-    std::vector<float> input(total_start + align + 1, poison),
+    std::vector<float> input(dot_start + align + 1, poison),
                        output(c_start + d.rows * d.cols + align, poison);
     auto expected_input = input, expected_output = output;
     std::vector<float> a(d.rows * d.inner), b(d.inner * d.cols);
@@ -22,7 +24,7 @@ void qualify_views(Device& device, Pipeline& contraction, Pipeline& reduce) {
     for (unsigned i = 0; i < b.size(); ++i) b[i] = float(int(i % 11) - 5);
     std::copy(a.begin(), a.end(), expected_input.begin() + a_start);
     std::copy(b.begin(), b.end(), expected_input.begin() + b_start);
-    float sum = 0;
+    float sum = 0, squares = 0;
     for (unsigned row = 0; row < d.rows; ++row)
         for (unsigned col = 0; col < d.cols; ++col) {
             float value = 0;
@@ -30,8 +32,10 @@ void qualify_views(Device& device, Pipeline& contraction, Pipeline& reduce) {
                 value += a[row * d.inner + k] * b[k * d.cols + col];
             expected_output[c_start + row * d.cols + col] = value;
             sum += value;
+            squares += value * value;
         }
     expected_input[total_start] = sum;
+    expected_input[dot_start] = squares;
     const auto stage = [&](const auto& values) {
         auto bytes = std::as_bytes(std::span(values));
         auto buffer = device.allocate(bytes.size(), memory::upload);
@@ -49,6 +53,8 @@ void qualify_views(Device& device, Pipeline& contraction, Pipeline& reduce) {
     const auto bv = gpu::view<float>(arena, b_start, b.size());
     const auto cv = gpu::view<float>(result, 0, output.size()).subview(c_start, d.rows * d.cols);
     const auto total = gpu::view<float>(arena, total_start, 1);
+    const auto product = gpu::view<float>(arena, dot_start, 1);
+    gpu::sum32 reduction(device, d.rows * d.cols);
     const auto empty = av.subview(av.size(), 0);
 
     for (unsigned pass = 0; pass < 2; ++pass) {
@@ -61,9 +67,8 @@ void qualify_views(Device& device, Pipeline& contraction, Pipeline& reduce) {
             gpu::matrix<float>(arena, {d.rows, d.inner}, a_start),
             gpu::matrix<float>(arena, {d.inner, d.cols}, b_start),
             gpu::matrix<float>(result, {d.rows, d.cols}, c_start));
-        const auto reads = std::array{cv.bytes()};
-        const auto writes = std::array{total.bytes()};
-        device.dispatch(reduce, {1}, reads, writes, {d.rows * d.cols, 256, 0, 0});
+        reduction.record(reduce, cv, total);
+        reduction.record_dot(dot, reduce, cv, cv, product);
         device.copy(arena, ri); device.copy(result, ro);
         device.submit();
         ri.read(std::as_writable_bytes(std::span(input)));
@@ -90,6 +95,6 @@ void qualify_views(Device& device, Pipeline& contraction, Pipeline& reduce) {
               gpu::matrix<float>(arena, {d.rows, d.inner, d.inner + 1}, a_start), mb, mc); }
     catch (const std::invalid_argument&) { rejected = true; }
     if (!rejected) throw std::runtime_error("pitched GEMM input accepted");
-    std::cout << "Resident typed views: partial copies, shared input allocation, dependent GEMM/reduction, exact guards\n";
+    std::cout << "Resident typed views: partial copies, shared input allocation, dependent GEMM/sum/dot, exact guards\n";
 }
 }

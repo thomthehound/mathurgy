@@ -29,6 +29,14 @@ API usability is a design requirement alongside numerical correctness and perfor
 - Make common operations simple to invoke and compose without forcing consumers to manage unrelated infrastructure. Preserve explicit placement, workspace, precision and scheduling control for advanced use.
 - Avoid redundant parameters, aliases, wrappers and hidden allocation, transfer, synchronization or representation conversion. Document numerical contracts and use small, runnable consumer examples.
 
+## Target boundaries
+
+Numerical contracts, logical shapes and representations belong to the common numerical layer. GPU launch geometry, storage bindings, shader formats and recording are execution-specific facilities. SPIR-V and DXIL are outputs of the current GPU implementations, not a common numerical IR or a required input to future accelerators. An accelerator may lower directly to native instructions, object code and configuration data, with a distinct execution and memory model.
+
+Use `mathurgy::core` as the library component for common numerical facilities (shared C++ types reside in `mathurgy`), `mathurgy::gpu` for shared GPU execution facilities, and the native API namespaces for their implementations. The existing `mathurgy::aie` namespace is reserved for the AI Engine family; AIE2 and AIE2P are architecture selections within it. Reserve `mathurgy::cpu` for native CPU execution. Use architecture or execution API names for additional target namespaces, not names of intermediate formats. Namespace reservations do not imply available implementations or package components.
+
+A compact matrix is one layout, not the universal operand contract. Direct pitched and transposed contraction, reductions over logical subranges, and typed sparse operands must remain expressible without mandatory packing or densification. Packing and format conversion are explicit operations whose costs enter implementation selection.
+
 ## Research and engineering
 
 - Investigate representation transformations, residue and limb arithmetic, block-scaled formats, floating expansions, mixed-precision refinement, accurate reductions and certified elementary functions.

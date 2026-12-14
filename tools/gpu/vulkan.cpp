@@ -128,7 +128,7 @@ int main(int argc, char** argv) {
         auto residual = device.create_pipeline(gpu::kernel::bias_residual, shaders);
         auto mean = device.create_pipeline(gpu::kernel::csr_mean, shaders);
         qualify_device(device, contraction, norm);
-        qualify_views(device, contraction, fp32_reduce);
+        qualify_views(device, contraction, fp32_reduce, fp32_dot);
         auto matrix_copy = device.create_pipeline(gpu::kernel::matrix_copy_32, shaders);
         auto matrix_transpose = device.create_pipeline(gpu::kernel::matrix_transpose_32, shaders);
         auto matrix_row_sum = device.create_pipeline(gpu::kernel::matrix_row_sum_fp32, shaders);

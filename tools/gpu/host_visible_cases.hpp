@@ -1,5 +1,6 @@
 #pragma once
 #include "gemm_cases.hpp"
+#include <mathurgy/gpu/reduction.hpp>
 #include <cstring>
 
 namespace mathurgy::qualification {
@@ -48,6 +49,7 @@ void qualify_host_visible(Device& device, const std::filesystem::path& shaders) 
         const auto a_view = gpu::matrix<float>(a, {d.rows, d.inner}, start);
         const auto b_view = gpu::matrix<float>(b, {d.inner, d.cols});
         const auto c_view = gpu::matrix<float>(c, {d.rows, d.cols}, start);
+        gpu::sum32 reduction(device, size_c);
         for (unsigned pass = 0; pass < 3; ++pass) {
             for (unsigned i = 0; i < size_a; ++i) av[i] = float(int((i + pass) % 7) - 3);
             for (unsigned i = 0; i < size_b; ++i) bv[i] = float(int((i + 2 * pass) % 11) - 5);
@@ -67,9 +69,7 @@ void qualify_host_visible(Device& device, const std::filesystem::path& shaders) 
 
             device.begin();
             gpu::gemm(device, gemm, a_view, b_view, c_view);
-            const auto reads = std::array{c_view.bytes()};
-            const auto writes = std::array{gpu::buffer_range(total)};
-            device.dispatch(reduce, {1}, reads, writes, {size_c, 256, 0, 0});
+            reduction.record(reduce, gpu::view<float>(c, start, size_c), gpu::view<float>(total, 0, 1));
             device.publish_host(c);
             device.publish_host(total);
             const auto submission = device.submit_async();
