@@ -1,9 +1,11 @@
 #pragma once
 #include "gemm_cases.hpp"
-#include <mathurgy/gpu/fourier.hpp>
+#include <mathurgy/gpu/fourier_grid.hpp>
 #include <mathurgy/gpu/storage.hpp>
 #include <complex>
 #include <numbers>
+#include <numeric>
+#include <functional>
 
 namespace mathurgy::qualification {
 
@@ -482,15 +484,17 @@ void qualify_real_fourier(Device& device, const std::filesystem::path& shaders) 
     }
 }
 
-// Schedule bits select explicit permutations before the y and z FFTs.
-// A zero bit retains the current physical order and uses column FFTs.
+// The fixture uses logical axis zero as the fastest signal coordinate.
+// Schedule masks belong to the bounded test matrix, not the execution API.
 struct fourier_grid_case { unsigned nz,ny,nx,batches; };
 
-template<class T, class Device, class Run>
-void exercise_fourier_nd(Device& device, const std::filesystem::path& shaders,
-                         std::span<const fourier_grid_case> cases, Run run) {
+template<class T,class Device,class Run>
+void exercise_fourier_grid(Device& device,const std::filesystem::path& shaders,
+                           std::span<const unsigned> lengths,unsigned batches,
+                           std::span<const unsigned> schedules,Run run) {
     using gpu::memory;
     constexpr bool real=std::is_same_v<T,float>;
+    using X=std::conditional_t<real,real_fft_plan,mixed_radix_fft_plan>;
     constexpr complex32 guard{-12345.f,98765.f};
     const T signal_guard=[] {
         if constexpr (real) return -12345.f;
@@ -507,211 +511,221 @@ void exercise_fourier_nd(Device& device, const std::filesystem::path& shaders,
     auto transpose=device.create_pipeline(gpu::kernel::matrix_transpose_64,shaders);
     auto rfft=device.create_pipeline(gpu::kernel::fft_real_forward,shaders);
     auto irfft=device.create_pipeline(gpu::kernel::fft_real_inverse,shaders);
-    constexpr auto fwd=fft_direction::forward, inv=fft_direction::inverse;
-    constexpr auto none=fft_normalization::none, normalized=fft_normalization::by_length;
-    for (const auto [nz,ny,nx,batches]:cases) {
-        const unsigned bins=real?nx/2+1:nx;
-        const bool volume=nz!=1;
-        const row_major_layout signal{batches*nz*ny,nx,nx+3};
-        const row_major_layout a{batches*nz*ny,bins}, b{batches*nz*bins,ny},
-                               planes{batches*nz,ny*bins}, c{batches*bins*ny,nz};
-        const mixed_radix_fft_plan px(nx), py(ny), pz(nz);
-        const real_fft_plan pr(nx);
-        const auto rx=px.coefficients(), ry=py.coefficients(), root_z=pz.coefficients();
-        std::vector<T> input(start+signal.span_size()+3,signal_guard), seed(input.size(),signal_guard);
-        double input_energy=0;
-        for (unsigned batch=0;batch<batches;++batch) {
-            for (unsigned row=0;row<nz*ny;++row)
-                for (unsigned x=0;x<nx;++x)
-                    input[start+(batch*nz*ny+row)*signal.row_stride+x]=T{};
-            const unsigned zs[]{0,nz/2,nz-1}, ys[]{0,ny/2,ny-1}, xs[]{0,nx/3,nx-1};
-            const complex32 amplitudes[]{{1.f+float(batch)/4.f,real?0.f:0.25f},
-                                         {-0.5f,real?0.f:-0.125f},{0.125f,real?0.f:0.5f}};
-            for (unsigned j=0;j<3;++j) {
-                const auto i=start+((batch*nz+zs[j])*ny+ys[j])*signal.row_stride+xs[j];
-                if constexpr (real) input[i]=amplitudes[j].real;
-                else input[i]=amplitudes[j];
-                input_energy+=std::norm(wide(amplitudes[j]));
+    const auto rank=lengths.size();
+    const auto nx=lengths[0];
+    const unsigned bins=real?nx/2+1:nx;
+    std::vector<unsigned> spectral_lengths(lengths.begin(),lengths.end());
+    spectral_lengths[0]=bins;
+    const auto cells=std::accumulate(lengths.begin(),lengths.end(),std::size_t{1},std::multiplies<>{});
+    const auto packed_cells=cells/nx*bins;
+    const row_major_layout signal{batches*cells/nx,nx,nx+3};
+    std::vector<T> input(start+signal.span_size()+3,signal_guard), seed(input.size(),signal_guard);
+    // Three nonuniform impulses, with collision-safe accumulation for
+    // degenerate dimensions. Reference uses their analytic DFT directly.
+    std::vector<std::array<unsigned,3>> locations(rank);
+    for (std::size_t a=0;a<rank;++a)
+        locations[a]={0u,lengths[a]/(a?2u:3u),lengths[a]-1};
+    std::array<std::size_t,3> positions{};
+    std::size_t stride=1;
+    for (std::size_t a=0;a<rank;++a) {
+        for (unsigned j=0;j<3;++j) positions[j]+=locations[a][j]*stride;
+        stride*=lengths[a];
+    }
+    double input_energy=0;
+    std::vector<complex32> reference(batches*packed_cells);
+    std::vector<unsigned> coordinates(rank);
+    for (unsigned batch=0;batch<batches;++batch) {
+        const complex32 amplitudes[]{{1.f+float(batch)/4.f,real?0.f:0.25f},
+                                     {-0.5f,real?0.f:-0.125f},{0.125f,real?0.f:0.5f}};
+        for (std::size_t row=0;row<cells/nx;++row)
+            for (unsigned x=0;x<nx;++x)
+                input[start+(batch*cells/nx+row)*signal.row_stride+x]=T{};
+        for (unsigned j=0;j<3;++j) {
+            auto& v=input[start+(batch*cells/nx+positions[j]/nx)*signal.row_stride+positions[j]%nx];
+            if constexpr (real) v+=amplitudes[j].real;
+            else { v.real+=amplitudes[j].real; v.imag+=amplitudes[j].imag; }
+        }
+        for (std::size_t row=0;row<cells/nx;++row)
+            for (unsigned x=0;x<nx;++x)
+                input_energy+=std::norm(wide(input[start+(batch*cells/nx+row)*signal.row_stride+x]));
+        for (std::size_t i=0;i<packed_cells;++i) {
+            auto q=i;
+            for (std::size_t a=0;a<rank;++a) {
+                coordinates[a]=static_cast<unsigned>(q%spectral_lengths[a]); q/=spectral_lengths[a];
             }
+            std::complex<double> value{};
+            for (unsigned j=0;j<3;++j) {
+                double cycles=0;
+                for (std::size_t a=0;a<rank;++a)
+                    cycles+=double(locations[a][j])*coordinates[a]/lengths[a];
+                const double phase=-2*std::numbers::pi_v<double>*cycles;
+                value+=wide(amplitudes[j])*std::complex<double>(std::cos(phase),std::sin(phase));
+            }
+            reference[batch*packed_cells+i]={float(value.real()),float(value.imag())};
         }
-        auto hx=gpu::allocate<T>(device,input.size(),memory::upload);
-        auto hz=gpu::allocate<T>(device,seed.size(),memory::upload);
-        auto dx=gpu::allocate<T>(device,input.size(),memory::device);
-        auto dz=gpu::allocate<T>(device,seed.size(),memory::device);
-        auto rz=gpu::allocate<T>(device,seed.size(),memory::readback);
-        auto hcx=gpu::allocate<complex32>(device,rx.size(),memory::upload);
-        auto hcy=gpu::allocate<complex32>(device,ry.size(),memory::upload);
-        auto hcz=gpu::allocate<complex32>(device,root_z.size(),memory::upload);
-        auto dcx=gpu::allocate<complex32>(device,rx.size(),memory::device);
-        auto dcy=gpu::allocate<complex32>(device,ry.size(),memory::device);
-        auto dcz=gpu::allocate<complex32>(device,root_z.size(),memory::device);
-        auto da=gpu::allocate<complex32>(device,a.span_size(),memory::device);
-        auto db=gpu::allocate<complex32>(device,a.span_size(),memory::device);
-        hx.write(input); hz.write(seed); hcx.write(rx); hcy.write(ry); hcz.write(root_z);
-        device.begin();
-        gpu::copy(device,hx.view(),dx.view()); gpu::copy(device,hcx.view(),dcx.view());
-        gpu::copy(device,hcy.view(),dcy.view()); gpu::copy(device,hcz.view(),dcz.view());
-        device.submit();
-        // Compute the analytic spectrum once; only its physical placement
-        // changes between schedules.
-        std::vector<complex32> reference(a.span_size());
-        for (unsigned batch=0;batch<batches;++batch) {
-            const unsigned zs[]{0,nz/2,nz-1}, ys[]{0,ny/2,ny-1}, xs[]{0,nx/3,nx-1};
-            for (unsigned z=0;z<nz;++z)
-                for (unsigned y=0;y<ny;++y)
-                    for (unsigned x=0;x<bins;++x) {
-                        std::complex<double> value{};
-                        for (unsigned j=0;j<3;++j) {
-                            const double phase=-2*std::numbers::pi_v<double>*
-                                (double(xs[j])*x/nx+double(ys[j])*y/ny+double(zs[j])*z/nz);
-                            const auto i=start+((batch*nz+zs[j])*ny+ys[j])*signal.row_stride+xs[j];
-                            value+=wide(input[i])*std::complex<double>(std::cos(phase),std::sin(phase));
-                        }
-                        reference[((batch*nz+z)*ny+y)*bins+x]={float(value.real()),float(value.imag())};
-                    }
+    }
+    auto hx=gpu::allocate<T>(device,input.size(),memory::upload);
+    auto hz=gpu::allocate<T>(device,seed.size(),memory::upload);
+    auto dx=gpu::allocate<T>(device,input.size(),memory::device);
+    auto dz=gpu::allocate<T>(device,seed.size(),memory::device);
+    auto rz=gpu::allocate<T>(device,seed.size(),memory::readback);
+    using RootStorage=decltype(gpu::allocate<complex32>(device,0,memory::device));
+    using RootView=decltype(std::declval<RootStorage&>().view());
+    std::vector<RootStorage> host_roots,roots;
+    host_roots.reserve(rank); roots.reserve(rank);
+    for (auto n:lengths) {
+        const auto table=mathurgy::detail::fft_full_roots(n);
+        host_roots.push_back(gpu::allocate<complex32>(device,table.size(),memory::upload));
+        roots.push_back(gpu::allocate<complex32>(device,table.size(),memory::device));
+        host_roots.back().write(table);
+    }
+    std::vector<RootView> coeff;
+    coeff.reserve(rank);
+    for (auto& r:roots) coeff.push_back(r.view());
+    auto da=gpu::allocate<complex32>(device,rank>1?reference.size():0,memory::device);
+    auto db=gpu::allocate<complex32>(device,rank>1?reference.size():0,memory::device);
+    const std::array<RootView,2> workspace{da.view(),db.view()};
+    hx.write(input); hz.write(seed);
+    device.begin();
+    gpu::copy(device,hx.view(),dx.view());
+    for (std::size_t a=0;a<rank;++a) gpu::copy(device,host_roots[a].view(),coeff[a]);
+    device.submit();
+    for (unsigned schedule:schedules) {
+        std::vector<gpu::fft_grid_axis> axes;
+        std::vector<std::size_t> expected_order{0};
+        for (std::size_t a=1;a<rank;++a) {
+            const bool permuted=(schedule&(1u<<(a-1)))!=0;
+            axes.push_back({lengths[a],permuted?gpu::fft_axis_access::transposed:gpu::fft_axis_access::strided});
+            if (permuted) expected_order.insert(expected_order.begin(),a);
+            else expected_order.push_back(a);
         }
-        for (unsigned schedule=0;schedule<(volume?4u:2u);++schedule) {
-            const bool transpose_y=(schedule&1u)!=0, transpose_z=(schedule&2u)!=0;
-            const auto physical=volume?(transpose_z?c:planes):(transpose_y?b:a);
-            const row_major_layout spectrum{physical.rows,physical.cols,physical.cols+5};
-            std::vector<complex32> spectral_seed(cs+spectrum.span_size()+3,guard), expected=spectral_seed;
-            const auto index=[&](unsigned batch,unsigned z,unsigned y,unsigned x) {
-                const unsigned xy=transpose_y?x*ny+y:y*bins+x;
-                if (volume)
-                    return cs+(transpose_z?(batch*ny*bins+xy)*spectrum.row_stride+z:
-                                            (batch*nz+z)*spectrum.row_stride+xy);
-                return cs+(transpose_y?(batch*bins+x)*spectrum.row_stride+y:
-                                        (batch*ny+y)*spectrum.row_stride+x);
-            };
+        const gpu::fft_grid_plan<X> plan(X(nx),axes,batches);
+        if (!std::equal(expected_order.begin(),expected_order.end(),plan.spectrum_order().begin(),plan.spectrum_order().end()))
+            throw std::runtime_error("Fourier grid physical order mismatch");
+        const auto physical=plan.spectrum_layout();
+        if (physical.span_size()!=reference.size())
+            throw std::runtime_error("Fourier grid spectrum extent mismatch");
+        const row_major_layout spectrum{physical.rows,physical.cols,physical.cols+5};
+        std::vector<complex32> spectral_seed(cs+spectrum.span_size()+3,guard), expected=spectral_seed;
+        std::vector<std::size_t> physical_strides(rank);
+        std::size_t step=1;
+        for (auto axis:expected_order) {
+            physical_strides[axis]=step;
+            step*=spectral_lengths[axis];
+        }
+        const auto index=[&](unsigned batch,std::size_t i) {
+            std::size_t physical_index=batch*packed_cells;
+            for (std::size_t a=0;a<rank;++a) {
+                physical_index+=(i%spectral_lengths[a])*physical_strides[a];
+                i/=spectral_lengths[a];
+            }
+            return cs+(physical_index/physical.cols)*spectrum.row_stride+physical_index%physical.cols;
+        };
+        for (unsigned batch=0;batch<batches;++batch)
+            for (std::size_t i=0;i<packed_cells;++i)
+                expected[index(batch,i)]=reference[batch*packed_cells+i];
+        auto hs=gpu::allocate<complex32>(device,spectral_seed.size(),memory::upload);
+        auto he=gpu::allocate<complex32>(device,expected.size(),memory::upload);
+        auto ds=gpu::allocate<complex32>(device,expected.size(),memory::device);
+        auto rs=gpu::allocate<complex32>(device,expected.size(),memory::readback);
+        hs.write(spectral_seed); he.write(expected);
+        const auto work=std::span(workspace).first(plan.workspace_count());
+        std::vector<complex32> actual(expected.size());
+        const auto forward_prepare=[&] {
+            device.begin(); gpu::copy(device,hs.view(),ds.view()); device.submit();
+        };
+        const auto forward_record=[&] {
+            gpu::fft_grid<fft_direction::forward>(device,real?rfft:mixed,mixed,columns,transpose,plan,
+                coeff,dx.matrix(signal,start),ds.matrix(spectrum,cs),work,fft_normalization::none);
+        };
+        const auto forward_verify=[&] {
+            device.begin(); gpu::copy(device,ds.view(),rs.view()); device.submit();
+            rs.read(actual);
+            double spectral_energy=0;
             for (unsigned batch=0;batch<batches;++batch)
-                for (unsigned z=0;z<nz;++z)
-                    for (unsigned y=0;y<ny;++y)
-                        for (unsigned x=0;x<bins;++x)
-                            expected[index(batch,z,y,x)]=reference[((batch*nz+z)*ny+y)*bins+x];
-            auto hs=gpu::allocate<complex32>(device,spectral_seed.size(),memory::upload);
-            auto he=gpu::allocate<complex32>(device,expected.size(),memory::upload);
-            auto ds=gpu::allocate<complex32>(device,expected.size(),memory::device);
-            auto rs=gpu::allocate<complex32>(device,expected.size(),memory::readback);
-            hs.write(spectral_seed); he.write(expected);
-            std::vector<complex32> actual(expected.size());
-            const auto forward_prepare=[&] {
-                device.begin();
-                gpu::copy(device,hs.view(),ds.view());
-                device.submit();
-            };
-            const auto forward_record=[&] {
-                if constexpr (real)
-                    gpu::rfft_local(device,rfft,pr,dcx.view(),dx.matrix(signal,start),da.matrix(a),none);
-                else
-                    gpu::fft_local(device,mixed,px,dcx.view(),dx.matrix(signal,start),da.matrix(a),fwd,none);
-                if (!volume) {
-                    if (transpose_y) {
-                        gpu::transpose_matrices_64(device,transpose,da.matrix(a),db.matrix(b),batches);
-                        gpu::fft_local(device,mixed,py,dcy.view(),db.matrix(b),ds.matrix(spectrum,cs),fwd,none);
-                    } else
-                        gpu::fft_columns(device,columns,py,dcy.view(),da.matrix(a),ds.matrix(spectrum,cs),fwd,none);
-                    return;
+                for (std::size_t i=0;i<packed_cells;++i) {
+                    const auto k=index(batch,i);
+                    const auto err=std::abs(wide(actual[k])-wide(expected[k]));
+                    if (!std::isfinite(err) || err>5e-5)
+                        throw std::runtime_error("multidimensional Fourier spectrum mismatch");
+                    const auto x=i%bins;
+                    const bool endpoint=x==0 || (nx%2==0 && x==nx/2);
+                    spectral_energy+=(real && !endpoint?2.0:1.0)*std::norm(wide(actual[k]));
+                    actual[k]=guard;
                 }
-                // y-transposed data is in da; strided y data is in db.
-                if (transpose_y) {
-                    gpu::transpose_matrices_64(device,transpose,da.matrix(a),db.matrix(b),batches*nz);
-                    gpu::fft_local(device,mixed,py,dcy.view(),db.matrix(b),da.matrix(b),fwd,none);
-                } else
-                    gpu::fft_columns(device,columns,py,dcy.view(),da.matrix(a),db.matrix(a),fwd,none);
-                auto& y_result=transpose_y?da:db;
-                auto& alternate=transpose_y?db:da;
-                if (transpose_z) {
-                    gpu::transpose_matrices_64(device,transpose,y_result.matrix(planes),alternate.matrix(c),batches);
-                    gpu::fft_local(device,mixed,pz,dcz.view(),alternate.matrix(c),ds.matrix(spectrum,cs),fwd,none);
-                } else
-                    gpu::fft_columns(device,columns,pz,dcz.view(),y_result.matrix(planes),ds.matrix(spectrum,cs),fwd,none);
-            };
-            const auto forward_verify=[&] {
-                device.begin(); gpu::copy(device,ds.view(),rs.view()); device.submit();
-                rs.read(actual);
-                double spectral_energy=0;
-                for (unsigned batch=0;batch<batches;++batch)
-                    for (unsigned z=0;z<nz;++z)
-                        for (unsigned y=0;y<ny;++y)
-                            for (unsigned x=0;x<bins;++x) {
-                                const auto i=index(batch,z,y,x);
-                                const auto err=std::abs(wide(actual[i])-wide(expected[i]));
-                                if (!std::isfinite(err) || err>5e-5)
-                                    throw std::runtime_error("multidimensional Fourier spectrum mismatch");
-                                const bool endpoint=x==0 || (nx%2==0 && x==nx/2);
-                                spectral_energy+=(real && !endpoint?2.0:1.0)*std::norm(wide(actual[i]));
-                                actual[i]=guard;
-                            }
-                if (actual!=spectral_seed) throw std::runtime_error("multidimensional Fourier spectrum guard modified");
-                const double target_energy=input_energy*nx*ny*nz;
-                if (std::abs(spectral_energy-target_energy)>5e-5*target_energy)
-                    throw std::runtime_error("multidimensional Fourier Parseval mismatch");
-                return 0u;
-            };
-            run(real?"nd_fft_real":"nd_fft_complex",fourier_grid_case{nz,ny,nx,batches},schedule,0u,
-                forward_prepare,forward_record,forward_verify);
-            // Independently prepared spectrum in the selected physical order.
-            const auto inverse_prepare=[&] {
-                device.begin();
-                gpu::copy(device,he.view(),ds.view()); gpu::copy(device,hz.view(),dz.view());
-                device.submit();
-            };
-            const auto inverse_record=[&] {
-                if (volume) {
-                    if (transpose_z) {
-                        gpu::fft_local(device,mixed,pz,dcz.view(),ds.matrix(spectrum,cs),da.matrix(c),inv,normalized);
-                        gpu::transpose_matrices_64(device,transpose,da.matrix(c),db.matrix(planes),batches);
-                    } else
-                        gpu::fft_columns(device,columns,pz,dcz.view(),ds.matrix(spectrum,cs),db.matrix(planes),inv,normalized);
-                    if (transpose_y) {
-                        gpu::fft_local(device,mixed,py,dcy.view(),db.matrix(b),da.matrix(b),inv,normalized);
-                        gpu::transpose_matrices_64(device,transpose,da.matrix(b),db.matrix(a),batches*nz);
-                    } else
-                        gpu::fft_columns(device,columns,py,dcy.view(),db.matrix(a),da.matrix(a),inv,normalized);
-                } else if (transpose_y) {
-                    gpu::fft_local(device,mixed,py,dcy.view(),ds.matrix(spectrum,cs),da.matrix(b),inv,normalized);
-                    gpu::transpose_matrices_64(device,transpose,da.matrix(b),db.matrix(a),batches);
-                } else
-                    gpu::fft_columns(device,columns,py,dcy.view(),ds.matrix(spectrum,cs),da.matrix(a),inv,normalized);
-                auto& x_input=transpose_y?db:da;
-                if constexpr (real)
-                    gpu::irfft_local(device,irfft,pr,dcx.view(),x_input.matrix(a),dz.matrix(signal,start),normalized);
-                else
-                    gpu::fft_local(device,mixed,px,dcx.view(),x_input.matrix(a),dz.matrix(signal,start),inv,normalized);
-            };
-            std::vector<T> result(seed.size());
-            const auto inverse_verify=[&] {
-                device.begin(); gpu::copy(device,dz.view(),rz.view()); device.submit();
-                rz.read(result);
-                for (unsigned row=0;row<batches*nz*ny;++row)
-                    for (unsigned x=0;x<nx;++x) {
-                        const auto i=start+row*signal.row_stride+x;
-                        const auto err=std::abs(wide(result[i])-wide(input[i]));
-                        if (!std::isfinite(err) || err>5e-5)
-                            throw std::runtime_error("multidimensional Fourier independent inverse mismatch");
-                        result[i]=signal_guard;
-                    }
-                if (result!=seed) throw std::runtime_error("multidimensional Fourier signal guard modified");
-                return 0u;
-            };
-            run(real?"nd_fft_real":"nd_fft_complex",fourier_grid_case{nz,ny,nx,batches},schedule,1u,
-                inverse_prepare,inverse_record,inverse_verify);
-        }
+            if (actual!=spectral_seed) throw std::runtime_error("multidimensional Fourier spectrum guard modified");
+            const double target_energy=input_energy*cells;
+            if (std::abs(spectral_energy-target_energy)>5e-5*target_energy)
+                throw std::runtime_error("multidimensional Fourier Parseval mismatch");
+            return 0u;
+        };
+        run(real?"nd_fft_real":"nd_fft_complex",schedule,0u,forward_prepare,forward_record,forward_verify);
+        const auto inverse_prepare=[&] {
+            device.begin(); gpu::copy(device,he.view(),ds.view()); gpu::copy(device,hz.view(),dz.view()); device.submit();
+        };
+        const auto inverse_record=[&] {
+            gpu::fft_grid<fft_direction::inverse>(device,real?irfft:mixed,mixed,columns,transpose,plan,
+                coeff,ds.matrix(spectrum,cs),dz.matrix(signal,start),work,fft_normalization::by_length);
+        };
+        std::vector<T> result(seed.size());
+        const auto inverse_verify=[&] {
+            device.begin(); gpu::copy(device,dz.view(),rz.view()); device.submit();
+            rz.read(result);
+            for (std::size_t row=0;row<signal.rows;++row)
+                for (unsigned x=0;x<nx;++x) {
+                    const auto i=start+row*signal.row_stride+x;
+                    const auto err=std::abs(wide(result[i])-wide(input[i]));
+                    if (!std::isfinite(err) || err>5e-5)
+                        throw std::runtime_error("multidimensional Fourier independent inverse mismatch");
+                    result[i]=signal_guard;
+                }
+            if (result!=seed) throw std::runtime_error("multidimensional Fourier signal guard modified");
+            return 0u;
+        };
+        run(real?"nd_fft_real":"nd_fft_complex",schedule,1u,inverse_prepare,inverse_record,inverse_verify);
     }
 }
 
-template<class T, class Device>
-void qualify_fourier_nd(Device& device, const std::filesystem::path& shaders) {
+template<class T,class Device,class Run>
+void exercise_fourier_nd(Device& device,const std::filesystem::path& shaders,
+                         std::span<const fourier_grid_case> cases,Run run) {
+    constexpr unsigned schedules[]{0,1,2,3};
+    for (auto grid:cases) {
+        const unsigned lengths[]{grid.nx,grid.ny,grid.nz};
+        exercise_fourier_grid<T>(device,shaders,std::span(lengths).first(grid.nz==1?2:3),grid.batches,
+            std::span(schedules).first(grid.nz==1?2:4),
+            [&](std::string_view op,unsigned schedule,unsigned direction,auto prepare,auto record,auto verify) {
+                run(op,grid,schedule,direction,prepare,record,verify);
+            });
+    }
+}
+
+template<class T,class Device>
+void qualify_fourier_nd(Device& device,const std::filesystem::path& shaders) {
     constexpr fourier_grid_case cases[]{{1,3,5,3},{1,8,12,3},{1,25,60,3},
         {1,27,32,3},{1,32,16,3},{3,5,8,3},{4,12,15,3},{8,25,60,3},
         {15,16,32,3},{32,27,40,3}};
+    const auto run=[&](std::string_view op,unsigned rank,unsigned schedule,unsigned direction,
+                       auto prepare,auto record,auto verify) {
+        prepare(); device.begin(); record(); device.submit(); verify();
+        std::cout << op << ": rank " << rank << ", schedule " << schedule
+                  << (direction?", independent inverse":", spectrum and Parseval") << ", guards passed\n";
+    };
     exercise_fourier_nd<T>(device,shaders,cases,[&](std::string_view op,fourier_grid_case grid,
         unsigned schedule,unsigned direction,auto prepare,auto record,auto verify) {
-        prepare(); device.begin(); record(); device.submit(); verify();
-        std::cout << op << ": " << grid.nz << " x " << grid.ny << " x " << grid.nx
-                  << " x " << grid.batches << ", schedule " << schedule
-                  << (direction?", independent inverse":", spectrum and Parseval") << ", guards passed\n";
+        run(op,grid.nz==1?2u:3u,schedule,direction,prepare,record,verify);
     });
+    constexpr unsigned one[]{5}, four[]{6,5,4,3}, six[]{5,1,3,2,1,4};
+    constexpr unsigned one_schedule[]{0}, four_schedules[]{0,5,7}, six_schedules[]{10,21};
+    const auto extra=[&](std::span<const unsigned> lengths,std::span<const unsigned> schedules) {
+        exercise_fourier_grid<T>(device,shaders,lengths,3,schedules,
+            [&](std::string_view op,unsigned schedule,unsigned direction,auto prepare,auto record,auto verify) {
+                run(op,static_cast<unsigned>(lengths.size()),schedule,direction,prepare,record,verify);
+            });
+    };
+    extra(one,one_schedule);
+    extra(four,four_schedules);
+    extra(six,six_schedules);
 }
 
 template<class Device>

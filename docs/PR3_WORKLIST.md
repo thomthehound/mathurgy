@@ -42,7 +42,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Collect matched forward/inverse real-versus-complex and coefficient-preparation performance evidence; retain justified schedules.
 - [x] Qualify rectangular batched 2D complex and real axis composition with an explicitly transposed resident spectrum.
 - [x] Qualify strided and explicitly transposed 2D/3D complex and real schedules, including independent inverse, Parseval and pitched storage.
-- [ ] Qualify hybrid per-axis permutations and measure all four 3D schedules alongside both 2D schedules; retain justified execution/layout choices.
+- [x] Qualify hybrid per-axis permutations and measure all four 3D schedules alongside both 2D schedules; retain justified execution/layout choices.
+- [ ] Qualify rank-independent prepared grid execution with representative higher-rank and singleton-axis cases.
 - [ ] Qualify direct DFT agreement, impulse and frequency fixtures, round trip, Parseval, conjugate symmetry, normalization, nontrivial pitches and repeat invocation. Measure coefficient preparation, transform throughput, global passes and workspace.
 - [ ] Resident periodic Poisson solve, with specified mean-zero/nullspace and continuous spectral operator; compare analytic manufactured solution and a separately discretized matrix-free solve when available.
 

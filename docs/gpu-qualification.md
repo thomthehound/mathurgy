@@ -303,3 +303,16 @@ no canonicalization copies are included. All use the same analytic
 fixture, pitched endpoints and guard checks as qualification. Each
 3D schedule uses two compact complex work arrays; the permutations
 add dispatches and traffic, not additional workspace allocations.
+
+Prepared grid schedules in `gpu/fourier_grid.hpp` accept logical axes
+from innermost to outermost, independently selected column or transpose
+access, and reusable coefficients in logical axis order. The signal-side
+contiguous axis uses a local mixed-radix or real plan. The outer axes use
+local mixed-radix plans. The prepared spectrum order is fastest to
+slowest; the inverse reverses the recorded pass sequence. Scaling applies
+independently to each transformed axis. Compact workspace is zero, one
+or two arrays depending on the pass count. Rank has no fixed maximum;
+the supported axis lengths, shader index range and native dispatch
+extents bound executable grids. Qualification uses ranks 1, 2, 3, 4 and
+6, including asymmetric and singleton dimensions, rather than a separate
+implementation or exhaustive schedule matrix for every rank.

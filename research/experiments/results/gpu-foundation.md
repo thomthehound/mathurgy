@@ -743,3 +743,29 @@ Preparation wall time (ms), excluding allocation, pipeline creation and verifica
 | Packed Bluestein 524286 | 9.656 | 9.678 |
 
 At 524286 the packed preparation recording medians are 8.350/8.350 ms; GPU medians are 1.069/1.109 ms. Host generation and upload-memory writes dominate this timing boundary. Preparation costs about 23/18 times the corresponding tiled packed forward submission, so preparation must be reusable independently of invocation storage. This ratio expresses relative cost, not a break-even count against an alternative. Packed preparation is already cheaper than full preparation at this length. Retain explicit coefficient ownership and schedule selection; do not regenerate coefficients during resident execution. Host generation optimization is a separate measured opportunity, not a prerequisite for multidimensional composition.
+
+### Multidimensional axis and layout scheduling
+
+The nd-fourier campaign passed 13 stages, 200 configurations per API and 6000 measured samples. Raw process medians reproduce the reported GPU and complete-submission medians; stderr logs are empty. Both real and complex transforms consume independently prepared inverse spectra. Each schedule includes its explicit permutations but no canonicalization copies.
+
+GPU winner counts for 36 matched 3D direction/domain/geometry/population cases per API:
+
+| Schedule | D3D12 | Vulkan |
+|---|---:|---:|
+| Strided both | 22 | 16 |
+| Transpose y only | 3 | 7 |
+| Transpose z only | 6 | 5 |
+| Transpose both | 5 | 8 |
+
+Hybrids improve on the better of the two extreme schedules by up to 1.219/1.290x GPU and 1.192/1.257x complete submission (D3D12/Vulkan). For the real 64^3 batch-four forward, y-only transposition takes 1.141/1.061 ms GPU versus 1.526/1.526 ms strided and 1.391/1.355 ms fully transposed. For the complex 64^3 batch-four inverse, the Vulkan y-only schedule takes 1.133 ms against 1.462 ms strided and 1.488 ms fully transposed.
+
+Single 128^3 real inverse GPU times (ms):
+
+| Schedule | D3D12 | Vulkan |
+|---|---:|---:|
+| Strided both | 1.093 | 1.361 |
+| Transpose y only | 0.989 | 1.245 |
+| Transpose z only | 1.020 | 1.062 |
+| Transpose both | 0.887 | 1.264 |
+
+The fastest forward and inverse GPU schedules differ in 11 of 32 matched geometry/domain/population cases on each API. Selecting each direction in isolation can require a permutation between incompatible spectra. Optimize the dependent pipeline and retain physical order as part of the prepared execution contract. All four 3D schedules earn their place; express them as combinations of the same rank-independent axis passes rather than separate implementations. The results do not justify an automatic device-independent selection heuristic.
