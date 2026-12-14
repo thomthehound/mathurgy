@@ -823,6 +823,33 @@ void qualify_fourier(Device& device, const std::filesystem::path& shaders) {
             gpu::fft_local(device,local,convolution,dr.view(),dk.matrix({1,m}),
                 spectrum.matrix({1,m}),fft_direction::forward,fft_normalization::none);
         device.submit();
+        if (n==7) {
+            // All views have valid extents. The conflicts are across
+            // passes, not duplicate bindings in the conflicting dispatch.
+            auto signal=gpu::allocate<complex32>(device,m,memory::device);
+            auto output=gpu::allocate<complex32>(device,n,memory::device);
+            auto table=gpu::allocate<complex32>(device,n,memory::device);
+            const auto w=gpu::fft_bluestein_workspace(plan,1);
+            const auto reject=[&](auto in,auto out,auto c,auto k,auto tmp,auto aux) {
+                device.begin();
+                bool rejected=false;
+                try {
+                    gpu::fft_bluestein_fused(device,fused_prepare,fused_product,first,fused_finish,
+                        plan,c,dr.view(),k,in,out,tmp,aux,fft_direction::forward,fft_normalization::none);
+                } catch (const std::invalid_argument&) { rejected=true; }
+                if (!rejected) throw std::runtime_error("Bluestein cross-pass conflict accepted");
+                device.submit();
+            };
+            reject(signal.matrix({1,n}),output.matrix({1,n}),table.view(),work.view(0,m),
+                   work.matrix(w),scratch.matrix(w));
+            reject(signal.matrix({1,n}),output.matrix({1,n}),scratch.view(0,n),spectrum.view(),
+                   work.matrix(w),scratch.matrix(w));
+            reject(signal.matrix({1,n}),spectrum.matrix({1,n}),table.view(),spectrum.view(),
+                   work.matrix(w),scratch.matrix(w));
+            reject(signal.matrix({1,n}),output.matrix({1,n}),table.view(),spectrum.view(),
+                   work.matrix(w),signal.matrix(w));
+            std::cout << "Bluestein cross-pass storage conflicts rejected\n";
+        }
         if (!staged)
             qualify_fourier_case(device,plan,"Local Bluestein",false,
                 [&](auto coefficients,auto in,auto out,auto direction,auto normalization) {

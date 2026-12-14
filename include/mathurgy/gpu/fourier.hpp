@@ -241,6 +241,8 @@ void rfft_staged(Device& device, Pipeline& first, Pipeline& second, Pipeline& re
     if (!a.rows) return;
     validate_matrix_indexing(input); validate_matrix_indexing(output);
     validate_matrix_indexing(scratch); validate_matrix_indexing(packed);
+    if (packed.bytes().allocation_ptr()==input.bytes().allocation_ptr())
+        throw std::invalid_argument("packed real FFT workspace aliases input");
     const auto batches=static_cast<std::uint32_t>(a.rows);
     const auto scale=std::bit_cast<std::uint32_t>(plan.scale(normalization));
     const buffer_range<Buffer> first_reads[]{input.bytes(),coefficients.bytes()}, first_writes[]{scratch.bytes()};
@@ -356,6 +358,21 @@ inline row_major_layout fft_bluestein_workspace(const bluestein_fft_plan& plan, 
 // truncation/chirp/normalization into the inverse second pass. The two
 // compact work arrays contain convolution_length values per transform.
 // Tile=4 uses the corresponding tiled pipelines for all four passes.
+namespace detail {
+// These lifetimes cross dispatch boundaries. Native exclusive-write
+// binding validation handles conflicts within each individual pass.
+template<class Buffer>
+void validate_bluestein_lifetimes(buffer_range<Buffer> input,buffer_range<Buffer> output,
+                                  buffer_range<Buffer> chirp,buffer_range<Buffer> spectrum,
+                                  buffer_range<Buffer> work,buffer_range<Buffer> scratch) {
+    if (work.allocation_ptr()==spectrum.allocation_ptr() ||
+        scratch.allocation_ptr()==chirp.allocation_ptr() ||
+        scratch.allocation_ptr()==input.allocation_ptr() ||
+        output.allocation_ptr()==spectrum.allocation_ptr())
+        throw std::invalid_argument("Bluestein cross-pass storage conflict");
+}
+}
+
 template<unsigned Tile=1, class Device, class Pipeline, class Buffer, class Input, class Output>
 void fft_bluestein_fused(Device& device, Pipeline& prepare_first, Pipeline& product_second,
                          Pipeline& first, Pipeline& finish_second, const bluestein_fft_plan& plan,
@@ -388,6 +405,8 @@ void fft_bluestein_fused(Device& device, Pipeline& prepare_first, Pipeline& prod
     if (!a.rows) return;
     validate_matrix_indexing(input); validate_matrix_indexing(output);
     validate_matrix_indexing(work); validate_matrix_indexing(scratch);
+    detail::validate_bluestein_lifetimes(input.bytes(),output.bytes(),chirp.bytes(),spectrum.bytes(),
+                                         work.bytes(),scratch.bytes());
     const auto batches=static_cast<std::uint32_t>(a.rows);
     const auto sign=direction==fft_direction::inverse?0x80000000u:0u;
     const auto scale=std::bit_cast<std::uint32_t>(plan.scale(normalization)/float(m));
@@ -474,6 +493,11 @@ void fft_bluestein_packed(Device& device, Pipeline& prepare_first, Pipeline& pro
     if (!a.rows) return;
     validate_matrix_indexing(input); validate_matrix_indexing(output);
     validate_matrix_indexing(work); validate_matrix_indexing(scratch);
+    detail::validate_bluestein_lifetimes(input.bytes(),output.bytes(),coefficients.bytes(),spectrum.bytes(),
+                                         work.bytes(),scratch.bytes());
+    if constexpr (!inverse)
+        if (output.bytes().allocation_ptr()==roots.bytes().allocation_ptr())
+            throw std::invalid_argument("packed Bluestein output aliases convolution roots");
     const auto batches=static_cast<std::uint32_t>(a.rows);
     constexpr auto sign=inverse?0x80000000u:0u;
     const buffer_range<Buffer> pre_reads[]{input.bytes(),roots.bytes(),coefficients.bytes()};

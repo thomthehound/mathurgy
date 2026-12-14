@@ -342,3 +342,11 @@ verification are excluded. The independent manufactured solution uses
 bounded wave numbers at larger extents to avoid a changing source
 dynamic range dominating the FP32 error contract. Small qualification
 cases retain Nyquist modes and repeated distinct sources.
+
+Local FFTs require distinct input and output allocations. Staged
+transforms can reuse input as output after the initial pass consumes
+it. Workspace must not overwrite a read-only signal or live reusable
+coefficients. Native exclusive-write binding checks enforce
+individual dispatch conflicts; Bluestein composition also rejects
+cross-pass conflicts between work and convolution spectrum, scratch
+and chirp or input, and output and reusable coefficient storage.
