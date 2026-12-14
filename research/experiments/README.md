@@ -74,6 +74,15 @@ python tools/benchmark_gpu.py --experiment significand-matrix-native
 
 This experiment requires INT64 and FP64 shader arithmetic. It adds a native signed INT64 multiply/accumulate kernel and a mixed native FP64/INT64 kernel to the common significand experiment. Both use the same 16x16 tile, operand buffers and exact interleaved output. The FP64 kernel accumulates 16 exact 48-bit products per partial (magnitude below 2^52), converts the partial to INT64 and accumulates the full result exactly. An unrestricted FP64 sum would not satisfy the contract for the full K range. The additional `native_int64_blocked` control computes four results per thread in a 32x32 tile, retaining four INT64 accumulators. All three have zero explicit global scratch. Vulkan enables the required arithmetic features at device creation; the ordinary experiments do not require them. Timings include wide arithmetic, conversion and tile data movement, rather than measuring isolated instruction throughput. To compare these controls against cooperative byte and CRT contractions in the same process and device, run `python tools/benchmark_gpu.py --experiment significand-matrix-native-cooperative`.
 
+## FP64 significand contractions
+
+```powershell
+python tools/benchmark_gpu.py --experiment significand53-matrix
+python tools/benchmark_gpu.py --experiment significand53-matrix-cooperative
+```
+
+The signed 53-bit significand experiment uses INT64 input storage and exact four-word two's-complement outputs. At K <= 16384 the magnitude is below 2^120, requiring up to 121 signed bits. Direct 32-bit arithmetic deposits 16x16-bit products into signed radix-65536 coefficients, propagating carries every 256 terms. Seven balanced bytes require 49 byte contractions; streamed CRT uses enough pairwise coprime odd moduli to exceed 2^(107 + ceil(log2(K))). Both reuse one INT32 partial plane, with seven encoded planes per operand for digits and one for CRT. The host reference uses independent 16-bit-limb multiplication and signed addition. No native INT64 or FP64 shader arithmetic is required. The common and cooperative variants use the same input distributions and numerical contract. Exponent variation and final floating-point rounding are separate research targets.
+
 ## Numerical studies
 
 ```sh
