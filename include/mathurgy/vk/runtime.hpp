@@ -14,6 +14,7 @@ class device;
 enum class matrix_arithmetic { none, fp16, int8 };
 struct wide_arithmetic { bool int64 = false; bool fp64 = false; };
 enum class shader_memory { ordinary, device_scope };
+enum class clock_policy { default_mode, profiling, peak };
 
 // The device must outlive its resources; resources must outlive recorded uses.
 class buffer {
@@ -79,7 +80,7 @@ public:
                     bool clock_control = false);
     ~device();
     // Diagnostic only. Requires explicit clock-control feature enablement and completed work.
-    void set_profiling_clocks(bool enabled);
+    void set_clock_policy(clock_policy policy);
     device(const device&) = delete;
     device& operator=(const device&) = delete;
     // An explicit native index must satisfy the buffer's memory requirements.

@@ -264,7 +264,7 @@ struct device::implementation {
     VkQueue queue{};
     PFN_vkCmdPushDescriptorSetKHR push_descriptors{};
     PFN_vkSetGpaDeviceClockModeAMD set_clock_mode{};
-    bool profiling_clocks = false;
+    bool clock_override = false;
     VkPhysicalDeviceMemoryProperties memory_properties{};
     struct context {
         VkDevice device;
@@ -328,7 +328,7 @@ struct device::implementation {
     ~implementation() {
         if (!device) return;
         if (submitted > completed) vkDeviceWaitIdle(device);
-        if (profiling_clocks) {
+        if (clock_override) {
             VkGpaDeviceClockModeInfoAMD mode{VK_STRUCTURE_TYPE_GPA_DEVICE_CLOCK_MODE_INFO_AMD};
             mode.clockMode = VK_GPA_DEVICE_CLOCK_MODE_DEFAULT_AMD;
             if (set_clock_mode(device, &mode) != VK_SUCCESS)
@@ -692,16 +692,22 @@ device::device(unsigned adapter, unsigned in_flight, matrix_arithmetic matrix, w
 }
 device::~device() = default;
 
-void device::set_profiling_clocks(bool enabled) {
+void device::set_clock_policy(clock_policy policy) {
     if (!impl->set_clock_mode || impl->recording || impl->submitted != impl->completed)
         throw std::logic_error("clock control requires enabled feature and completed work");
     VkGpaDeviceClockModeInfoAMD mode{VK_STRUCTURE_TYPE_GPA_DEVICE_CLOCK_MODE_INFO_AMD};
-    mode.clockMode = enabled ? VK_GPA_DEVICE_CLOCK_MODE_PROFILING_AMD : VK_GPA_DEVICE_CLOCK_MODE_DEFAULT_AMD;
+    const char* name;
+    switch (policy) {
+    case clock_policy::default_mode: mode.clockMode = VK_GPA_DEVICE_CLOCK_MODE_DEFAULT_AMD; name = "default"; break;
+    case clock_policy::profiling: mode.clockMode = VK_GPA_DEVICE_CLOCK_MODE_PROFILING_AMD; name = "profiling"; break;
+    case clock_policy::peak: mode.clockMode = VK_GPA_DEVICE_CLOCK_MODE_PEAK_AMD; name = "peak"; break;
+    default: throw std::invalid_argument("invalid clock policy");
+    }
     check(impl->set_clock_mode(impl->device, &mode), "vkSetGpaDeviceClockModeAMD");
-    impl->profiling_clocks = enabled;
+    impl->clock_override = policy != clock_policy::default_mode;
     mode.clockMode = VK_GPA_DEVICE_CLOCK_MODE_QUERY_AMD;
     check(impl->set_clock_mode(impl->device, &mode), "GPA clock query");
-    std::cerr << "GPA clock policy: " << (enabled ? "profiling" : "default")
+    std::cerr << "GPA clock policy: " << name
               << ", engine/peak: " << mode.engineClockRatioToPeak
               << ", memory/peak: " << mode.memoryClockRatioToPeak << '\n';
 }

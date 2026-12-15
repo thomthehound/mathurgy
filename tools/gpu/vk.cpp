@@ -332,24 +332,28 @@ int main(int argc, char** argv) {
             return 0;
         }
 #endif
-        if (argc == 3 && std::string_view(argv[1]) == "--hold-profiling-clocks") {
+        if (argc == 3 && (std::string_view(argv[1]) == "--hold-profiling-clocks" ||
+                          std::string_view(argv[1]) == "--hold-peak-clocks")) {
             vk::device device(adapter_index(argv[2]),1,vk::matrix_arithmetic::none,{},
                               vk::shader_memory::ordinary,std::nullopt,true);
-            device.set_profiling_clocks(true);
-            std::cout << "Profiling clocks active; press Enter to restore defaults." << std::endl;
+            const bool peak=std::string_view(argv[1])=="--hold-peak-clocks";
+            device.set_clock_policy(peak ? vk::clock_policy::peak : vk::clock_policy::profiling);
+            std::cout << (peak ? "Peak" : "Profiling") << " clocks active; press Enter to restore defaults." << std::endl;
             std::string release;
             std::getline(std::cin,release);
-            device.set_profiling_clocks(false);
+            device.set_clock_policy(vk::clock_policy::default_mode);
             return 0;
         }
         if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--bench-foundation") {
             const std::string_view suite=argc==5?argv[4]:"all";
-            const bool clocks=suite=="probe-clock" || suite=="probe-clock-profiling";
+            const bool clocks=suite=="probe-clock" || suite=="probe-clock-profiling" || suite=="probe-clock-peak";
+            const auto policy=suite=="probe-clock-peak" ? vk::clock_policy::peak :
+                suite=="probe-clock-profiling" ? vk::clock_policy::profiling : vk::clock_policy::default_mode;
             vk::device device(adapter_index(argv[3]),1,vk::matrix_arithmetic::none,{false,suite=="precision"},
                               vk::shader_memory::ordinary,std::nullopt,clocks);
-            if (clocks) device.set_profiling_clocks(suite=="probe-clock-profiling");
+            if (clocks) device.set_clock_policy(policy);
             benchmark_foundation(device, argv[2], suite);
-            if (suite=="probe-clock-profiling") device.set_profiling_clocks(false);
+            if (policy!=vk::clock_policy::default_mode) device.set_clock_policy(vk::clock_policy::default_mode);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-dot") {

@@ -2941,11 +2941,12 @@ busy waits, both preparation positions and both timing modes.
 Only the latter suite requests a stable clock policy. Vulkan
 explicitly enables the native feature in both suites and logs
 the returned engine and memory clock ratios outside measured
-work. D3D12 uses its development-only stable-power-state
-control; Developer Mode is required. Explicit restoration on
-successful completion is checked; destruction also attempts
-restoration following failure. No ordinary execution path
-requests a clock override.
+work. Clock overrides are confined to explicit Vulkan
+diagnostics; no Developer Mode requirement or native D3D12
+clock override is used. Explicit restoration on successful
+completion is checked; destruction also attempts restoration
+following failure. No ordinary execution path requests an
+override.
 
 Compare default, profiling, and restored-default campaigns.
 A Vulkan `--hold-profiling-clocks <adapter>` diagnostic
@@ -2955,3 +2956,37 @@ while the holder is active and again after its release.
 This tests cross-API influence without a keep-alive workload.
 A reported clock ratio is a point observation, not a trace
 of the clock throughout the timed submission.
+
+The four six-process campaigns pass all 56 stages with
+1152 measured submissions and matching warm-up submissions.
+Each campaign contains 72 measured samples per gap.
+Median GPU intervals (us):
+
+| Gap (ms) | VK default | VK profiling | VK restored | DX with VK profiling holder |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 20.68 | 72.58 | 20.64 | 38.12 |
+| 2 | 21.12 | 72.42 | 21.26 | 37.72 |
+| 3 | 87.82 | 72.36 | 87.88 | 38.10 |
+| 8 | 88.76 | 72.36 | 91.26 | 38.10 |
+
+All 144 measured traced tails in each profiling-policy
+campaign occupy 1.00–1.04 us, including the D3D12 campaign
+with no Vulkan work submitted by the holder. The default
+Vulkan campaigns have separate 0.24–0.28 and 1.16–1.20 us
+populations. The policy removes the idle-dependent
+transition but does not recover default fast performance.
+The holder's query reports engine/peak 0.241379 and
+memory/peak 2.25 under profiling, and 0.206897 and 0.5
+after restoring default. The memory ratio exceeds unity;
+do not infer a physical memory frequency from that value.
+These queries are point observations, not in-dispatch
+frequency measurements. No matched D3D12 post-release
+campaign is included.
+
+The `probe-clock-peak` suite requests the native peak
+policy using the same Vulkan fixture. The
+`--hold-peak-clocks <adapter>` command permits the same
+cross-API test without Vulkan submissions. Peak is a
+diagnostic clock/power policy, not a production requirement;
+restoration and a matched ordinary D3D12 measurement are
+required before evaluating the cross-API effect.

@@ -314,11 +314,10 @@ int main(int argc, char** argv) {
         }
         if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--bench-foundation") {
             const std::string_view suite=argc==5?argv[4]:"all";
+            if (suite=="probe-clock-profiling" || suite=="probe-clock-peak")
+                throw std::invalid_argument("clock override requires Vulkan");
             d3d12::device device(adapter_index(argv[3]));
-            const bool profiling=suite=="probe-clock-profiling";
-            if (profiling) device.set_profiling_clocks(true);
             benchmark_foundation(device, argv[2], suite);
-            if (profiling) device.set_profiling_clocks(false);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-dot") {

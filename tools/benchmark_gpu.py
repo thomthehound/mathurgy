@@ -439,6 +439,7 @@ FOUNDATION_SUITES = {
     "probe-gap-fine": {case[0] for case in PROBE_GAP_FINE_CASES},
     "probe-clock": {case[0] for case in PROBE_CLOCK_CASES},
     "probe-clock-profiling": {case[0] for case in PROBE_CLOCK_CASES},
+    "probe-clock-peak": {case[0] for case in PROBE_CLOCK_CASES},
     "bandwidth": {case[0] for case in BANDWIDTH_CASES},
     "complex": {case[0] for case in COMPLEX_CASES},
     "fourier": {case[0] for case in FOURIER_CASES},
@@ -489,7 +490,7 @@ def foundation_cases(suite):
         return PROBE_GAP_CASES
     if suite == "probe-gap-fine":
         return PROBE_GAP_FINE_CASES
-    if suite in ("probe-clock", "probe-clock-profiling"):
+    if suite in ("probe-clock", "probe-clock-profiling", "probe-clock-peak"):
         return PROBE_CLOCK_CASES
     if suite in SPATIAL_TRANSITION_CASES:
         return SPATIAL_TRANSITION_CASES[suite]
@@ -1071,6 +1072,8 @@ def main():
     wide = args.experiment.startswith("significand53-")
     native = args.experiment.endswith(("-native", "-native-cooperative"))
     args.backend = args.backend or ("vk" if cooperative else "both")
+    if foundation and args.suite in ("probe-clock-profiling", "probe-clock-peak") and args.backend != "vk":
+        parser.error("clock override suites require --backend vk")
     if args.prime_d3d12 and (not foundation or args.suite not in SPATIAL_TRANSITION_CASES or
                              args.backend != "vk" or not args.no_run_warmup or args.baseline):
         parser.error("--prime-d3d12 requires a Vulkan spatial transition suite, --no-run-warmup and no baseline")
@@ -1134,7 +1137,7 @@ def main():
                           summarize(directory / result["stdout"], directory, name, matrix, matrix_cases))
                 if foundation and args.suite in ("radix-trace", "radix-probe"):
                     validate_radix_trace(directory / result["stderr"], groups, args.suite)
-                if foundation and args.suite in ("probe-gap", "probe-gap-fine", "probe-clock", "probe-clock-profiling"):
+                if foundation and args.suite in ("probe-gap", "probe-gap-fine", "probe-clock", "probe-clock-profiling", "probe-clock-peak"):
                     validate_probe_gap(directory / result["stderr"], groups, selected_cases)
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"
