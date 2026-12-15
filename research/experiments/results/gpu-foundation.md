@@ -1845,3 +1845,34 @@ provide margins against both observed boundaries. Compare
 against the continuous symmetric and stopped controls.
 Frequency and scheduling measurements are required to
 distinguish timed performance policy from other mechanisms.
+
+### Asymmetric queue-transition recovery
+
+The 150 ms held / 450 ms released trace contains 10486
+contiguous, verified eight-dispatch batches over 29.9999 s
+(83888 dispatches). All batches fall below 300 us per dispatch.
+Median, 99th percentile and maximum GPU intervals per
+dispatch are 256.985, 257.656 and 259.740 us. Complete
+throughput is 2796.27 dispatches/s, 78.8% above the unprimed
+control and 15.1% above the symmetric 500 ms run. The GPU
+interval is 2.09 times faster than the unprimed median.
+
+The corresponding pulse trace brackets the full measurement
+and contains 73 creations and 73 releases. Mean creation and
+release API durations are 3.275 and 1.707 ms, respectively.
+Actual held waits range from 152.10 to 160.64 ms (mean
+156.09 ms); released waits range from 456.04 to 463.14 ms
+(mean 460.52 ms). All remain within the previously observed
+recovery windows.
+
+Of 10486 submissions, 136 overlap a queue operation.
+The overlapping GPU intervals have median 257.323 us and
+99th percentile 258.496 us per dispatch, versus 256.985 and
+257.610 us without overlap. The overlapping recording-through-
+completion wall interval per dispatch has median 270.744 us
+and 99th percentile 288.686 us, versus 273.650 and 281.600 us
+without overlap. No overlapping batch enters the slow regime.
+These results establish sustained recovery for this fixture,
+not for all workloads or extended operating durations.
+The stopped-utility repetition, engine frequency, power cost
+and cross-device behavior remain unverified.
