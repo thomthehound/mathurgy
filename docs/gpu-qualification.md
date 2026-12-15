@@ -936,3 +936,15 @@ not the preceding work. Each sample verifies the exact final field.
 The existing chronological run-order evidence and optional coarse
 Windows performance counters can identify associations, not GPU
 clock or driver-state causation. No timestamp mechanism changes.
+
+The initial diagnostic completed all numerical stages but the
+Windows counter collector terminated on an invalid counter sample.
+The trace file is empty. Independent raw timing analysis remains
+usable; telemetry coverage and campaign finalization failed.
+The collector preserves per-counter status, emits null rather
+than a numeric value for invalid data, and retains counter errors
+in its error log. At least one valid sample from each requested
+counter category is required. Missing samples remain missing.
+The benchmark records the collector as a separate stage and
+finalizes numerical summaries even when requested telemetry fails;
+the overall campaign still fails.

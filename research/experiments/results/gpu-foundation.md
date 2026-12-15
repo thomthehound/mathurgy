@@ -1193,3 +1193,34 @@ can dominate qualified evaluation error, particularly at high
 order; allocation reduction alone does not justify it. A
 streamed or fused moment accumulation remains an algorithmic
 alternative when the ladder has no independent consumer.
+
+### Isolated spatial timing regimes
+
+The initial predecessor/batch-depth diagnostic passed all 23
+numerical stages with 360 measured and 360 warm-up samples.
+All numerical-stage error logs are empty; independently
+recomputed per-process timing medians match the retained summaries.
+Windows counter collection terminated with CounterApiError
+(invalid counter sample), produced no telemetry, and prevented
+normal campaign finalization. The following medians of measured
+process medians are independently reconstructed from raw evidence;
+they are not a successful traced campaign. Units are microseconds
+per target dispatch (32-dispatch batch interval divided by 32).
+
+| Order | Predecessor | D3D12 single / batch | Vulkan single / batch |
+| --- | --- | ---: | ---: |
+| Forward | None | 274.96 / 280.88 | 535.72 / 555.34 |
+| Forward | Conventional | 287.28 / 285.15 | 536.44 / 535.68 |
+| Forward | Tiled | 291.48 / 289.14 | 536.00 / 535.89 |
+| Reverse | None | 275.72 / 278.67 | 537.40 / 536.43 |
+| Reverse | Conventional | 284.08 / 282.07 | 537.48 / 536.62 |
+| Reverse | Tiled | 291.52 / 285.80 | 536.08 / 535.99 |
+
+Measured process-median ranges across all conditions are
+274.84–296.00 us on D3D12 and 522.76–577.16 us on Vulkan.
+Neither the tested immediate predecessor nor 32 repeated
+dispatches recovers the earlier approximately 255 us Vulkan
+regime. The persistent difference in device intervals is not
+explained by per-submission host overhead. The earlier regime
+remains unexplained; no device-clock or driver-state correlation
+is available from this run.

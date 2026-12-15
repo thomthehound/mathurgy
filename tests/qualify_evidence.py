@@ -442,3 +442,20 @@ if len(nonlinear_cases) != 33 or nonlinear_cases & foundation_cases("campaign"):
 regime_cases = foundation_cases("spatial-regime")
 if len(regime_cases) != 12 or regime_cases & foundation_cases("spatial"):
     raise AssertionError("spatial regime benchmark matrix mismatch")
+
+# A real collector subprocess can fail independently of completed benchmark
+# evidence. Its result must survive context exit without suppressing summaries.
+from benchmark_gpu import performance_trace
+with TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    for code, expected, exit_code in (("print('{}')", True, 0),
+                                      ("import sys; print('counter failure', file=sys.stderr); sys.exit(7)", False, 7),
+                                      ("pass", False, 0)):
+        with performance_trace(root, [sys.executable, "-c", code]) as trace:
+            pass
+        if trace["passed"] != expected or trace["returncode"] != exit_code or (root / "performance-counters.stop").exists():
+            raise AssertionError("incorrect trace completion status")
+        if (not expected) != ("error" in trace):
+            raise AssertionError("incorrect trace failure diagnosis")
+        if exit_code and "counter failure" not in (root / trace["stderr"]).read_text(encoding="utf-8"):
+            raise AssertionError("missing collector error output")

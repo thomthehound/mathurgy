@@ -608,18 +608,20 @@ def write_foundation_run_order(directory, manifest, groups_by_stage):
 
 
 @contextmanager
-def performance_trace(directory, enabled):
-    if not enabled:
-        yield
+def performance_trace(directory, command):
+    if command is None:
+        yield None
         return
     stop = directory / "performance-counters.stop"
     trace = directory / "performance-counters.jsonl"
-    command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
-               str(ROOT / "tools/trace_gpu.ps1"), "-StopFile", str(stop)]
-    with trace.open("wb") as out, (directory / "performance-counters.stderr.log").open("wb") as err:
+    stderr = directory / "performance-counters.stderr.log"
+    command = [*command, str(stop)]
+    result = {"name": "performance-trace", "command": command, "stdout": trace.name,
+              "stderr": stderr.name, "passed": False}
+    with trace.open("wb") as out, stderr.open("wb") as err:
         process = subprocess.Popen(command, stdout=out, stderr=err)
         try:
-            yield
+            yield result
         finally:
             stop.touch()
             try:
@@ -627,11 +629,14 @@ def performance_trace(directory, enabled):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
-                raise RuntimeError("performance counter collection failed to stop")
+                result["error"] = "performance counter collection failed to stop"
             finally:
                 stop.unlink()
-    if process.returncode != 0 or not trace.stat().st_size:
-        raise RuntimeError("performance counter collection failed; see trace logs")
+            result["returncode"] = process.returncode
+    if "error" not in result:
+        result["passed"] = process.returncode == 0 and trace.stat().st_size > 0
+        if not result["passed"]:
+            result["error"] = "performance counter collection failed; see trace logs"
 
 
 def compare_foundation(directory, baseline, backend, manifest, runs):
@@ -1000,7 +1005,9 @@ def main():
                 manifest.update(complete=True, passed=False)
                 write_json(manifest_path, manifest)
                 raise SystemExit("Physical qualification failed; see " + str(manifest_path))
-        with performance_trace(directory, args.trace):
+        trace_command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+                         str(ROOT / "tools/trace_gpu.ps1"), "-StopFile"] if args.trace else None
+        with performance_trace(directory, trace_command) as trace_result:
             for run in range(args.runs):
                 order = backends if run % 2 == 0 else backends[::-1]
                 for backend in order:
@@ -1023,6 +1030,10 @@ def main():
                         results[backend].append(groups)
                         if foundation:
                             groups_by_stage[name] = groups
+        if trace_result is not None:
+            manifest["stages"].append(trace_result)
+            write_json(manifest_path, manifest)
+            print("performance-trace: " + ("PASS" if trace_result["passed"] else "FAIL (see trace logs)"), flush=True)
         if foundation and groups_by_stage:
             write_foundation_run_order(directory, manifest, groups_by_stage)
         for backend, runs in results.items():
