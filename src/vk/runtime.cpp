@@ -377,8 +377,17 @@ struct device::implementation {
                 families[family].queueCount == 0)
                 throw std::invalid_argument("requested queue family does not support compute");
         } else {
-            while (family < count && (!(families[family].queueFlags & VK_QUEUE_COMPUTE_BIT) ||
-                                      families[family].queueCount == 0)) ++family;
+            const auto rank = [](const VkQueueFamilyProperties& candidate) {
+                return std::pair{candidate.timestampValidBits != 0,
+                                 !(candidate.queueFlags & VK_QUEUE_GRAPHICS_BIT)};
+            };
+            family = count;
+            for (uint32_t i = 0; i < count; ++i) {
+                if (!(families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) || !families[i].queueCount)
+                    continue;
+                if (family == count || rank(families[i]) > rank(families[family]))
+                    family = i;
+            }
             if (family == count) throw std::runtime_error("compute queue unavailable");
         }
         std::cout << "Vulkan queue family: " << family << ", flags " << families[family].queueFlags

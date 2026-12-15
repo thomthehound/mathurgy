@@ -1208,9 +1208,13 @@ queue counts, graphics/compute/transfer flags and timestamp widths.
 The spatial timeline accepts an optional final queue-family index:
 `--bench-spatial-timeline <shader-directory> <adapter-index> <trace.csv> [queue-family]`.
 The selected family must support compute; timed submissions also
-require timestamps. Without an explicit family the runtime retains
-its first compute-capable family selection. The runtime reports
-the selected family at creation. Compare each timestamp-capable
-compute family with the pulse and telemetry stopped, followed by
-a repeat of the initial family. A Vulkan queue-family index is not
-a Windows GPU Engine node ordinal.
+require timestamps. Default selection prefers timestamp-capable
+compute families, then graphics-free compute within that class;
+ties retain native enumeration order. Explicit selection overrides
+the default. The runtime reports the selected family at creation.
+Compare each timestamp-capable compute family with the pulse and
+telemetry stopped, followed by a repeat of the initial family.
+A Vulkan queue-family index is not a Windows GPU Engine node ordinal.
+Earlier spatial recovery campaigns used the first compute-capable
+family; new default-family results must not be treated as repeats
+of those measurements.

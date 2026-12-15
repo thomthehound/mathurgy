@@ -69,6 +69,8 @@ class device {
                                 std::span<const Binding> writes, gpu::constants constants);
 public:
     static constexpr unsigned gemm_tile = gpu::specification(gpu::kernel::gemm).spirv_tile;
+    // Default selection prefers timestamp-capable compute families, then graphics-free compute.
+    // An explicit family selects that native compute-capable family directly.
     explicit device(unsigned adapter, unsigned in_flight = 1,
                     matrix_arithmetic matrix = matrix_arithmetic::none, wide_arithmetic wide = {},
                     shader_memory memory_model = shader_memory::ordinary,

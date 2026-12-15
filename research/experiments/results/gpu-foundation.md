@@ -2050,3 +2050,46 @@ Vulkan queue family; the observed workload is attributed to
 the 3D node. Compare explicitly selected compute-capable
 families with no external intervention before introducing
 additional arithmetic probes.
+
+### Native Vulkan queue-family comparison
+
+The Radeon 8060S exposes eight queues in family 0
+(graphics/compute/transfer) and eight in family 1
+(compute/transfer without graphics). Both support 64-bit
+timestamps. The remaining three families do not support
+compute. Explicit queue selection leaves the shader,
+allocation and workload unchanged.
+
+Four 30-second spatial timelines in mirrored 0,1,1,0
+order run without the external pulse or telemetry sampler.
+All 27302 eight-dispatch batches have contiguous sequences
+and ordered host timestamps (218416 verified dispatches).
+
+| Run | Family | GPU median (us/dispatch) | GPU p99 (us/dispatch) | Fast batches (<300 us) | Verified dispatches/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | 537.785 | 628.857 | 0/5075 | 1353.15 |
+| 2 | 1 | 257.660 | 258.635 | 8552/8552 | 2280.42 |
+| 3 | 1 | 257.960 | 258.630 | 8602/8603 | 2294.00 |
+| 4 | 0 | 537.895 | 633.391 | 54/5072 | 1352.37 |
+
+Family 1 sustains the fast regime independently of D3D12.
+Its one batch above 300 us takes 324.755 us per dispatch;
+none exceed 450 us. The final family 0 run begins with
+54 fast batches, last starting at 179.048 ms, followed
+by its first slow batch at 182.987 ms. The transient
+after family 1 execution resembles the cross-API recovery
+window, but the exact trigger is not isolated by these
+separate processes. The mirrored sequence establishes
+a native queue-family-dependent performance distinction,
+not a universal defect in graphics-capable queues.
+
+The compute runtime now prefers timestamp-capable compute
+families, then graphics-free compute within that class,
+retaining native enumeration order for ties. Explicit family
+selection remains available. No external intervention is
+required by the runtime. Existing numerical, asynchronous,
+indirect and host-visible contracts require requalification
+on the newly selected default. Independent workload
+performance and the underlying shared device policy remain
+open. Earlier results using the original first compute
+family are not measurements of the new default.
