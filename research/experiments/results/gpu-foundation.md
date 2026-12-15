@@ -938,3 +938,45 @@ Retain the measured controls and compare parallel destination-owned
 traversal, avoiding pair-proportional storage and shortening
 accumulation chains. No trajectory-level conservation conclusion
 follows from this campaign.
+
+### Parallel destination-owned periodic traversal
+
+Five paired warm-up and measured processes passed all 23 stages, 720
+measured and 720 warm-up samples, 24 configurations per API. Recomputed
+raw process medians match the summaries; error logs are empty. All timed
+numerical checks passed. GPU time in microseconds, scalar / 32 lanes:
+
+| Particles | Distribution | Lifecycle | D3D12 | Vulkan |
+| ---: | --- | --- | ---: | ---: |
+| 64 | Clustered | Retained | 15.00 / 6.84 | 20.84 / 6.32 |
+| 64 | Clustered | Rebuilt | 21.16 / 13.00 | 25.76 / 11.40 |
+| 64 | Dispersed | Retained | 21.92 / 7.44 | 31.44 / 7.72 |
+| 64 | Dispersed | Rebuilt | 28.20 / 14.24 | 36.36 / 12.68 |
+| 257 | Clustered | Retained | 47.00 / 8.60 | 67.16 / 10.80 |
+| 257 | Clustered | Rebuilt | 55.28 / 16.32 | 74.56 / 18.08 |
+| 257 | Dispersed | Retained | 49.32 / 8.56 | 71.08 / 8.72 |
+| 257 | Dispersed | Rebuilt | 57.00 / 16.16 | 78.60 / 15.92 |
+| 1025 | Clustered | Retained | 176.72 / 17.68 | 254.08 / 38.88 |
+| 1025 | Clustered | Rebuilt | 185.12 / 25.64 | 263.04 / 46.68 |
+| 1025 | Dispersed | Retained | 158.08 / 12.96 | 236.08 / 22.28 |
+| 1025 | Dispersed | Rebuilt | 166.04 / 20.92 | 243.12 / 29.92 |
+
+Parallel traversal wins every matched GPU and wall comparison. At
+1025 particles, rebuilt wall medians fall from 251.3/321.5 to
+83.2/103.4 microseconds clustered and from 230.2/302.9 to 78.3/83.8
+microseconds dispersed (D3D12/Vulkan). Relative to the earlier retained
+incidence campaign, its 1025-particle GPU medians are smaller in all
+four matched cases. This is a cross-campaign comparison; the dispersed
+differences are smaller than the clustered ones. No pair-proportional
+global workspace is required, and the mathematical interaction
+multiplicity is unchanged relative to scalar traversal. Parallelism
+within one destination and the local reduction tree are independently
+selectable from ownership and pair materialization. The benchmark does
+not record numerical error maxima or trajectory drift.
+
+Median max/min process-median spread is 0.67%/1.00%. The 1025 clustered
+Vulkan retained parallel case has process medians 38.92, 38.88, 23.68,
+39.12 and 24.24 microseconds; the timing regimes remain unresolved.
+Retain scalar traversal as a control and qualify the parallel edge
+cases and temporal composition. No universal lane selection threshold
+is established.
