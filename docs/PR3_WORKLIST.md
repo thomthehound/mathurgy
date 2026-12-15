@@ -80,7 +80,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Qualify native complex Hermitian eigensystems with phase-aware unitary rotations and clustered subspaces.
 - [x] Qualify generalized Hermitian-definite eigensystems through batched Cholesky, triangular congruence and back-transformation, including indefinite metrics and metric orthogonality.
 - [x] Qualify native real and complex FP64 GEMM, exact dyadic products, transpose/adjoint, pitched storage and cancellation beyond FP32 resolution.
-- [ ] Qualify compensated binary32 contraction with independently corrected product and accumulation rounding, cancellation and general dyadic reference cases.
+- [x] Qualify compensated binary32 contraction with independently corrected product and accumulation rounding, cancellation and general dyadic reference cases.
+- [ ] Compare resident real FP32, blocked FP32, compensated FP32 and native FP64 contraction timings and error against matched exact binary64 references.
 
 - [ ] Batched small/medium dense contractions, factorizations and multiple-RHS solves. Implement QR/orthogonalization and real symmetric/complex Hermitian eigensystems for explicit supported domains; include a generalized Hermitian-definite problem through a composed solve.
 - [ ] Qualify ill-conditioned and nontridiagonal solver fixtures, true residuals, breakdown, residual replacement/refinement and independently converging batches. Do not silently regularize or reduce precision.

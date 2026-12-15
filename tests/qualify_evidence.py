@@ -324,6 +324,9 @@ nd_fourier_cases = foundation_cases("nd-fourier")
 if len(nd_fourier_cases) != 200 or nd_fourier_cases & (fourier_cases | real_fourier_cases | foundation_cases("campaign")):
     raise AssertionError("multidimensional Fourier benchmark matrix mismatch")
 
+precision_cases = foundation_cases("precision")
+if len(precision_cases) != 24 or precision_cases & foundation_cases("campaign"):
+    raise AssertionError("precision benchmark matrix mismatch")
 spatial_cases = foundation_cases("spatial")
 if len(spatial_cases) != 108 or spatial_cases & foundation_cases("campaign"):
     raise AssertionError("spatial benchmark matrix mismatch")

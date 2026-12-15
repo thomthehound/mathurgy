@@ -189,6 +189,13 @@ POISSON_CASES = {
     if op == "nd_fft_real" and variant%8 < 4
 }
 
+PRECISION_CASES = {
+    (op, m, n, k, pattern)
+    for m,n,k in ((64,64,257), (192,128,1024), (512,512,256))
+    for pattern in (0,1)
+    for op in ("precision_fp32", "precision_fp32_blocked", "precision_compensated", "precision_fp64")
+}
+
 SPATIAL_CASES = {
     (op, ny, nx, 16, groups*2+boundary)
     for nx,ny in ((63,47), (256,192))
@@ -338,6 +345,7 @@ FOUNDATION_SUITES = {
     "field-poisson": {case[0] for case in FIELD_POISSON_CASES},
     "block-sparse": {case[0] for case in BLOCK_SPARSE_CASES},
     "spatial": {case[0] for case in SPATIAL_CASES},
+    "precision": {case[0] for case in PRECISION_CASES},
     "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
@@ -356,7 +364,7 @@ FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in
 def foundation_cases(suite):
     if suite in COMPLETION_CASES:
         return COMPLETION_CASES[suite]
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES | ND_FOURIER_CASES | POISSON_CASES | FIELD_POISSON_CASES | BLOCK_SPARSE_CASES | SPATIAL_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES | ND_FOURIER_CASES | POISSON_CASES | FIELD_POISSON_CASES | BLOCK_SPARSE_CASES | SPATIAL_CASES | PRECISION_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 

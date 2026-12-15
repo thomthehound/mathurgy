@@ -231,8 +231,9 @@ int main(int argc, char** argv) {
             return 0;
         }
         if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--bench-foundation") {
-            vk::device device(adapter_index(argv[3]));
-            benchmark_foundation(device, argv[2], argc == 5 ? argv[4] : "all");
+            const std::string_view suite=argc==5?argv[4]:"all";
+            vk::device device(adapter_index(argv[3]),1,vk::matrix_arithmetic::none,{false,suite=="precision"});
+            benchmark_foundation(device, argv[2], suite);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-dot") {

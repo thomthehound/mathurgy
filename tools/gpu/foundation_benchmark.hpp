@@ -4,6 +4,7 @@
 #include "indexed_cases.hpp"
 #include "fourier_cases.hpp"
 #include <mathurgy/gpu/gemm.hpp>
+#include <mathurgy/gpu/precision.hpp>
 #include <mathurgy/gpu/complex.hpp>
 #include <mathurgy/gpu/fourier.hpp>
 #include <complex>
@@ -86,6 +87,99 @@ void foundation_exact(Device& device, Pipeline& fill, std::string_view operation
         if (actual!=expected) throw std::runtime_error("foundation numerical mismatch: "+std::string(operation));
         return 0u;
     });
+}
+
+template<class Device>
+void benchmark_precision(Device& device,const std::filesystem::path& shaders) {
+    using gpu::memory;
+    auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
+    auto ordinary=gpu::make_gemm_pipelines(device,shaders,fill);
+    auto blocked=gpu::make_gemm_pipelines<64>(device,shaders,fill);
+    auto compensated=device.create_pipeline(gpu::kernel::gemm_compensated,shaders);
+    auto native=device.create_pipeline(gpu::kernel::gemm_fp64,shaders);
+    std::cerr << std::setprecision(std::numeric_limits<double>::max_digits10);
+    for (const auto shape:{std::array{64u,64u,257u},std::array{192u,128u,1024u},std::array{512u,512u,256u}})
+        for (unsigned pattern:{0u,1u}) {
+            const auto [m,n,k]=shape;
+            std::vector<float> a(std::size_t(m)*k),b(std::size_t(k)*n);
+            for (unsigned r=0;r<m;++r) for (unsigned i=0;i<k;++i) {
+                if (pattern==0)
+                    a[r*k+i]=float(int((r*123457u+i*456791u+11)%2097143u)-1048571)/1048576.f;
+                else {
+                    const std::array<float,5> terms{1.f,0x1p-25f,-1.f,1.f+0x1p-13f,-1.f};
+                    a[r*k+i]=i<k-k%5?std::ldexp(terms[i%5],int(r%5)-2):0.f;
+                }
+            }
+            for (unsigned i=0;i<k;++i) for (unsigned c=0;c<n;++c) {
+                if (pattern==0)
+                    b[i*n+c]=float(int((i*65713u+c*91381u+23)%2097131u)-1048565)/1048576.f;
+                else
+                    b[i*n+c]=std::ldexp(i%5==3?1.f-0x1p-13f:1.f,int(c%5)-2);
+            }
+            // Exact binary64 reference: pattern 0 has at most 1024
+            // products of 20-bit integer numerators over 2^40.
+            // Pattern 1 consists of complete dyadic cancellation blocks.
+            std::vector<double> expected(std::size_t(m)*n),magnitude(expected.size());
+            for (unsigned r=0;r<m;++r) for (unsigned i=0;i<k;++i)
+                for (unsigned c=0;c<n;++c) {
+                    const double p=double(a[r*k+i])*b[i*n+c];
+                    expected[r*n+c]+=p;
+                    magnitude[r*n+c]+=std::abs(p);
+                }
+            auto da=foundation_upload(device,a),db=foundation_upload(device,b);
+            const std::vector<double> aw(a.begin(),a.end()),bw(b.begin(),b.end());
+            auto wa=foundation_upload(device,aw),wb=foundation_upload(device,bw);
+            const row_major_layout al{m,k},bl{k,n},cl{m,n};
+            auto run=[&]<class T>(std::string_view operation,auto record,bool corrected) {
+                const std::vector<T> seed(expected.size(),(std::numeric_limits<T>::max)());
+                auto initial=foundation_upload(device,seed);
+                auto output=gpu::allocate<T>(device,seed.size(),memory::device);
+                auto readback=gpu::allocate<T>(device,seed.size(),memory::readback);
+                std::vector<T> actual(seed.size());
+                int sample=-1;
+                foundation_samples(device,operation,m,n,k,pattern,[&] {
+                    device.begin(); gpu::copy(device,initial.view(),output.view()); device.submit();
+                },[&] { record(output.matrix(cl)); },[&] {
+                    device.begin(); gpu::copy(device,output.view(),readback.view()); device.submit();
+                    readback.read(actual);
+                    double max_error=0.,error_sq=0.,reference_sq=0.,scaled_error=0.;
+                    std::size_t rounded_matches=0;
+                    for (std::size_t j=0;j<actual.size();++j) {
+                        const double e=std::abs(double(actual[j])-expected[j]);
+                        if constexpr (std::is_same_v<T,double>) {
+                            if (actual[j]!=expected[j])
+                                throw std::runtime_error("FP64 precision benchmark exact reference mismatch");
+                        } else {
+                            const double bound=corrected?6e-8*std::abs(expected[j])+3e-11*magnitude[j]:
+                                2.*double(k)*std::numeric_limits<float>::epsilon()*magnitude[j];
+                            if (!(e<=bound) || (corrected && pattern==1 && actual[j]!=static_cast<float>(expected[j])))
+                                throw std::runtime_error("FP32 precision benchmark numerical mismatch");
+                        }
+                        max_error=std::max(max_error,e);
+                        error_sq+=e*e; reference_sq+=expected[j]*expected[j];
+                        if (magnitude[j]>0.) scaled_error=std::max(scaled_error,e/magnitude[j]);
+                        if (actual[j]==static_cast<T>(expected[j])) ++rounded_matches;
+                    }
+                    std::cerr << "Precision accuracy," << operation << ',' << m << ',' << n << ',' << k
+                              << ',' << pattern << ',' << sample++ << ',' << max_error << ','
+                              << std::sqrt(error_sq/reference_sq) << ',' << scaled_error << ','
+                              << rounded_matches << ',' << actual.size() << '\n';
+                    return 0u;
+                });
+            };
+            run.template operator()<float>("precision_fp32",[&](auto c) {
+                gpu::gemm(device,ordinary,da.matrix(al),db.matrix(bl),c);
+            },false);
+            run.template operator()<float>("precision_fp32_blocked",[&](auto c) {
+                gpu::gemm(device,blocked,da.matrix(al),db.matrix(bl),c);
+            },false);
+            run.template operator()<float>("precision_compensated",[&](auto c) {
+                gpu::gemm_compensated(device,compensated,fill,da.matrix(al),db.matrix(bl),c);
+            },true);
+            run.template operator()<double>("precision_fp64",[&](auto c) {
+                gpu::gemm(device,native,fill,wa.matrix(al),wb.matrix(bl),c);
+            },false);
+        }
 }
 
 template<class Device>
@@ -2012,7 +2106,7 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
 }
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,27> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial",
+    constexpr std::array<std::string_view,28> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "precision",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
         "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
@@ -2033,6 +2127,8 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         benchmark_block_sparse(device,shaders);
     } else if (suite == "spatial") {
         benchmark_spatial(device,shaders);
+    } else if (suite == "precision") {
+        benchmark_precision(device,shaders);
     } else if (suite == "complex") {
         benchmark_complex(device,shaders);
     } else if (suite == "campaign") {
