@@ -805,7 +805,6 @@ void benchmark_spatial(Device& device,const std::filesystem::path& shaders,std::
                             if (actual!=expected)
                                 throw std::runtime_error("spatial transition reference mismatch");
                         };
-                        std::this_thread::sleep_for(std::chrono::seconds(5));
                         for (unsigned phase=0;phase<depths.size();++phase) {
                             const unsigned depth=depths[phase];
                             if (phase>=idle_start)

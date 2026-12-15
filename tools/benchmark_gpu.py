@@ -917,6 +917,7 @@ def main():
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--no-run-warmup", action="store_true", help="omit the matching warm-up process before each collected run")
     parser.add_argument("--trace", action="store_true", help="diagnostic Windows GPU engine and CPU counter sampling")
+    parser.add_argument("--prime-d3d12", action="store_true", help="run two D3D12 spatial-regime processes immediately before each Vulkan spatial transition sequence")
     parser.add_argument("--suite", choices=FOUNDATION_SUITES, default="all", help="foundation workload group")
     parser.add_argument("--baseline", type=Path, help="successful foundation evidence directory to compare")
     args = parser.parse_args()
@@ -943,6 +944,9 @@ def main():
     wide = args.experiment.startswith("significand53-")
     native = args.experiment.endswith(("-native", "-native-cooperative"))
     args.backend = args.backend or ("vk" if cooperative else "both")
+    if args.prime_d3d12 and (not foundation or args.suite not in SPATIAL_TRANSITION_CASES or
+                             args.backend != "vk" or not args.no_run_warmup or args.baseline):
+        parser.error("--prime-d3d12 requires a Vulkan spatial transition suite, --no-run-warmup and no baseline")
     if cooperative and args.backend != "vk":
         parser.error("cooperative matrix experiments require Vulkan cooperative INT8")
     build = args.build_dir.resolve()
@@ -962,6 +966,8 @@ def main():
                 "stages": [], "complete": False, "performance_trace": args.trace}
     if foundation:
         manifest["suite"] = args.suite
+        if args.suite in SPATIAL_TRANSITION_CASES:
+            manifest["d3d12_prime_processes_per_run"] = 2 if args.prime_d3d12 else 0
         manifest["cases"] = sorted(selected_cases)
         if args.baseline:
             manifest["baseline"] = str(args.baseline.resolve())
@@ -975,12 +981,13 @@ def main():
     write_json(manifest_path, manifest)
     print("Evidence:", directory, flush=True)
 
-    def stage(name, command, benchmark=False, matrix_cases=(), backend=None):
+    def stage(name, command, benchmark=False, matrix_cases=(), backend=None, foundation_case_set=None):
         groups = None
         result = run_stage(name, command, directory, args.timeout, os.environ.copy())
         if benchmark and result["passed"]:
             try:
-                groups = (summarize_foundation(directory / result["stdout"], directory, name, selected_cases) if foundation else
+                groups = (summarize_foundation(directory / result["stdout"], directory, name,
+                                               selected_cases if foundation_case_set is None else foundation_case_set) if foundation else
                           summarize_lifecycle(directory / result["stdout"], directory, name) if lifecycle else
                           summarize_provisioned(directory / result["stdout"], directory, name) if provisioned else
                           summarize_inflight(directory / result["stdout"], directory, name, inflight_cases, backend) if inflight else
@@ -1007,6 +1014,12 @@ def main():
         groups_by_stage = {}
         for backend in backends:
             stage(backend + "-capabilities", [executables[backend], "--capabilities", str(args.adapter)])
+        if args.prime_d3d12:
+            prime_exe = str(build / "Release" / "mathurgy-qualify-d3d12.exe")
+            if not stage("d3d12-capabilities", [prime_exe, "--capabilities", str(args.adapter)])[0]:
+                manifest.update(complete=True, passed=False)
+                write_json(manifest_path, manifest)
+                raise SystemExit("D3D12 prime capability probe failed; see " + str(manifest_path))
         if completion:
             for backend in backends:
                 stage(backend + "-qualify-" + completion,
@@ -1027,6 +1040,17 @@ def main():
                          str(ROOT / "tools/trace_gpu.ps1"), "-StopFile"] if args.trace else None
         with performance_trace(directory, trace_command) as trace_result:
             for run in range(args.runs):
+                if args.prime_d3d12:
+                    for prime in range(2):
+                        name = f"d3d12-prime-{2*run+prime+1}"
+                        passed, groups = stage(name, [prime_exe, "--bench-foundation",
+                            str(build / "shaders"), str(args.adapter), "spatial-regime"],
+                            True, backend="d3d12", foundation_case_set=SPATIAL_REGIME_CASES)
+                        if not passed:
+                            manifest.update(complete=True, passed=False)
+                            write_json(manifest_path, manifest)
+                            raise SystemExit("D3D12 prime failed; see " + str(manifest_path))
+                        groups_by_stage[name] = groups
                 order = backends if run % 2 == 0 else backends[::-1]
                 for backend in order:
                     cases = SIGNIFICAND53_CASES.union(SIGNIFICAND53_NATIVE_CASES if native else ()) if wide else SIGNIFICAND_CASES.union(NATIVE_CASES if native else ()) if full else MATRIX_CASES.union(

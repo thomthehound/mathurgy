@@ -970,8 +970,8 @@ not part of the measured aggregate.
 The spatial-transition-direct and spatial-transition-tiled suites
 use the same isolated spatial fixture, target pipeline and target
 destination as the spatial-regime suite. Separate processes use
-one prelude kernel exclusively. After five seconds of idle time,
-three individual target probes establish the observed baseline.
+one prelude kernel exclusively. Three individual target probes
+establish the observed baseline immediately after fixture setup.
 The next phases interleave each timed prelude with one timed
 conventional target dispatch. The prelude depth is 1 at phase 1,
 8 at phase 2, and 32 at phases 3 through 12. Each phase records
@@ -996,3 +996,20 @@ insufficient to identify transitions. Run without a preceding
 warm-up process for the initial comparison. If a process begins
 in the slow regime, it cannot independently establish the
 fast-to-slow trigger.
+
+The initial two unprimed transition processes, which included
+a five-second delay after fixture setup, passed all numerical
+checks but began in the slower regime. Neither establishes
+transition onset. All three preceding fast starts occurred in
+the first Vulkan process immediately following two complete
+D3D12 spatial-regime processes. Subsequent transition studies
+omit the initial intentional delay and may request
+--prime-d3d12, recording those two D3D12 processes immediately
+before each Vulkan sequence. Priming requires a Vulkan-only
+transition suite with no preceding Vulkan warm-up process.
+The D3D12 stages retain their own validated raw timings and
+chronological records and are excluded from Vulkan aggregates.
+Unprimed sequences with the same revised initial setup provide
+the control. There is no assumption that priming establishes a
+particular device state; the measured initial probes determine
+whether a fast-to-slow transition can be observed.

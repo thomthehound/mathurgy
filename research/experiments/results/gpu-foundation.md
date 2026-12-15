@@ -1302,3 +1302,36 @@ with the same target pipeline are needed to isolate the trigger.
 Pipeline recreation or static shader compilation alone cannot
 account for the observed within-process transition. Coarse
 telemetry does not establish its cause.
+
+### Unprimed within-process transition sequences
+
+Both Vulkan-only sequences passed all three stages, with 84
+timed submissions each (48 conventional probes and 36 prelude
+batches), no discarded submissions and empty error logs.
+Independent medians match all retained summaries. Both include
+the original five-second initial idle interval and begin in the
+slow regime. Median conventional probe GPU times in microseconds:
+
+| Phase | Conventional prelude | Tiled prelude |
+| --- | ---: | ---: |
+| Initial | 537.12 | 537.32 |
+| 1 dispatch | 537.76 | 536.60 |
+| 8 dispatches | 537.96 | 536.76 |
+| Final 32-dispatch batch | 539.60 | 525.48 |
+| Idle 1 s | 540.12 | 540.08 |
+| Idle 5 s | 539.84 | 540.04 |
+| Idle 15 s | 540.20 | 539.40 |
+
+All 48 conventional probes range from 524.44 to 843.13 us in
+the conventional-only sequence and 523.76 to 1190.79 us in
+the tiled-prelude sequence. First probes after 5 and 15 seconds
+idle are 843.13/831.60 us and 998.12/885.28 us respectively.
+No fast regime is observed; idle can increase initial probe
+latency. Tiled prelude dispatches themselves range from 197.47
+to 201.96 us (normalized batch intervals). The slow initial
+state prevents any conclusion about whether tiled work triggers
+the transition. All three previously observed fast initial
+Vulkan processes immediately followed two D3D12 spatial-regime
+processes, a precondition absent here. The next controlled
+comparison removes the initial intentional idle and varies
+that cross-API precondition explicitly.
