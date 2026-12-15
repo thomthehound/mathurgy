@@ -2571,3 +2571,86 @@ and agreement with ordinary batch timestamps. These are
 intervals between native command boundaries, not isolated
 shader execution times. Compare traced and endpoint-only
 populations before interpreting the stage distribution.
+
+### In-submission radix stage timing
+
+The 2026-12-15 Release radix-trace campaign passes all 123
+stages, 3240 measured submissions, 3240 matching warm-up
+process submissions and 4320 intermediate traces (including
+in-process warm-ups). All 60 Vulkan processes select family
+1, flags 14, 64-bit timestamps. Recomputed GPU medians agree
+with per-process summaries, all 3240 measured trace totals
+match the corresponding endpoint intervals, and all trace
+interval sums reproduce their totals.
+
+At 65536 keys and 16 bits, classify slow samples above 80 us:
+
+| API / timing | Slow / 270 | Fast GPU median (us) | Slow GPU median (us) | Fast/slow wall medians (us) |
+| --- | ---: | ---: | ---: | ---: |
+| Vulkan endpoint | 20 | 32.80 | 149.00 | 87.95/237.30 |
+| Vulkan traced | 21 | 33.80 | 165.40 | 90.50/265.10 |
+| D3D12 endpoint | 49 | 30.20 | 145.04 | 96.50/264.30 |
+| D3D12 traced | 35 | 30.88 | 162.08 | 96.70/283.90 |
+
+Intermediate timestamps preserve both populations but change
+the slow intervals and may change incidence. The traced and
+endpoint-only runs are distinct sequences, not paired samples
+of the same device state. Recording medians remain within
+0.1 us between fast and slow in each configuration.
+
+Stage medians in us, fast/slow, for the measured traced
+16-bit submissions:
+
+| Interval | Vulkan (249/21 samples) | D3D12 (235/35 samples) |
+| --- | ---: | ---: |
+| Rank/count 0 | 2.56/10.60 | 1.60/7.24 |
+| Prefix 0 | 2.84/14.44 | 2.92/15.00 |
+| Scatter 0 | 3.24/16.00 | 3.16/15.88 |
+| Rank/count 4 | 2.04/9.36 | 1.56/8.80 |
+| Prefix 4 | 2.44/13.12 | 2.64/14.16 |
+| Scatter 4 | 3.16/15.24 | 2.92/15.52 |
+| Rank/count 8 | 1.88/9.60 | 1.64/9.20 |
+| Prefix 8 | 2.40/12.92 | 2.60/13.92 |
+| Scatter 8 | 3.48/17.92 | 3.40/17.80 |
+| Rank/count 12 | 1.64/9.28 | 1.64/9.32 |
+| Prefix 12 | 2.60/13.36 | 2.60/13.96 |
+| Scatter 12 | 5.12/22.48 | 3.84/20.36 |
+| Final checkpoint to batch end | 0.24/1.20 | 0.24/1.16 |
+
+All 13 Vulkan interval populations are disjoint; 12 of 13
+are disjoint on D3D12. Median interval ratios range from
+4.14 to 5.66 on Vulkan and 4.53 to 5.68 on D3D12.
+The additional time is distributed throughout the submission,
+starting at the first rank/count interval. No single late
+digit or stage explains it. Even the final interval, with
+no intervening numerical dispatch, increases about fivefold:
+all measured fast tails on either API are 0.24–0.28 us;
+slow tails are 1.20–1.24 us on Vulkan and 1.16–1.20 us on
+D3D12. All measured 8- and 32-bit traced tails are in the
+fast range, including the occasional longer stage interval.
+This is evidence of a broader execution condition involving
+native command boundaries, not a direct measurement of any
+physical clock or isolated shader duration. Wall completion
+also increases; a timestamp-only artifact is insufficient
+as an explanation of the original anomaly.
+
+Vulkan endpoint and traced slow counts by sample position
+are 0/7/13 and 0/8/13; D3D12 counts are 1/22/26 and
+13/16/6. D3D12 traced groups include ten slow/slow/fast
+and three slow/fast/fast sequences. The earlier predominance
+of later slow samples is not invariant under tracing;
+the instrumentation/order interaction remains unresolved.
+
+Next distinguish batch-wide state from workload-specific
+effects by placing fixed, independent arithmetic and memory
+probes and adjacent timestamp pairs immediately before and
+after the sort in the same submission. Retain the endpoint
+control and a sort-free probe sequence. Compare equal-work
+separate submissions, controlled idle/predecessor conditions
+and repeated resident work without host verification between
+submissions, verifying every output afterward. Measure
+whether the state persists across the sort boundary and
+whether it affects unrelated dispatches. Use independent
+telemetry only after establishing a reproducible timing
+condition. No particular frequency, power state, memory
+clock, preemption mechanism or driver defect is established.
