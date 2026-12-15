@@ -1831,3 +1831,17 @@ intervention separate from unprimed qualification and cost
 calibration. Independent workloads, devices, stopped-utility
 repetition, power and the underlying physical mechanism remain
 unverified; they are separate platform research.
+
+Reanalysis of the individual submission ages narrows the
+observed boundary: the earliest slow creation-associated
+batch begins at 197.117 ms and the latest fast batch at
+197.499 ms. Following release the corresponding ages are
+519.733 and 524.957 ms. These intervals overlap because
+the submission age is not the exact GPU execution time.
+The 150–200 ms creation bin contains 1409 fast batches of
+1469; the 500–550 ms release bin contains 497 of 824.
+A held interval of 150 ms and a released interval of 450 ms
+provide margins against both observed boundaries. Compare
+against the continuous symmetric and stopped controls.
+Frequency and scheduling measurements are required to
+distinguish timed performance policy from other mechanisms.

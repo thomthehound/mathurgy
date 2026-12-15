@@ -1174,3 +1174,11 @@ throughput test. Capture a stopped-utility control and separate pulse
 traces for each interval, with the utility running before the Vulkan
 trace starts and stopped after it completes. Require successful exit
 from both executables.
+
+The asymmetric queue-pulse form is
+`mathurgy-queue-pulse --asymmetric <adapter-index> <held-ms> <released-ms> [trace.csv]`.
+The held interval begins after queue creation; the released interval
+begins after queue release. Both waits are interruptible. The symmetric
+form uses the same interval for both waits. Use matched continuous
+traces to measure fast-batch coverage, complete throughput and
+transition-overlap latency; preserve the actual cadence in the trace.

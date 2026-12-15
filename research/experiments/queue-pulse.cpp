@@ -63,11 +63,14 @@ struct timings {
 
 int main(int argc,char** argv) {
     try {
-        if (argc!=3 && argc!=4 && !(argc==2 && std::string_view(argv[1])=="--list"))
-            throw std::invalid_argument("usage: mathurgy-queue-pulse <adapter-index> <idle-ms> [trace.csv] | --list");
+        const bool asymmetric=argc>=2 && std::string_view(argv[1])=="--asymmetric";
+        const bool list=argc==2 && std::string_view(argv[1])=="--list";
+        const int required=asymmetric?5:3;
+        if (!list && argc!=required && argc!=required+1)
+            throw std::invalid_argument("usage: mathurgy-queue-pulse <adapter-index> <idle-ms> [trace.csv] | --asymmetric <adapter-index> <held-ms> <released-ms> [trace.csv] | --list");
         ComPtr<IDXGIFactory4> factory;
         check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)),"CreateDXGIFactory1");
-        if (argc==2) {
+        if (list) {
             for (unsigned i=0;;++i) {
                 ComPtr<IDXGIAdapter1> adapter;
                 const auto result=factory->EnumAdapters1(i,&adapter);
@@ -80,9 +83,11 @@ int main(int argc,char** argv) {
             }
             return 0;
         }
-        const auto index=number(argv[1]), interval=number(argv[2]);
-        if (!interval || interval==INFINITE)
-            throw std::invalid_argument("idle interval must be positive and finite");
+        const auto index=number(argv[asymmetric?2:1]);
+        const auto held=number(argv[asymmetric?3:2]);
+        const auto released=asymmetric?number(argv[4]):held;
+        if (!held || held==INFINITE || !released || released==INFINITE)
+            throw std::invalid_argument("idle intervals must be positive and finite");
         ComPtr<IDXGIAdapter1> adapter;
         check(factory->EnumAdapters1(index,&adapter),"EnumAdapters1");
         DXGI_ADAPTER_DESC1 desc{};
@@ -97,16 +102,17 @@ int main(int argc,char** argv) {
             throw std::runtime_error("console stop event initialization failed");
         std::wcout << L"Adapter " << index << L": " << desc.Description
                    << L" (vendor " << desc.VendorId << L", device " << desc.DeviceId << L")\n"
-                   << L"Compute queue transitions; idle interval " << interval
-                   << L" ms. No submissions. Ctrl+C to stop.\n" << std::flush;
+                   << L"Compute queue transitions; held " << held << L" ms, released "
+                   << released << L" ms. No submissions. Ctrl+C to stop.\n" << std::flush;
 
         using mathurgy::qualification::qpc_now;
         using mathurgy::qualification::qpc_frequency;
         std::ofstream trace;
-        const auto frequency=argc==4?qpc_frequency():0;
-        if (argc==4) {
+        const bool tracing=argc==required+1;
+        const auto frequency=tracing?qpc_frequency():0;
+        if (tracing) {
             trace.exceptions(std::ios::failbit|std::ios::badbit);
-            trace.open(argv[3]);
+            trace.open(argv[required]);
             trace << "qpc_hz,operation,begin_qpc,end_qpc\n";
         }
         D3D12_COMMAND_QUEUE_DESC queue_desc{};
@@ -128,7 +134,7 @@ int main(int argc,char** argv) {
             if (frequency)
                 trace << frequency << ',' << (creating?"create":"release") << ','
                       << tick_begin << ',' << tick_end << '\n';
-            const auto result=WaitForSingleObject(stop_event,interval);
+            const auto result=WaitForSingleObject(stop_event,creating?held:released);
             if (result==WAIT_OBJECT_0) break;
             if (result!=WAIT_TIMEOUT)
                 throw std::runtime_error("console stop wait failed");
