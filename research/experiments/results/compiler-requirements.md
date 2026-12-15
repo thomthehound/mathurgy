@@ -114,6 +114,16 @@ arithmetic costs; instrumentation and predecessor context
 can alter the observed distribution. No physical cause or
 runtime state-selection mechanism is yet qualified.
 
+The [independent probe results](gpu-foundation.md#independent-probe-results)
+reproduce slow arithmetic and transfer intervals before and
+after sorting, and a separated slow population in submissions
+containing only independent GEMM and copy operations. The
+first sequence after host reference preparation is the
+common observed context, not a proven trigger. Calibration
+must distinguish command composition from host preparation,
+predecessor work and idle duration. A workload label is
+not evidence of a workload-specific execution cost.
+
 ## Initial lowering scope
 
 Select a bounded, already qualified composition with multiple legitimate
