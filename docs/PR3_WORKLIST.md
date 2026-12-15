@@ -103,7 +103,7 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 
 ## T8 — Closeout and compiler readiness
 
-- [ ] Characterize reproducible GPU timing regimes with nine independent runs, chronological process/case medians and separate diagnostic performance-counter traces. Distinguish GPU intervals from host recording and submission; retain unexplained variability without selecting schedules from pooled medians alone.
+- [ ] Characterize reproducible GPU timing regimes with five independent measured runs, a matching warm-up process before each, chronological process/case medians and separate diagnostic performance-counter traces. Distinguish GPU intervals from host recording and submission; retain unexplained variability without selecting schedules from pooled medians alone.
 - [ ] Run the full retained PR2 qualification and the new tranche suites on both native GPU APIs; repeat installed core and native consumers and qualify new CPU/AIE facilities at their actual supported boundaries. Compare matched baselines, investigate material reproducible regressions and retain unresolved variability with evidence.
 - [ ] Qualify composed workloads across dense, sparse, complex/spectral, structured, irregular and nonlinear domains. Cover static and device-produced extents, reused topology, independent output consumers, aliasing, in-flight state and explicit completion.
 - [ ] Demonstrate equivalent mathematical work with different representations, schedules and physical placements. Compare manually prepared reusable execution and storage plans against direct native recording, including binding, scratch, preparation and repeated execution costs.

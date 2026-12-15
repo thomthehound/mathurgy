@@ -528,21 +528,22 @@ def summarize_foundation_runs(directory, name, runs):
                              min(v[4] for v in all_samples), max(v[4] for v in all_samples)))
 
 
-def write_foundation_run_order(directory, manifest, results):
+def write_foundation_run_order(directory, manifest, groups_by_stage):
     with (directory / "foundation-run-order.csv").open("w", newline="", encoding="utf-8") as out:
         writer = csv.writer(out)
-        writer.writerow(("stage_order", "backend", "run", "started_utc", "process_wall_s",
+        writer.writerow(("stage_order", "backend", "phase", "run", "started_utc", "process_wall_s",
                          "case_order", *FOUNDATION_FIELDS[:5],
                          "gpu_median_ms", "record_median_ms", "submit_wait_median_ms",
                          "wall_median_ms", "gpu_sample_min_ms", "gpu_sample_max_ms"))
         for ordinal, stage in enumerate(manifest["stages"], 1):
-            backend, marker, run = stage["name"].partition("-run-")
-            if not marker or not stage["passed"]:
+            name = stage["name"]
+            if name not in groups_by_stage:
                 continue
-            groups = results[backend][int(run)-1]
+            backend, phase, run = name.split("-")
+            groups = groups_by_stage[name]
             for case_order, (key, samples) in enumerate(groups.items(), 1):
                 timings = list(samples.values())
-                writer.writerow((ordinal, backend, int(run), stage["started_utc"], stage["wall_s"],
+                writer.writerow((ordinal, backend, phase, int(run), stage["started_utc"], stage["wall_s"],
                                  case_order, *key,
                                  *(statistics.median(v[i] for v in timings) for i in range(4)),
                                  min(v[0] for v in timings), max(v[0] for v in timings)))
@@ -582,6 +583,8 @@ def compare_foundation(directory, baseline, backend, manifest, runs):
     for field in ("host", "configuration", "adapter", "warmup_submissions_per_case", "measured_submissions_per_case"):
         if previous[field] != manifest[field]:
             raise ValueError("baseline configuration mismatch: " + field)
+    if previous.get("warmup_processes_per_run", 0) != manifest.get("warmup_processes_per_run", 0):
+        raise ValueError("baseline process warm-up policy differs")
     capabilities = backend + "-capabilities.stdout.log"
     if (baseline / capabilities).read_text(encoding="utf-8") != (directory / capabilities).read_text(encoding="utf-8"):
         raise ValueError("baseline capability report differs: " + backend)
@@ -815,7 +818,8 @@ def main():
     parser.add_argument("--backend", choices=("d3d12", "vk", "both"))
     parser.add_argument("--adapter", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=1800)
-    parser.add_argument("--runs", type=int, default=9)
+    parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--no-run-warmup", action="store_true", help="omit the matching warm-up process before each collected run")
     parser.add_argument("--trace", action="store_true", help="diagnostic Windows GPU engine and CPU counter sampling")
     parser.add_argument("--suite", choices=FOUNDATION_SUITES, default="all", help="foundation workload group")
     parser.add_argument("--baseline", type=Path, help="successful foundation evidence directory to compare")
@@ -855,6 +859,7 @@ def main():
     manifest = {"started_utc": stamp, "revision": revision, "worktree_changes": dirty,
                 "host": platform.platform(), "build_directory": str(build), "configuration": "Release",
                 "adapter": args.adapter, "backend": args.backend, "experiment": args.experiment, "runs": args.runs,
+                "warmup_processes_per_run": int(not args.no_run_warmup),
                 "warmup_submissions_per_case": 1, "measured_submissions_per_case": SAMPLES,
                 "stages": [], "complete": False, "performance_trace": args.trace}
     if foundation:
@@ -901,6 +906,7 @@ def main():
         executables = {b: str(build / "Release" / ("mathurgy-qualify-" + b + ".exe"))
                        for b in backends}
         results = {b: [] for b in backends}
+        groups_by_stage = {}
         for backend in backends:
             stage(backend + "-capabilities", [executables[backend], "--capabilities", str(args.adapter)])
         if completion:
@@ -925,13 +931,25 @@ def main():
                 for backend in order:
                     cases = SIGNIFICAND53_CASES.union(SIGNIFICAND53_NATIVE_CASES if native else ()) if wide else SIGNIFICAND_CASES.union(NATIVE_CASES if native else ()) if full else MATRIX_CASES.union(
                         FUSED_CASES if cooperative else DOT4_CASES if matrix and backend == "d3d12" else ())
-                    passed, groups = stage(f"{backend}-run-{run + 1}",
-                        [executables[backend], "--bench-" + (completion_benchmark or args.experiment),
-                         str(build / "shaders"), str(args.adapter), *([args.suite] if foundation and not completion else [])], True, cases)
+                    command = [executables[backend], "--bench-" + (completion_benchmark or args.experiment),
+                               str(build / "shaders"), str(args.adapter), *([args.suite] if foundation and not completion else [])]
+                    if not args.no_run_warmup:
+                        name = f"{backend}-warmup-{run + 1}"
+                        passed, groups = stage(name, command, True, cases)
+                        if not passed:
+                            manifest.update(complete=True, passed=False)
+                            write_json(manifest_path, manifest)
+                            raise SystemExit("Benchmark warm-up failed; see " + str(manifest_path))
+                        if foundation:
+                            groups_by_stage[name] = groups
+                    name = f"{backend}-run-{run + 1}"
+                    passed, groups = stage(name, command, True, cases)
                     if passed:
                         results[backend].append(groups)
-        if foundation and all(len(runs) == args.runs for runs in results.values()):
-            write_foundation_run_order(directory, manifest, results)
+                        if foundation:
+                            groups_by_stage[name] = groups
+        if foundation and groups_by_stage:
+            write_foundation_run_order(directory, manifest, groups_by_stage)
         for backend, runs in results.items():
             if len(runs) == args.runs:
                 if foundation:

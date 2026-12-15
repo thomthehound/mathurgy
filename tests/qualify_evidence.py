@@ -60,13 +60,24 @@ with TemporaryDirectory() as tmp:
     raw = current / "vk-run-1.csv"
     groups, lines = read_foundation(raw, cases)
     compare_foundation(current, baseline, "vk", manifest, [groups])
-    ordered = dict(manifest, stages=[{"name":"vk-run-1", "passed":True,
-        "started_utc":"2026-01-01T00:00:00+00:00", "wall_s":1.0}])
-    write_foundation_run_order(current, ordered, {"vk":[groups]})
+    ordered = dict(manifest, stages=[
+        {"name":"vk-warmup-1", "passed":True, "started_utc":"2026-01-01T00:00:00+00:00", "wall_s":2.0},
+        {"name":"vk-run-1", "passed":True, "started_utc":"2026-01-01T00:00:02+00:00", "wall_s":1.0}])
+    warmup = read_foundation(baseline / "vk-run-1.csv", cases)[0]
+    write_foundation_run_order(current, ordered, {"vk-warmup-1":warmup, "vk-run-1":groups})
     with (current / "foundation-run-order.csv").open(newline="", encoding="utf-8") as source:
         records = list(csv.DictReader(source))
-    if len(records) != len(cases) or [int(r["case_order"]) for r in records] != list(range(1,len(cases)+1)) or any(float(r["gpu_median_ms"]) != .01 for r in records):
-        raise AssertionError("incorrect chronological benchmark evidence")
+    for phase, timing, part in (("warmup", .02, records[:len(cases)]), ("run", .01, records[len(cases):])):
+        if (len(part) != len(cases) or [int(r["case_order"]) for r in part] != list(range(1,len(cases)+1))
+                or any(r["phase"] != phase or float(r["gpu_median_ms"]) != timing for r in part)):
+            raise AssertionError("incorrect chronological benchmark evidence")
+    try:
+        compare_foundation(current, baseline, "vk", dict(manifest, warmup_processes_per_run=1), [groups])
+    except ValueError as exc:
+        if "warm-up policy" not in str(exc):
+            raise
+    else:
+        raise AssertionError("mismatched process warm-up policy accepted")
     with (current / "vk.comparison.csv").open(newline="", encoding="utf-8") as source:
         rows = list(csv.DictReader(source))
     if len(rows) != len(cases) or any(float(row["gpu_speedup"]) != 2 or
