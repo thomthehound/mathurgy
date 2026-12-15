@@ -1,4 +1,5 @@
 #pragma once
+#include "boys_reference.hpp"
 #include <mathurgy/gpu/boys.hpp>
 #include <mathurgy/gpu/gemm.hpp>
 #include <mathurgy/gpu/storage.hpp>
@@ -30,19 +31,6 @@ void qualify_boys(Device& device,const std::filesystem::path& shaders) {
         device.begin(); gpu::copy(device,source.view(),target.view()); device.submit();
         std::vector<float> data(source.size()); target.read(data); return data;
     };
-    const auto quadrature=[](double t,unsigned order) {
-        constexpr unsigned panels=4096;
-        std::array<double,17> sum{};
-        for (unsigned i=0;i<=panels;++i) {
-            const double u=double(i)/panels, u2=u*u;
-            double term=std::exp(-t*u2)*double(i==0 || i==panels?1:i%2?4:2);
-            for (unsigned m=0;m<=order;++m) {
-                sum[m]+=term; term*=u2;
-            }
-        }
-        for (unsigned m=0;m<=order;++m) sum[m]/=3.*panels;
-        return sum;
-    };
     const std::array boundary{0.f,1e-30f,1e-6f,.125f,1.f,8.f,16.f,
         std::nextafter(32.f,0.f),32.f,std::nextafter(32.f,64.f),64.f,128.f,256.f};
     for (auto [n,order]:{std::array{0u,16u},std::array{1u,0u},std::array{65u,0u},
@@ -60,15 +48,15 @@ void qualify_boys(Device& device,const std::filesystem::path& shaders) {
             ts[start+i]=arg;
             const float weight=float(1+pair%7);
             cs[start+i]=n==1?1.f:i+1==n && i%2==0?0.f:i%2?(-weight+1.f/4096.f):weight;
-            reference[i]=quadrature(arg,order);
+            reference[i]=boys_quadrature(arg,order);
             for (unsigned m=0;m<=order;++m) {
                 const double term=double(cs[start+i])*reference[i][m];
                 sums[m]+=term; magnitudes[m]+=std::abs(term);
             }
             if (i%2==0 && pair<boundary.size() && order) {
                 const double h=1e-4*(1.+arg);
-                const auto plus=quadrature(double(arg)+h,order-1);
-                const auto minus=quadrature(double(arg)-h,order-1);
+                const auto plus=boys_quadrature(double(arg)+h,order-1);
+                const auto minus=boys_quadrature(double(arg)-h,order-1);
                 for (unsigned m=0;m<order;++m) {
                     const double derivative=-(plus[m]-minus[m])/(2.*h);
                     fd_error=std::max(fd_error,std::abs(derivative/reference[i][m+1]-1.));

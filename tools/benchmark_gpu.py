@@ -195,6 +195,16 @@ PERIODIC_PAIR_CASES = {
     for op in ("periodic_full", "periodic_atomic", "periodic_incidence")
 }
 
+NONLINEAR_CASES = {
+    ("boys_moments", n, order+1, 1, representation)
+    for n in (257, 4096, 65536) for order in (0, 8, 16)
+    for representation in range(3)
+} | {
+    ("burgers_evolution", n, 1, 32, schedule)
+    for n in (257, 4096, 65536) for schedule in range(2)
+}
+
+
 ATTENTION_CASES = {
     (op, rows, keys, width, 4*channels+mask)
     for rows, keys, width, channels in ((1, 4096, 64, 64), (64, 1024, 64, 64),
@@ -381,6 +391,7 @@ FOUNDATION_SUITES = {
     "periodic-pairs": {case[0] for case in PERIODIC_PAIR_CASES},
     "periodic-full-schedules": {"periodic_full", "periodic_full_parallel"},
     "attention": {case[0] for case in ATTENTION_CASES},
+    "nonlinear": {case[0] for case in NONLINEAR_CASES},
     "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
@@ -399,7 +410,7 @@ FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in
 def foundation_cases(suite):
     if suite in COMPLETION_CASES:
         return COMPLETION_CASES[suite]
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES | ND_FOURIER_CASES | POISSON_CASES | FIELD_POISSON_CASES | BLOCK_SPARSE_CASES | SPATIAL_CASES | PRECISION_CASES | DENSE_SOLVER_CASES | PERIODIC_PAIR_CASES | PERIODIC_FULL_CASES | ATTENTION_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES | ND_FOURIER_CASES | POISSON_CASES | FIELD_POISSON_CASES | BLOCK_SPARSE_CASES | SPATIAL_CASES | PRECISION_CASES | DENSE_SOLVER_CASES | PERIODIC_PAIR_CASES | PERIODIC_FULL_CASES | ATTENTION_CASES | NONLINEAR_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 

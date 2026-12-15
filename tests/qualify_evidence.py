@@ -434,3 +434,7 @@ with TemporaryDirectory() as tmp:
 attention_cases = foundation_cases("attention")
 if len(attention_cases) != 54 or attention_cases & foundation_cases("campaign"):
     raise AssertionError("attention benchmark matrix mismatch")
+
+nonlinear_cases = foundation_cases("nonlinear")
+if len(nonlinear_cases) != 33 or nonlinear_cases & foundation_cases("campaign"):
+    raise AssertionError("nonlinear benchmark matrix mismatch")

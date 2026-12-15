@@ -1,4 +1,9 @@
+#ifdef MATHURGY_BOYS_PACKED
+#include "narrow_conversion.slangh"
+[[vk::binding(0, 0)]] StructuredBuffer<uint> arguments : register(t0);
+#else
 [[vk::binding(0, 0)]] StructuredBuffer<float> arguments : register(t0);
+#endif
 [[vk::binding(1, 0)]] RWStructuredBuffer<float> moments : register(u0);
 [[vk::push_constant]] cbuffer Dimensions
 {
@@ -10,7 +15,13 @@
 void main(uint3 id : SV_DispatchThreadID)
 {
     if (id.x>=count) return;
-    float t=arguments[id.x], e=exp(-t), twice_t=2.0f*t;
+#ifdef MATHURGY_BOYS_PACKED
+    uint bits=(arguments[id.x/2]>>((id.x%2)*16))&0xffffu;
+    float t=asfloat(widen_bits(bits));
+#else
+    float t=arguments[id.x];
+#endif
+    float e=exp(-t), twice_t=2.0f*t;
     uint base=id.x*pitch;
     if (t<32.0f)
     {

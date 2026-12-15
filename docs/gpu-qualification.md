@@ -839,3 +839,56 @@ quadrature. The final time is 1/16; the spatial refinement sequence
 discrete arithmetic error are separate checks. This is a bounded
 first-order scalar conservation-law experiment, not a general
 shock-capturing or multidimensional fluid solver.
+
+Both APIs passed both schedules, including empty and small domains,
+odd step count, flux and storage guards. All reported checkpoint
+entropy increases are zero. Maximum discrete error and mean mass
+drift:
+
+| Cells | Steps | D3D12 both: error / drift | Vulkan fused: error / drift | Vulkan materialized: error / drift |
+| ---: | ---: | ---: | ---: | ---: |
+| 64 | 16 | 7.58099e-8 / 8.67294e-9 | 6.87596e-8 / 4.56203e-9 | 5.74460e-8 / 2.85218e-9 |
+| 128 | 32 | 9.98116e-8 / 6.19912e-9 | 1.03008e-7 / 9.16407e-9 | 1.03008e-7 / 9.30595e-9 |
+| 256 | 64 | 1.63478e-7 / 4.96675e-9 | 1.63478e-7 / 7.40147e-9 | 1.63478e-7 / 5.09499e-9 |
+| 257 | 65 | 1.42102e-7 / 5.59541e-9 | 1.53330e-7 / 7.61396e-9 | 2.01707e-7 / 4.43579e-9 |
+
+FP64 continuum RMS errors are 0.00677303, 0.00340239, 0.00170492
+and 0.00169879, respectively. The FP32 continuum RMS errors agree
+within 1e-8 at printed precision. Refinement halves continuum
+error; arithmetic error is much smaller than discretization error
+for this smooth solution. These results do not establish exact
+conservation or a precision policy for arbitrary nonlinear fields.
+
+## Nonlinear composition performance and argument representation
+
+The nonlinear campaign measures two complete resident compositions.
+Burgers evolution records 32 consecutive time steps with either
+fused evaluation or reusable materialized flux. It checks every
+final cell against independent FP64 updates, guards, range and
+mean mass drift. CSV rows is cell count, cols=1, inner=32 and
+variant 0/1 is fused/materialized. Logical live field storage
+is 8/12 bytes per cell respectively, excluding guards and readback.
+
+Boys moment accumulation records the ladder and transposed GEMV
+with FP32 arithmetic. Argument storage is FP32 or packed FP16/BF16
+(two consecutive encodings per word, odd tail ignored). The packed
+variants widen in the evaluation shader, with no intermediate
+unpacked argument allocation. CSV rows is argument count, cols
+is number of moments, inner=1, and variant 0/1/2 is FP32/FP16/BF16.
+The fixture repeats a finite population of independently generated
+arguments including values not exactly representable in narrow
+formats; signed coefficients are FP32. Host conversion uses the
+core round-to-nearest-even encoding contract. Independent FP64
+quadrature is evaluated at original and decoded arguments.
+Every ladder element must satisfy 4e-6 relative arithmetic error
+against its decoded reference; each accumulated moment must
+satisfy 8e-6 times the decoded sum of absolute contributions.
+The original-domain error is separately bounded by the arithmetic
+allowance plus the sum of absolute contribution changes due to
+argument rounding. This is not a claim that narrow arguments
+satisfy the original FP32 arithmetic tolerance. Argument storage
+is 4*n or 4*ceil(n/2) bytes; the retained ladder occupies
+4*n*cols bytes in all cases. Coefficients and output remain FP32.
+All input encoding, allocation, upload, reset and verification
+are outside the timed interval. The campaign does not measure
+packing cost or native FP16/BF16 arithmetic throughput.
