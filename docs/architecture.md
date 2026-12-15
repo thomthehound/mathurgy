@@ -49,6 +49,16 @@ Nonempty GPU typed allocations own native buffers and expose element extents, ty
 
 A compact matrix is one layout, not the universal operand contract. Direct pitched and transposed contraction, reductions over logical subranges, and typed sparse operands must remain expressible without mandatory packing or densification. Packing and format conversion are explicit operations whose costs enter implementation selection. A borrowed CSR view carries logical shape and typed offset, index and value ranges, with offset validity established by the producer. SpMV and CG consume that view directly; the current implementation uses uint32 indices and FP32 values, with all-zero and zero-row matrices supported by SpMV. CG requires positive dimensions and a nonempty SPD matrix.
 
+## Compiler planning
+
+Distinguish the mathematical program, its specialized execution and storage plan, and the native realization of that plan. Specialize on numerical requirements, shapes or bounded extents, representations, layouts and eligible target capabilities. Bind invocation-specific storage and mutable values separately where the specialization permits reuse. Keep immutable topology and parameter preparation separate from repeated evaluation. Device-produced extents may select bounded native work without host readback; capacity and validity remain explicit.
+
+The plan assigns physical storage only to values that need it. Liveness extends through the final dependent use, including outstanding submissions and publication to other memory domains. Choose tile-local retention, recomputation, materialization, placement and workspace capacity jointly; independence in the mathematical program does not by itself justify simultaneous execution or additional storage. Native allocation and dependency contracts constrain legal reuse.
+
+Compare plans by complete workload cost under the same numerical contract. Account for preparation and specialization amortization, peak live and provisioned storage, operand and transfer traffic, recording, synchronization, execution and result consumption. Locality, register pressure, occupancy and shared-resource contention can change the cost of the whole composition; isolated kernel timings are not generally additive. Distinguish logical operand bytes from physical memory traffic and host accessibility from efficient host access.
+
+These are planning requirements, not a prescribed IR or a universal scheduler. Derive the representation and lowering interfaces from qualified numerical compositions and preserve explicit native execution.
+
 ## Research and engineering
 
 - Investigate representation transformations, residue and limb arithmetic, block-scaled formats, floating expansions, mixed-precision refinement, accurate reductions and certified elementary functions.
