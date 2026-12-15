@@ -2484,15 +2484,131 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
         benchmark_solvers(device,shaders,fill,spmv,gemv,suite);
 }
 template<class Device>
+void benchmark_probe_gap(Device& device, const std::filesystem::path& shaders) {
+    using clock=std::chrono::steady_clock;
+    const auto ms=[](auto t) {return std::chrono::duration<double,std::milli>(t).count();};
+    constexpr unsigned n=65536,side=128,matrix_count=side*side,copy_count=262144;
+    const row_major_layout layout{side,side};
+    auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
+    auto gemm=gpu::make_gemm_pipelines(device,shaders,fill);
+    std::vector<float> a(matrix_count),b(matrix_count),expected(matrix_count),matrix_actual(matrix_count);
+    for (unsigned r=0;r<side;++r) for (unsigned col=0;col<side;++col) {
+        a[r*side+col]=float(int(r%5)-2);
+        b[r*side+col]=float(int(col%7)-3);
+        expected[r*side+col]=side*a[r*side+col]*b[r*side+col];
+    }
+    std::vector<std::uint32_t> copy_values(copy_count),copy_actual(copy_count),values(n),order(n);
+    for (unsigned i=0;i<copy_count;++i) copy_values[i]=0x9e3779b9u*(i+1u);
+    auto da=foundation_upload(device,a),db=foundation_upload(device,b);
+    auto source=foundation_upload(device,copy_values);
+    auto matrices=std::array{gpu::allocate<float>(device,matrix_count,memory::device),
+                             gpu::allocate<float>(device,matrix_count,memory::device)};
+    auto copies=std::array{gpu::allocate<std::uint32_t>(device,copy_count,memory::device),
+                           gpu::allocate<std::uint32_t>(device,copy_count,memory::device)};
+    auto rm=gpu::allocate<float>(device,matrix_count,memory::readback);
+    auto rc=gpu::allocate<std::uint32_t>(device,copy_count,memory::readback);
+    struct row {
+        unsigned gap_us,bits,position;
+        bool traced;
+        int sample;
+        double preceding_ms,gap_ms,prepare_ms,total;
+        std::vector<double> intervals;
+    };
+    std::vector<row> results;
+    constexpr std::array interventions{
+        std::pair{0u,0u},std::pair{100u,0u},std::pair{1000u,0u},
+        std::pair{4000u,0u},std::pair{16000u,0u},std::pair{64000u,0u},
+        std::pair{0u,8u},std::pair{0u,16u},std::pair{0u,32u}};
+    results.reserve(interventions.size()*16);
+    auto last_completion=clock::now();
+    for (unsigned j=0;j<interventions.size();++j) {
+        const auto [gap_us,bits]=interventions[j];
+        for (unsigned k=0;k<2;++k) {
+            const unsigned position=(j+k)%2;
+            for (unsigned mode=0;mode<2;++mode) {
+                const bool traced=(j+k+mode)%2!=0;
+                for (int sample=-1;sample<3;++sample) {
+                    double gap_ms=0.,prepare_ms=0.;
+                    const auto gap=[&] {
+                        const auto start=clock::now();
+                        if (bits) {
+                            const auto maximum=UINT32_MAX>>(32-bits);
+                            for (unsigned i=0;i<n;++i) values[i]=(0x9e3779b9u*(i+1u)^(i>>7))&maximum;
+                            std::iota(order.begin(),order.end(),0u);
+                            std::stable_sort(order.begin(),order.end(),[&](auto x,auto y){return values[x]<values[y];});
+                        } else if (gap_us) {
+                            std::this_thread::sleep_for(std::chrono::microseconds(gap_us));
+                        }
+                        gap_ms=ms(clock::now()-start);
+                    };
+                    if (position==0) gap();
+                    const auto prepare_start=clock::now();
+                    const double preceding_ms=ms(prepare_start-last_completion);
+                    device.begin();
+                    for (unsigned p=0;p<2;++p) {
+                        gpu::fill32(device,fill,matrices[p].view(),-1.f);
+                        gpu::fill32(device,fill,copies[p].view(),0u);
+                    }
+                    device.submit();
+                    prepare_ms=ms(clock::now()-prepare_start);
+                    if (position==1) gap();
+                    foundation_sample(device,traced?"probe_gap_trace":"probe_gap",n,gap_us,bits,position,sample,[&] {
+                        const auto mark=[&] {if (traced) device.mark_timestamp();};
+                        mark(); mark();
+                        for (unsigned p=0;p<2;++p) {
+                            gpu::gemm(device,gemm,da.matrix(layout),db.matrix(layout),matrices[p].matrix(layout));
+                            mark();
+                            gpu::copy(device,source.view(),copies[p].view());
+                            mark();
+                        }
+                        mark();
+                    },[&] {
+                        const auto total=device.elapsed_ms();
+                        std::vector<double> intervals;
+                        if (traced) intervals=device.trace_intervals_ms();
+                        for (unsigned p=0;p<2;++p) {
+                            device.begin();
+                            gpu::copy(device,matrices[p].view(),rm.view());
+                            gpu::copy(device,copies[p].view(),rc.view());
+                            device.submit();
+                            last_completion=clock::now();
+                            rm.read(matrix_actual); rc.read(copy_actual);
+                            if (matrix_actual!=expected || copy_actual!=copy_values)
+                                throw std::runtime_error("independent gap probe mismatch");
+                        }
+                        if (bits && !std::is_sorted(order.begin(),order.end(),
+                            [&](auto x,auto y){return values[x]<values[y];}))
+                            throw std::runtime_error("host reference order mismatch");
+                        results.push_back({gap_us,bits,position,traced,sample,preceding_ms,
+                                           gap_ms,prepare_ms,total,std::move(intervals)});
+                        return 0u;
+                    },traced?7u:0u);
+                }
+            }
+        }
+    }
+    std::cerr << std::setprecision(std::numeric_limits<double>::max_digits10);
+    for (const auto& r:results) {
+        std::cerr << "probe_gap_intervals," << r.gap_us << ',' << r.bits << ',' << r.position
+                  << ',' << r.traced << ',' << r.sample << ',' << r.preceding_ms << ','
+                  << r.gap_ms << ',' << r.prepare_ms << ',' << r.total;
+        for (const auto t:r.intervals) std::cerr << ',' << t;
+        std::cerr << '\n';
+    }
+}
+
+template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,38> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "nonlinear",
+    constexpr std::array<std::string_view,39> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "nonlinear",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
-        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "radix-trace", "radix-probe", "bandwidth", "campaign"};
+        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "radix-trace", "radix-probe", "probe-gap", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
               << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
-    if (suite == "fourier") {
+    if (suite == "probe-gap") {
+        benchmark_probe_gap(device,shaders);
+    } else if (suite == "fourier") {
         benchmark_fourier(device,shaders);
     } else if (suite == "real-fourier") {
         benchmark_real_fourier(device,shaders);

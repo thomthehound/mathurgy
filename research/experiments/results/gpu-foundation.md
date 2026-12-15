@@ -2766,3 +2766,29 @@ predecessors and gaps. Record chronological CPU intervals
 as well as native timestamp intervals. Do not infer a
 particular power-management switch or introduce priming
 as a production policy.
+
+#### Host gap control
+
+The `probe-gap` suite creates no radix GPU pipelines and
+records only the two independent GEMM/copy pairs. It
+compares requested sleeps of 0, 100, 1000, 4000, 16000 and
+64000 us and CPU construction/stable sorting of the
+65536-key 8-, 16- and 32-bit references. Each intervention
+occurs either before or after the same output preparation
+submission. The actual CPU gap, interval from preceding
+readback completion to preparation start, and preparation
+wall time are retained. The first sample follows fixture
+initialization; subsequent samples follow verified probe
+readback. This isolates host activity and elapsed gaps
+without claiming equal realized sleep and CPU-sort durations.
+
+Foundation CSV columns encode requested gap in `cols`,
+host reference width in `inner` (zero for sleep) and gap
+position in `variant` (0 before, 1 after preparation).
+Both endpoint-only and traced samples are retained.
+Raw stderr rows are
+`probe_gap_intervals,gap_us,bits,position,traced,sample,preceding_ms,gap_ms,prepare_ms,total_ms,...`.
+Traces contain the same eight probe-only intervals as
+the preceding experiment. The driver validates complete
+coverage, including in-process warm-ups, and agreement with
+batch endpoint timing. No system settings are changed.

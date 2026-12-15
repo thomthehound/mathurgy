@@ -326,6 +326,14 @@ RADIX_PROBE_CASES = {
     for rotation in range(3) for bits in (8, 16, 32) for variant in range(3)
 }
 
+PROBE_GAP_CASES = {
+    (op, 65536, gap, bits, position)
+    for op in ("probe_gap", "probe_gap_trace")
+    for gap, bits in ((0, 0), (100, 0), (1000, 0), (4000, 0), (16000, 0),
+                      (64000, 0), (0, 8), (0, 16), (0, 32))
+    for position in (0, 1)
+}
+
 CONTRACTION_SCHEDULE_CASES = {
     ("gemm_schedule", m, n, k, tile) for op, m, n, k, _ in FOUNDATION_CASES
     if op == "gemm" for tile in (32, 64)
@@ -417,6 +425,7 @@ FOUNDATION_SUITES = {
     "radix-diagnostic": {case[0] for case in RADIX_DIAGNOSTIC_CASES},
     "radix-trace": {case[0] for case in RADIX_TRACE_CASES},
     "radix-probe": {case[0] for case in RADIX_PROBE_CASES},
+    "probe-gap": {case[0] for case in PROBE_GAP_CASES},
     "bandwidth": {case[0] for case in BANDWIDTH_CASES},
     "complex": {case[0] for case in COMPLEX_CASES},
     "fourier": {case[0] for case in FOURIER_CASES},
@@ -463,6 +472,8 @@ def foundation_cases(suite):
         return RADIX_TRACE_CASES
     if suite == "radix-probe":
         return RADIX_PROBE_CASES
+    if suite == "probe-gap":
+        return PROBE_GAP_CASES
     if suite in SPATIAL_TRANSITION_CASES:
         return SPATIAL_TRANSITION_CASES[suite]
     if suite in COMPLETION_CASES:
@@ -658,6 +669,30 @@ def validate_radix_trace(stderr, groups, suite):
             raise ValueError("radix trace differs from measured interval")
     if expected:
         raise ValueError("incomplete radix timestamp trace")
+
+
+def validate_probe_gap(stderr, groups):
+    expected = {(case, sample) for case in PROBE_GAP_CASES for sample in range(-1, SAMPLES)}
+    for line in stderr.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("probe_gap_intervals,"):
+            continue
+        fields = line.split(",")
+        gap, bits, position, traced, sample = map(int, fields[1:6])
+        preceding, actual_gap, prepare, total, *intervals = map(float, fields[6:])
+        case = ("probe_gap_trace" if traced else "probe_gap", 65536, gap, bits, position)
+        key = (case, sample)
+        if (traced not in (0, 1) or key not in expected
+                or not all(math.isfinite(t) and t >= 0 for t in (preceding, actual_gap, prepare, *intervals))
+                or not math.isfinite(total) or total <= 0
+                or len(intervals) != (8 if traced else 0)
+                or (traced and not math.isclose(sum(intervals), total, rel_tol=1e-9, abs_tol=1e-9))):
+            raise ValueError("invalid probe-gap timing")
+        if sample >= 0 and not math.isclose(
+                total, groups[case][sample][0], rel_tol=1e-9, abs_tol=1e-9):
+            raise ValueError("probe-gap total differs from measured interval")
+        expected.remove(key)
+    if expected:
+        raise ValueError("incomplete probe-gap timing")
 
 
 def summarize_foundation_runs(directory, name, runs):
@@ -1082,6 +1117,8 @@ def main():
                           summarize(directory / result["stdout"], directory, name, matrix, matrix_cases))
                 if foundation and args.suite in ("radix-trace", "radix-probe"):
                     validate_radix_trace(directory / result["stderr"], groups, args.suite)
+                if foundation and args.suite == "probe-gap":
+                    validate_probe_gap(directory / result["stderr"], groups)
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"
             except (OSError, ValueError, KeyError) as exc:
