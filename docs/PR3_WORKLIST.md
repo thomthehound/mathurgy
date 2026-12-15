@@ -116,26 +116,19 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 
 ## T6 — Nonlinear mathematics and compositions
 
-- [ ] Qualify materialized FP32 attention with stable interval-masked softmax, pitched operands, empty rows and independent probability/output references.
+- [x] Qualify materialized FP32 attention with stable interval-masked softmax, pitched operands, empty rows and independent probability/output references.
+- [ ] Qualify bounded-memory tiled attention with online normalization, independent output pitches and cross-tile extrema.
 
 - [ ] Stable masked attention, positional rotations, normalization and gated contractions with explicit accumulation, empty-row and mask semantics. Compare tiled/fused execution against a separately materialized reference; avoid compulsory quadratic intermediate storage.
 - [ ] Analytic derivative and Jacobian-action composition, resident nonlinear least-squares/optimization step and representative special-function recurrence with specified range and accuracy. Keep solver policies above primitive arithmetic; general automatic differentiation lowering belongs to later compiler work.
 - [ ] Qualify a screened integral/accumulation proxy and a nonlinear conservative field evolution or equivalent independently specified scientific composition. Test derivative agreement, cancellation, extreme inputs, conservation and convergence.
 - [ ] Measure complete compositions and retained state, not just their constituent kernels. Establish low-precision storage and higher-precision accumulation choices using the same explicit numerical contract.
 
-## T7 — Native target and representation probes
-
-- [ ] Implement a useful native CPU execution slice, independent of the scalar reference oracle, covering a contraction and a composed numerical workload. Qualify precision, layout, threading/vectorization where justified, and complete execution.
-- [ ] Extend AIE2P resident execution with a bounded composed contraction, explicit tile-local storage, coefficient reuse and DMA/compute scheduling. Characterize AIE2 separately; physical qualification requires the respective hardware. No assumption of persistence across submissions.
-- [ ] Compare selected numerical representations (native, decomposition, compensated or exact accumulation as appropriate) for real or complex contraction and residual-controlled solve. Include conversion and reconstruction costs.
-- [ ] Demonstrate at least one mathematical composition on both GPUs and CPU, and a shared mathematical operation on AIE where available. Establish explicit transfer, placement, visibility and completion boundaries; measure a useful cross-target partition against single-target execution if physical support permits.
-- [ ] Record concrete target differences and measured selection inputs without introducing a universal runtime, scheduler, graph object or IR. Unavailable hardware remains unqualified; incomplete target-wide coverage is not a compiler prerequisite.
-
-## T8 — Closeout and compiler readiness
+## T7 — Closeout and compiler readiness
 
 - [x] Establish reproducible spatial benchmark measurements using five measured processes, each preceded by a matching warm-up process; retain chronological timing evidence.
 - [ ] Investigate the remaining Vulkan performance regime discrepancy independently of numerical qualification. Correlate workload order, device state and hardware telemetry before deriving cost-model assumptions.
-- [ ] Run the full retained PR2 qualification and the new tranche suites on both native GPU APIs; repeat installed core and native consumers and qualify new CPU/AIE facilities at their actual supported boundaries. Compare matched baselines, investigate material reproducible regressions and retain unresolved variability with evidence.
+- [ ] Run the full retained PR2 qualification and the new tranche suites on both native GPU APIs; repeat installed core and GPU native consumers. Compare matched baselines, investigate material reproducible regressions and retain unresolved variability with evidence.
 - [ ] Qualify composed workloads across dense, sparse, complex/spectral, structured, irregular and nonlinear domains. Cover static and device-produced extents, reused topology, independent output consumers, aliasing, in-flight state and explicit completion.
 - [ ] Demonstrate equivalent mathematical work with different representations, schedules and physical placements. Compare manually prepared reusable execution and storage plans against direct native recording, including binding, scratch, preparation and repeated execution costs.
 - [ ] Consolidate and verify the [compiler requirements record](../research/experiments/results/compiler-requirements.md) against the complete tranche evidence: numerical semantics and error contracts; logical shape and indexing; representation and layout; dependencies, mutation and effects; storage liveness, placement and capacity; dynamic extents; target capabilities and costs; native lowering boundaries.
@@ -145,4 +138,4 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 
 PR3 is a numerical and execution expansion, not a complete scientific application suite or a universal implementation of every algorithm. Establish the stated representative capabilities, independent numerical contracts, real native execution and measured limitations. Exact complex modular contraction, additional precision formats, arbitrary tensor layouts, general-purpose automatic differentiation, exhaustive eigensolver and FFT specialization, and full coverage on every target remain extensions unless required to meet a stated gate.
 
-PR4 begins compiler development from these qualified facilities. Its initial objective is a complete lowering path for a bounded mathematical program to native execution, with explicit representation, dependencies and storage planning. Select initial programs from measured PR3 compositions. Do not require completion of the entire numerical library before beginning the compiler, or commit to a universal intermediate representation before examining the qualified execution contracts.
+Native CPU/AIE execution and cross-target partitioning belong to the [native heterogeneous execution worklist](NATIVE_EXECUTION_WORKLIST.md), beginning in PR4. PR3 closes GPU numerical expansion and its compiler-readiness evidence. Compiler development follows the native execution work, starting with a complete lowering path for a bounded mathematical program with explicit representation, dependencies and storage planning. Select initial programs from qualified compositions; neither exhaustive numerical-library coverage nor a universal intermediate representation is a prerequisite.

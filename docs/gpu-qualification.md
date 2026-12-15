@@ -574,7 +574,8 @@ key interval [first,last), including empty intervals. Full,
 causal and windowed masks are expressible without a dense mask.
 The interval producer guarantees ordered endpoints within the
 key population. Finite FP32 inputs, finite dot-product
-intermediates and finite scaled logits are required; scale is
+intermediates, finite scaled logits and finite output accumulation
+intermediates are required; scale is
 positive and normal. Exponential underflow in shifted logits
 is permitted. An empty interval produces exact zero probabilities
 and output; a zero key population produces zero output without
@@ -590,3 +591,28 @@ Qualification compares the full probability and output matrices
 with an independent FP64 reference, including nonzero offsets,
 independent pitches, negative and positive large logits, empty
 and singleton masks, non-square populations and workgroup tails.
+
+Both APIs passed materialized attention qualification. Maximum absolute
+errors against the independent FP64 reference (identical printed maxima
+on both APIs):
+
+| Queries | Keys | Query/key width | Value width | Probability error | Output error |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 7 | 3 | 5 | 0 | 0 |
+| 7 | 0 | 3 | 5 | 0 | 0 |
+| 1 | 1 | 1 | 1 | 0 | 0 |
+| 17 | 31 | 7 | 13 | 6.82154e-8 | 2.17846e-7 |
+| 33 | 129 | 33 | 17 | 8.91065e-8 | 3.94828e-7 |
+| 65 | 257 | 64 | 65 | 2.58507e-8 | 9.48749e-8 |
+
+The tiled schedule processes only the selected key interval in blocks
+of 32. Four lanes cooperate on each dot product; a workgroup owns a
+query and up to 128 output channels. Scores and weights remain in local
+storage. Running maximum, denominator and normalized output are updated
+when the next tile arrives; a larger maximum rescales the retained
+contribution. No global score or probability allocation is required.
+Value widths greater than 128 use independent output-channel tiles,
+recomputing the row normalization and scores for each. The schedule
+does not expose probabilities to downstream consumers. It is an
+explicit alternative to materialization, not a substitution when
+probabilities have independent consumers.

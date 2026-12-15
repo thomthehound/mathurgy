@@ -19,6 +19,7 @@ scheduler implementation or device-independent cost model.
 | [Indexed vector sums](../../../docs/gpu-qualification.md#indexed-vector-sums): direct and tiled schedules pass their own bounds; neither consistently minimizes error. | Reduction ordering, reproducibility, exceptional-value policy and error bounds constrain schedule transformations. Equal reported error maxima do not imply bitwise equality. |
 | [Periodic incidence reduction](../../../docs/gpu-qualification.md#periodic-incidence-reduction): the clustered 1025-particle fixture has 18.9–20.1x smaller maximum force error with incidence reduction than full traversal, at unchanged FP32 precision; all schedules retain a nonzero net force residual. | Reduction decomposition and accumulation depth affect accuracy as well as cost. Distinguish exact algebraic invariants from rounded guarantees; preserve composition-level diagnostics. Neither local bounds nor pair antisymmetry establishes trajectory conservation. [Parallel traversal and integration](../../../docs/gpu-qualification.md#parallel-periodic-traversal-and-resident-integration) demonstrate 25.3–26.9x lower clustered force error and distinguish finite-step integration drift from FP32 trajectory error using an independent same-step FP64 reference. |
 | [Indexed and periodic topology contracts](../../../include/mathurgy/gpu/indexed.hpp), [cell classification](../../../include/mathurgy/gpu/periodic_bins.hpp): binary32 extrema and fractional cell membership can use encoding/integer operations. | Value comparisons, tie breaking and discrete classification may require exact representation semantics even when associated numerical arithmetic is relaxed. Do not apply approximate arithmetic transformations to topology decisions. |
+| [Interval-masked attention](../../../docs/gpu-qualification.md#interval-masked-attention): stable scaled softmax yields exact zero on masked entries and empty rows; independent value widths and pitched operands are supported. | Preserve the mask domain, empty-row identity, normalization and accumulation semantics. A probability matrix may have independent consumers; eliminating it is legal only when its lifetime and uses permit. |
 
 ## Layout, dependency and storage planning
 
@@ -60,8 +61,9 @@ materialization and scheduling before recording, with explicit resident
 state and capacity. Evaluate the resulting plan against direct native
 recording and independently qualified numerical results.
 
-Open evidence requirements include pair-schedule performance and trajectory
-conservation, temporal state retirement, nonlinear compositions, native
-CPU/AIE execution, cross-target placement and unresolved timing regimes.
+Open evidence requirements include dense and long-horizon trajectory
+conservation, nonlinear compositions, native CPU/AIE execution,
+cross-target placement and unresolved timing regimes. Native heterogeneous
+execution has its own [worklist](../../../docs/NATIVE_EXECUTION_WORKLIST.md).
 These are measurement or qualification tasks, not reasons to invent
 unverified compiler machinery.

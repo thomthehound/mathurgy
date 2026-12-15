@@ -16,6 +16,7 @@ void qualify_attention(Device& device,const std::filesystem::path& shaders) {
     constexpr float guard=-12345.f;
     auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
     auto softmax=device.create_pipeline(gpu::kernel::masked_softmax_fp32,shaders);
+    auto tiled=device.create_pipeline(gpu::kernel::attention_tiled,shaders);
     auto gemm=gpu::make_gemm_pipelines(device,shaders,fill);
     const auto start=std::max<std::size_t>(1,device.storage_alignment()/sizeof(float));
     const auto upload=[&](const auto& data) {
@@ -28,7 +29,8 @@ void qualify_attention(Device& device,const std::filesystem::path& shaders) {
     };
     for (auto [rows,cols,width,channels]:{std::array{0u,7u,3u,5u},std::array{7u,0u,3u,5u},
           std::array{1u,1u,1u,1u},std::array{17u,31u,7u,13u},
-          std::array{33u,129u,33u,17u},std::array{65u,257u,64u,65u}}) {
+          std::array{33u,129u,33u,17u},std::array{65u,257u,64u,65u},
+          std::array{10u,513u,33u,131u}}) {
         const row_major_layout ql{rows,width,width+3},kl{cols,width,width+5},
             vl{cols,channels,channels+7},pl{rows,cols,cols+3},ol{rows,channels,channels+5};
         const auto seed=[&](row_major_layout l) {
@@ -51,7 +53,7 @@ void qualify_attention(Device& device,const std::filesystem::path& shaders) {
         }
         for (unsigned i=0;i<cols;++i) {
             for (unsigned j=0;j<width;++j)
-                k[start+i*kl.row_stride+j]=j==0?32.f+float(i%7)/32.f:
+                k[start+i*kl.row_stride+j]=j==0?32.f+float(i%7)/32.f+(cols==513 && i>=480?16.f:0.f):
                     float(int((i*11+j*5)%19)-9)/8.f;
             for (unsigned j=0;j<channels;++j)
                 v[start+i*vl.row_stride+j]=float(int((i*13+j*7)%29)-14)/8.f;
@@ -124,6 +126,22 @@ void qualify_attention(Device& device,const std::filesystem::path& shaders) {
         std::cout << "Materialized attention: " << rows << " queries, " << cols << " keys, width "
                   << width << ", values " << channels << ", probability error " << pe
                   << ", output error " << oe << '\n';
+
+        auto tiled_output=upload(o);
+        device.begin();
+        gpu::attention_tiled(device,tiled,fill,scale,dq.matrix(ql,start),dk.matrix(kl,start),
+            dv.matrix(vl,start),dm.view(start,2*rows),tiled_output.matrix(ol,start));
+        gpu::copy(device,tiled_output.view(),ro.view());
+        device.submit();
+        ro.read(actual_o);
+        const double te=verify(actual_o,o,ol,reference_o,3e-5);
+        for (unsigned i=0;i<rows;++i)
+            if (mask[start+2*i]==mask[start+2*i+1])
+                for (unsigned c=0;c<channels;++c)
+                    if (actual_o[start+i*ol.row_stride+c]!=0.f)
+                        throw std::runtime_error("tiled attention empty row mismatch");
+        std::cout << "Tiled attention: " << rows << " queries, " << cols << " keys, width "
+                  << width << ", values " << channels << ", output error " << te << '\n';
     }
 }
 
