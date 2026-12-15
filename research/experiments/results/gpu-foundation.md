@@ -2860,3 +2860,74 @@ uses `inner` for method rather than reference width in
 this suite; raw gap rows use the same field layout.
 Compare measured durations, not requested durations,
 and inspect both endpoint and adjacent timestamp timing.
+
+#### Fine host gap results
+
+The Release campaign on 2026-12-15 passes all 123 stages,
+with 15840 measured submissions, 15840 matching warm-up
+process submissions and 42240 host timing rows including
+in-process warm-ups. All 60 Vulkan processes select family
+1, flags 14, 64-bit timestamps. All 31680 measured totals
+match the foundation CSV; all 21120 intermediate traces
+contain eight intervals and reconstruct the endpoint.
+Recomputed GPU, recording, submission and wall medians
+agree with all 10560 per-process summary rows.
+
+Using the preceding probe thresholds (40 us Vulkan,
+30 us D3D12), each entry below counts 360 measured
+submissions across both timing modes and both preparation
+positions, per API and gap method.
+
+| Requested gap (ms) | Busy wait slow VK / DX | Blocked wait slow VK / DX |
+| ---: | ---: | ---: |
+| 0.1 | 0/0 | 0/0 |
+| 0.5 | 0/0 | 0/0 |
+| 1 | 0/0 | 0/0 |
+| 2 | 0/0 | 54/66 |
+| 3 | 340/343 | 352/358 |
+| 4 | 358/360 | 346/347 |
+| 6 | 358/360 | 356/360 |
+| 8 | 357/360 | 326/326 |
+| 12 | 353/359 | 358/360 |
+| 16 | 345/353 | 354/360 |
+| 32 | 356/355 | 355/354 |
+
+Busy-wait medians match requested durations at the recorded
+precision. The 2-ms blocked waits last a median of
+2.2493/2.2775 ms (Vulkan/D3D12); slow and fast actual
+durations overlap. Across all methods and positions,
+no measured sample with an actual intervention duration
+at most 2 ms is slow. At 3 ms busy waiting, the median
+GPU intervals increase from 21.20/10.92 us (2 ms) to
+87.94/42.64 us. Slow counts remain high in both preparation
+positions (173/167 Vulkan, 172/171 D3D12 at 3 ms).
+The threshold pertains to the controlled intervention
+duration, not the exact time of the last hardware activity.
+
+| Endpoint-only timing | Vulkan fast / slow (us) | D3D12 fast / slow (us) |
+| --- | ---: | ---: |
+| GPU | 19.48/86.96 | 9.88/42.04 |
+| Wall | 86.05/309.10 | 83.10/278.45 |
+| Record | 11.10/32.90 | 1.70/2.70 |
+| Submit/wait | 74.35/275.70 | 80.90/272.95 |
+
+Among traced samples classified by total GPU interval,
+median final checkpoint intervals are 0.24/1.16 us on both
+APIs; all but two Vulkan slow-total traces have the slow
+tail, and all D3D12 slow-total traces have the slow tail.
+The effect survives independent arithmetic, native copy,
+and adjacent timestamp intervals, with actual wall
+completion degradation. Traced interval boundaries do
+not isolate overlapping engine execution.
+
+CPU blocking is not necessary. The reproducible transition
+between 2 and 3 ms of deliberate GPU inactivity strongly
+supports an inactivity-dependent execution policy; actual
+clock frequency, clock/power domain and firmware/driver
+ownership are not established. The control does not establish
+that the device as a whole is idle, since other applications
+may submit work. A controlled clock-policy intervention
+and independent hardware-state evidence are more informative
+than further widening the gap matrix. Preserve default-policy
+measurements and do not introduce keep-alive work or clock
+overrides into normal execution.
