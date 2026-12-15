@@ -460,6 +460,10 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
         auto pair_count=device.create_pipeline(gpu::kernel::periodic_pairs_count,shaders);
         auto pair_emit=device.create_pipeline(gpu::kernel::periodic_pairs_emit,shaders);
         auto pair_atomic=device.create_pipeline(gpu::kernel::periodic_pairs_atomic,shaders);
+        auto pair_values=device.create_pipeline(gpu::kernel::periodic_pairs_values,shaders);
+        auto incidence_count=device.create_pipeline(gpu::kernel::periodic_incidence_count,shaders);
+        auto incidence_scatter=device.create_pipeline(gpu::kernel::periodic_incidence_scatter,shaders);
+        auto incidence_sum=device.create_pipeline(gpu::kernel::periodic_incidence_sum,shaders);
         struct pair_shape { unsigned n; gpu::periodic_cell_grid grid; float cutoff; };
         for (auto [n,grid,cutoff]:{pair_shape{0,{1,2,3},1.f},pair_shape{1,{1,2,3},1.f},
                                   pair_shape{2,{1,2,3},1.f},pair_shape{4,{3,5,7},1.f},
@@ -491,6 +495,26 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
             auto endpoints=gpu::allocate<std::uint32_t>(device,pair_seed.size(),memory::device);
             auto pair_read=gpu::allocate<std::uint32_t>(device,pair_seed.size(),memory::readback);
             std::vector<std::uint32_t> actual_pairs(pair_seed.size());
+            auto endpoint_counts=gpu::allocate<std::uint32_t>(device,std::max(1u,n),memory::device);
+            auto endpoint_offsets=gpu::allocate<std::uint32_t>(device,std::max(1u,n),memory::device);
+            auto endpoint_total=gpu::allocate<std::uint32_t>(device,1,memory::device);
+            auto endpoint_incidence=gpu::allocate<std::uint32_t>(device,2*capacity,memory::device);
+            auto interaction_values=gpu::allocate<float>(device,10*capacity,memory::device);
+            auto incidence_read=gpu::allocate<std::uint32_t>(device,2*capacity,memory::readback);
+            auto offsets_read=gpu::allocate<std::uint32_t>(device,n,memory::readback);
+            auto incidence_total_read=gpu::allocate<std::uint32_t>(device,1,memory::readback);
+            const auto prepare_incidence=[&](std::size_t cap) {
+                if (n) gpu::prepare_periodic_incidence(device,incidence_count,incidence_scatter,
+                    scan,add,fill,*pair_scan,endpoints.view(first,2*cap),total_pairs.view(),
+                    endpoint_counts.native(),endpoint_offsets.native(),endpoint_total.native(),
+                    endpoint_incidence.view(0,2*cap));
+            };
+            const auto record_incidence=[&](std::size_t cap, gpu::periodic_pair_parameters coefficients) {
+                gpu::periodic_pairs_incidence(device,pair_values,incidence_sum,coefficients,
+                    positions.matrix(pl,start),endpoints.view(first,2*cap),total_pairs.view(),
+                    endpoint_offsets.view(0,n),endpoint_incidence.view(0,2*cap),
+                    interaction_values.matrix({cap,10}),output.matrix(ol,start));
+            };
             for (unsigned pose=0;pose<2;++pose) {
                 for (unsigned i=0;i<n;++i)
                     for (unsigned c=0;c<3;++c) {
@@ -610,6 +634,48 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
                 gpu::copy(device,output.view(),read.view());
                 device.submit(); read.read(actual);
                 verify("atomic");
+                device.begin();
+                gpu::copy(device,initial.view(),output.view());
+                prepare_incidence(capacity);
+                record_incidence(capacity,params);
+                if (n) {
+                    gpu::copy(device,endpoint_incidence.view(),incidence_read.view());
+                    gpu::copy(device,endpoint_offsets.view(),offsets_read.view());
+                    gpu::copy(device,endpoint_total.view(),incidence_total_read.view());
+                }
+                gpu::copy(device,output.view(),read.view());
+                device.submit(); read.read(actual);
+                verify("incidence");
+                if (n) {
+                    std::vector<std::uint32_t> entries(2*capacity), row_offsets(n);
+                    std::array<std::uint32_t,1> incidence_count_read{};
+                    incidence_read.read(entries); offsets_read.read(row_offsets);
+                    incidence_total_read.read(incidence_count_read);
+                    const auto used=2*actual_count[0];
+                    if (incidence_count_read[0]!=used || row_offsets.front()!=0)
+                        throw std::runtime_error("periodic incidence total mismatch");
+                    std::vector<unsigned char> seen(used);
+                    for (unsigned i=0;i<n;++i) {
+                        const auto first_entry=row_offsets[i], last_entry=i+1<n?row_offsets[i+1]:used;
+                        if (first_entry>last_entry || last_entry>used || last_entry-first_entry!=terms[i])
+                            throw std::runtime_error("periodic incidence offset mismatch");
+                        for (auto j=first_entry;j<last_entry;++j) {
+                            const auto entry=entries[j];
+                            if (entry>=used || seen[entry]++ || actual_pairs[first+entry]!=i)
+                                throw std::runtime_error("periodic incidence endpoint mismatch");
+                        }
+                    }
+                }
+                // Coefficient-only refresh uses the same prepared incidence.
+                auto refreshed=params; refreshed.stiffness*=0.5f;
+                for (unsigned i=0;i<n;++i) for (unsigned c=0;c<10;++c) {
+                    expected[i][c]*=0.5; magnitude[i][c]*=0.5;
+                }
+                device.begin();
+                record_incidence(capacity,refreshed);
+                gpu::copy(device,output.view(),read.view());
+                device.submit(); read.read(actual);
+                verify("incidence refreshed");
                 if (actual_count[0]>1) {
                     device.begin();
                     gpu::copy(device,pair_initial.view(),endpoints.view());
@@ -619,6 +685,8 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
                     gpu::copy(device,initial.view(),output.view());
                     gpu::periodic_pairs_atomic(device,pair_atomic,params,positions.matrix(pl,start),
                         endpoints.view(first,2),total_pairs.view(),output.matrix(ol,start));
+                    prepare_incidence(1);
+                    record_incidence(1,params);
                     gpu::copy(device,output.view(),read.view());
                     gpu::copy(device,total_pairs.view(),total_read.view());
                     gpu::copy(device,endpoints.view(),pair_read.view());

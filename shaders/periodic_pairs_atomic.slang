@@ -1,7 +1,11 @@
 [[vk::binding(0, 0)]] StructuredBuffer<float> positions : register(t0);
 [[vk::binding(1, 0)]] StructuredBuffer<uint> endpoints : register(t1);
 [[vk::binding(2, 0)]] StructuredBuffer<uint> total : register(t2);
+#ifdef MATHURGY_PAIR_VALUES
+[[vk::binding(3, 0)]] RWStructuredBuffer<float> output_values : register(u0);
+#else
 [[vk::binding(3, 0)]] RWStructuredBuffer<uint> output_values : register(u0);
+#endif
 [[vk::push_constant]] cbuffer Dimensions
 {
     uint capacity, input_pitch, output_pitch, grid_width;
@@ -18,6 +22,7 @@ float3 position(uint i)
     return float3(positions[base],positions[base+1],positions[base+2]);
 }
 
+#ifndef MATHURGY_PAIR_VALUES
 void add_fp32(uint index, float value)
 {
     if (value==0.0f) return;
@@ -31,6 +36,8 @@ void add_fp32(uint index, float value)
         if (previous==expected) return;
     }
 }
+
+#endif
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
@@ -46,11 +53,26 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
                         minimum_image(a.y,b.y)*ly,
                         minimum_image(a.z,b.z)*lz);
     precise float h=cutoff2-dot(delta,delta);
+#ifdef MATHURGY_PAIR_VALUES
+    h=max(h,0.0f);
+#else
     if (h<=0.0f) return;
+#endif
     float3 f=(2.0f*stiffness*h)*delta;
     float energy=0.25f*stiffness*h*h;
     float3 diagonal=0.5f*delta*f;
     float3 off_diagonal=0.5f*float3(delta.x*f.y,delta.x*f.z,delta.y*f.z);
+#ifdef MATHURGY_PAIR_VALUES
+    uint base=pair*output_pitch;
+    [unroll]
+    for (uint c=0;c<3;++c)
+    {
+        output_values[base+c]=f[c];
+        output_values[base+4+c]=diagonal[c];
+        output_values[base+7+c]=off_diagonal[c];
+    }
+    output_values[base+3]=energy;
+#else
     uint left=i*output_pitch, right=j*output_pitch;
     [unroll]
     for (uint c=0;c<3;++c)
@@ -64,4 +86,5 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     }
     add_fp32(left+3,energy);
     add_fp32(right+3,energy);
+#endif
 }

@@ -101,6 +101,7 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Qualify destination-owned periodic pair force, energy and virial from resident bins, including wrapped aliases, coincidence, cutoff and momentum.
 - [x] Qualify resident half-pair count/scan/emission, exact unordered topology, guarded capacity and overflow rejection.
 - [x] Qualify half-pair FP32 atomic force, energy and virial publication from resident topology, including capacity rejection and momentum residual.
+- [ ] Qualify half-pair evaluation with resident endpoint incidence and destination-owned FP32 reduction, including capacity rejection and momentum residual.
 
 - [ ] Extend prepared incidence and indexed reductions to required real/vector value and value+arg contracts, with explicit tie, NaN/domain, identity, ordering and collision semantics. Separate immutable topology, mutable coefficients and changing topology.
 - [ ] Implement periodic spatial binning and neighbor-based pair interactions as a composition. Compare half-list accumulation, incidence gather and full-list computation including topology preparation and storage; check force symmetry, momentum, virial and energy drift.
