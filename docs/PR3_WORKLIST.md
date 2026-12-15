@@ -96,7 +96,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 
 - [x] Qualify FP32 indexed min/max with exact non-NaN ordering, signed zeros, subnormals, infinities and empty identities in direct and tiled schedules.
 - [x] Qualify FP32 indexed value and argument extrema, lowest original source index ties, empty argument sentinel and direct/tiled agreement.
-- [ ] Qualify pitched FP32 vector sums, direct and tiled schedules, repeated sources, coefficient refresh, guards and bounded rounding.
+- [x] Qualify pitched FP32 vector sums, direct and tiled schedules, repeated sources, coefficient refresh, guards and bounded rounding.
+- [ ] Qualify resident periodic bin keys, exact fractional boundaries, stable sorting and CSR incidence rebuilt across changing positions with a dependent vector reduction.
 
 - [ ] Extend prepared incidence and indexed reductions to required real/vector value and value+arg contracts, with explicit tie, NaN/domain, identity, ordering and collision semantics. Separate immutable topology, mutable coefficients and changing topology.
 - [ ] Implement periodic spatial binning and neighbor-based pair interactions as a composition. Compare half-list accumulation, incidence gather and full-list computation including topology preparation and storage; check force symmetry, momentum, virial and energy drift.

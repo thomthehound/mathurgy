@@ -1,5 +1,9 @@
 #pragma once
 #include <mathurgy/gpu/indexed.hpp>
+#include <mathurgy/gpu/periodic_bins.hpp>
+#include <mathurgy/gpu/csr.hpp>
+#include <mathurgy/gpu/sort.hpp>
+#include <optional>
 #include <mathurgy/gpu/storage.hpp>
 #include "fp32_reduction_cases.hpp"
 #include <array>
@@ -355,6 +359,99 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
                               << ", maximum bound fraction " << max_fraction << '\n';
                 }
             }
+        }
+    }
+    // Rebuild device incidence for changing periodic positions and consume
+    // it in the same recording. The CPU oracle uses exact binary64 products.
+    {
+        auto bin=device.create_pipeline(gpu::kernel::periodic_bin_keys,shaders);
+        auto network=device.create_pipeline(gpu::kernel::sort_network_uint,shaders);
+        auto rank=device.create_pipeline(gpu::kernel::radix_rank_uint,shaders);
+        auto scatter=device.create_pipeline(gpu::kernel::radix_scatter_uint,shaders);
+        auto scan=device.create_pipeline(gpu::kernel::scan_uint,shaders);
+        auto add=device.create_pipeline(gpu::kernel::scan_add_uint,shaders);
+        auto offset_kernel=device.create_pipeline(gpu::kernel::csr_offsets,shaders);
+        auto vector_gather=device.create_pipeline(gpu::kernel::indexed_vector_fp32,shaders);
+        struct shape { unsigned n; gpu::periodic_cell_grid grid; };
+        for (auto [n,grid]:{shape{0,{3,5,7}},shape{1,{1,1,1}},shape{255,{3,5,7}},
+                           shape{257,{7,11,13}},shape{65537,{65535,1,1}}}) {
+            const auto cells=grid.cells();
+            const auto start=std::max<std::size_t>(1,device.storage_alignment()/sizeof(float));
+            const row_major_layout pl{n,3,5}, vl{n,3}, ol{cells,3};
+            std::vector<float> pos(start+pl.span_size()+3,-12345.f), input(vl.span_size());
+            for (unsigned i=0;i<n;++i)
+                for (unsigned c=0;c<3;++c) input[3*i+c]=float(int((i+3*c)%17)-8)/8.f;
+            auto positions=upload(pos),values=upload(input);
+            auto keys=gpu::allocate<std::uint32_t>(device,n,memory::device);
+            auto indices=gpu::allocate<std::uint32_t>(device,n,memory::device);
+            auto offsets=gpu::allocate<std::uint32_t>(device,cells+1,memory::device);
+            auto output=gpu::allocate<float>(device,ol.span_size(),memory::device);
+            auto rk=gpu::allocate<std::uint32_t>(device,n,memory::readback);
+            auto ri=gpu::allocate<std::uint32_t>(device,n,memory::readback);
+            auto ro=gpu::allocate<std::uint32_t>(device,cells+1,memory::readback);
+            auto rv=gpu::allocate<float>(device,ol.span_size(),memory::readback);
+            std::optional<gpu::radix_sort_uint<Device>> radix;
+            if (n>256) radix.emplace(device,n);
+            for (unsigned pose=0;pose<3;++pose) {
+                const std::array<unsigned,3> dims{grid.x,grid.y,grid.z};
+                std::vector<std::uint32_t> expected_keys(n),expected_indices(n),expected_offsets(cells+1),
+                    actual_keys(n),actual_indices(n),actual_offsets(cells+1);
+                std::vector<float> expected_values(ol.span_size()),actual_values(ol.span_size());
+                for (unsigned i=0;i<n;++i) {
+                    unsigned key=0,stride=1;
+                    for (unsigned c=0;c<3;++c) {
+                        const auto dim=dims[c];
+                        float x=0;
+                        if (pose==0) {
+                            // Sample exact grid boundaries and adjacent encodings.
+                            if (dim>1) {
+                                const auto boundary=1+(i/3+c*17u)%(dim-1);
+                                x=float(double(boundary)/dim);
+                                if (i%3==0) x=std::nextafter(x,0.f);
+                                if (i%3==2) x=std::nextafter(x,1.f);
+                            }
+                        } else if (pose==1) {
+                            x=i%4==0?std::nextafter(1.f,0.f):i%4==1?-0.f:
+                                i%4==2?std::numeric_limits<float>::denorm_min():0.5f;
+                        } else {
+                            x=float((i*73u+c*37u+19u)%65536u)/65536.f;
+                        }
+                        pos[start+i*pl.row_stride+c]=x;
+                        key+=static_cast<unsigned>(double(x)*dim)*stride;
+                        stride*=dim;
+                    }
+                    expected_keys[i]=key;
+                    for (unsigned c=0;c<3;++c) expected_values[3*key+c]+=input[3*i+c];
+                }
+                gpu::prepare_indexed(expected_keys,expected_offsets,expected_indices);
+                auto update=upload(pos);
+                device.begin();
+                gpu::copy(device,update.view(),positions.view());
+                gpu::periodic_bin_keys(device,bin,grid,positions.matrix(pl,start),keys.view(),indices.view());
+                if (n) {
+                    if (radix) radix->record(rank,scan,add,scatter,keys.native(),indices.native(),cells-1);
+                    else gpu::sort_network_uint(device,network,n,keys.native(),indices.native());
+                    gpu::csr_offsets(device,offset_kernel,cells,n,keys.native(),offsets.native());
+                } else gpu::fill32(device,fill,offsets.view(),0u);
+                gpu::indexed_vector_sum(device,vector_gather,fill,values.matrix(vl),
+                    offsets.view(),indices.view(),output.matrix(ol));
+                if (n) {
+                    gpu::copy(device,keys.view(),rk.view());
+                    gpu::copy(device,indices.view(),ri.view());
+                }
+                gpu::copy(device,offsets.view(),ro.view());
+                gpu::copy(device,output.view(),rv.view());
+                device.submit();
+                rk.read(actual_keys); ri.read(actual_indices); ro.read(actual_offsets); rv.read(actual_values);
+                if (actual_indices!=expected_indices || actual_offsets!=expected_offsets ||
+                    actual_values!=expected_values)
+                    throw std::runtime_error("periodic bin incidence or resident vector sum mismatch");
+                for (unsigned j=0;j<n;++j)
+                    if (actual_keys[j]!=expected_keys[expected_indices[j]])
+                        throw std::runtime_error("periodic bin key mismatch");
+            }
+            std::cout << "Periodic bins: " << n << " positions, " << grid.x << 'x' << grid.y << 'x' << grid.z
+                      << ", exact boundaries, stable incidence, changing positions and resident sums passed\n";
         }
     }
     // One long list plus singleton destinations crosses the native X-grid

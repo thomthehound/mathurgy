@@ -350,3 +350,23 @@ coefficients. Native exclusive-write binding checks enforce
 individual dispatch conflicts; Bluestein composition also rejects
 cross-pass conflicts between work and convolution spectrum, scratch
 and chirp or input, and output and reusable coefficient storage.
+
+## Indexed vector sums
+
+Both physical APIs passed pitched FP32 vector sums with widths 1, 3, 17
+and 96, direct and tiled incidence, repeated sources, empty destinations,
+coefficient refresh, and guarded output and partial storage. All exact
+dyadic fixtures were exact, including 65536 incidence tiles. The bounded
+fixtures reported identical maxima across APIs:
+
+| Entries | Destinations | Width | Direct maximum absolute error | Tiled maximum absolute error |
+| ---: | ---: | ---: | ---: | ---: |
+| 3073 | 7 | 3 | 4.15742e-6 | 6.84708e-6 |
+| 4097 | 257 | 17 | 1.51098e-5 | 4.12017e-6 |
+| 257 | 257 | 96 | 5.96046e-8 | 5.96046e-8 |
+| 66560 | 65535 | 3 | 2.41399e-6 | 2.5332e-6 |
+
+The largest observed fractions of the schedule-specific rounding bounds
+were 0.203125 (direct) and 0.101562 (tiled). Neither schedule consistently
+minimized absolute error. Matching reported maxima do not establish
+elementwise bitwise equality. No performance comparison is established.
