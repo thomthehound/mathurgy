@@ -2501,12 +2501,12 @@ void benchmark_probe_gap(Device& device, const std::filesystem::path& shaders) {
     for (unsigned i=0;i<copy_count;++i) copy_values[i]=0x9e3779b9u*(i+1u);
     auto da=foundation_upload(device,a),db=foundation_upload(device,b);
     auto source=foundation_upload(device,copy_values);
-    auto matrices=std::array{gpu::allocate<float>(device,matrix_count,memory::device),
-                             gpu::allocate<float>(device,matrix_count,memory::device)};
-    auto copies=std::array{gpu::allocate<std::uint32_t>(device,copy_count,memory::device),
-                           gpu::allocate<std::uint32_t>(device,copy_count,memory::device)};
-    auto rm=gpu::allocate<float>(device,matrix_count,memory::readback);
-    auto rc=gpu::allocate<std::uint32_t>(device,copy_count,memory::readback);
+    auto matrices=std::array{gpu::allocate<float>(device,matrix_count,gpu::memory::device),
+                             gpu::allocate<float>(device,matrix_count,gpu::memory::device)};
+    auto copies=std::array{gpu::allocate<std::uint32_t>(device,copy_count,gpu::memory::device),
+                           gpu::allocate<std::uint32_t>(device,copy_count,gpu::memory::device)};
+    auto rm=gpu::allocate<float>(device,matrix_count,gpu::memory::readback);
+    auto rc=gpu::allocate<std::uint32_t>(device,copy_count,gpu::memory::readback);
     struct row {
         unsigned gap_us,bits,position;
         bool traced;
