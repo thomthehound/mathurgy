@@ -74,6 +74,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 
 ## T4 — Dense numerical algebra and precision
 
+- [ ] Qualify batched FP32 Householder QR and resident Q/Q^T application, including rectangular and rank-deficient matrices, scaled columns, pitches, orthogonality and reconstruction.
+
 - [ ] Batched small/medium dense contractions, factorizations and multiple-RHS solves. Implement QR/orthogonalization and real symmetric/complex Hermitian eigensystems for explicit supported domains; include a generalized Hermitian-definite problem through a composed solve.
 - [ ] Qualify ill-conditioned and nontridiagonal solver fixtures, true residuals, breakdown, residual replacement/refinement and independently converging batches. Do not silently regularize or reduce precision.
 - [ ] Establish selected FP64 real and complex operations on capable hardware and a native or representation-based higher-accuracy comparison for a contraction or solver. Distinguish native capability, numerical correctness and speed; retain exact and bounded-error contracts separately.
@@ -103,7 +105,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 
 ## T8 — Closeout and compiler readiness
 
-- [ ] Characterize reproducible GPU timing regimes with five independent measured runs, a matching warm-up process before each, chronological process/case medians and separate diagnostic performance-counter traces. Distinguish GPU intervals from host recording and submission; retain unexplained variability without selecting schedules from pooled medians alone.
+- [x] Establish reproducible spatial benchmark measurements using five measured processes, each preceded by a matching warm-up process; retain chronological timing evidence.
+- [ ] Investigate the remaining Vulkan performance regime discrepancy independently of numerical qualification. Correlate workload order, device state and hardware telemetry before deriving cost-model assumptions.
 - [ ] Run the full retained PR2 qualification and the new tranche suites on both native GPU APIs; repeat installed core and native consumers and qualify new CPU/AIE facilities at their actual supported boundaries. Compare matched baselines, investigate material reproducible regressions and retain unresolved variability with evidence.
 - [ ] Qualify composed workloads across dense, sparse, complex/spectral, structured, irregular and nonlinear domains. Cover static and device-produced extents, reused topology, independent output consumers, aliasing, in-flight state and explicit completion.
 - [ ] Demonstrate equivalent mathematical work with different representations, schedules and physical placements. Compare manually prepared reusable execution and storage plans against direct native recording, including binding, scratch, preparation and repeated execution costs.
