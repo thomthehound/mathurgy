@@ -83,6 +83,24 @@ accumulation and final rounding as independent contracts.
 The persistent limb32 timing modes remain an open cost
 calibration problem, not a representation legality constraint.
 
+The [execution and storage repeat](gpu-foundation.md#dedicated-compute-queue-performance-baseline--execution-and-storage)
+confirms that grouped allocation and liveness-based reuse
+reduce provisioning costs and capacity independently of
+arithmetic cost. Two slots can suffice where four do not
+improve delivery; fused direct publication reduces large
+vector delivery time while host consumption remains costly.
+Model these boundaries separately, and distinguish fixed
+recorded terminal slots from useful solver iterations.
+The [extended radix diagnostic](gpu-foundation.md#extended-radix-diagnostic-after-queue-correction)
+shows separated timing populations on both APIs, corroborated
+by wall intervals, with 58 of 59 slow full-sort samples
+occurring after the first measured submission. Preserve
+sequence and submission context in empirical calibration;
+do not extrapolate isolated pass costs to composed execution
+or assign a stable scalar cost to an unresolved multimodal
+distribution. No runtime intervention or compiler state
+predictor is established by these observations.
+
 ## Initial lowering scope
 
 Select a bounded, already qualified composition with multiple legitimate
