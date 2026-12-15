@@ -1663,3 +1663,27 @@ eliminate all post-idle latency. Repeat the off control after
 stopping the utility, record transition costs and compare
 intervals and independent workloads. Power cost, tail latency,
 physical mechanism and generality across devices are unverified.
+
+A subsequent run with a reported 500 ms pulse interval passes
+all three stages and all 84 samples at the same clean revision,
+adapter index and Release configuration. Pooled sample medians
+in microseconds:
+
+| Sample group | Count | GPU | Wall |
+| --- | ---: | ---: | ---: |
+| All single probes | 48 | 255.56 | 366.15 |
+| Probes before idle phases | 39 | 255.48 | 366.40 |
+| 32-dispatch preludes | 30 | 8163.10 | 8292.40 |
+
+The batch GPU median differs from the 100 ms run by 0.38 us.
+At both intervals 45 of 48 probes are below 300 us. At 500 ms,
+38 of 39 pre-idle probes are below 300 us; the exception is
+332.44 us. First probes after 1, 5 and 15 seconds idle are
+257.28, 466.36 and 560.36 us respectively; all subsequent
+probes in those groups are below 300 us. All 32-dispatch
+GPU intervals (8149.68–8761.16 us) remain below the fastest
+unprimed batch. A fivefold reduction in nominal transition
+frequency preserves median throughput in this sequence.
+The 500 ms interval is reported externally; pulse console
+statistics, actual cadence, longer intervals and sustained
+independent workloads remain outstanding.
