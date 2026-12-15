@@ -22,7 +22,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         {
             uint entry=incidence[i];
             float v=values[(entry>>1)*10+col];
-            sum+=(col<3 && (entry&1u))?-v:v;
+            sum+=(col<3 && (entry&1u)!=0u)?-v:v;
         }
     partial[lane]=sum;
     GroupMemoryBarrierWithGroupSync();
