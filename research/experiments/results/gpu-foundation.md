@@ -1429,3 +1429,45 @@ The experiment does not measure GPU clocks, power or firmware
 state and does not establish a specific power-management
 defect. A separately selected platform TDP profile is an
 independent control; hold the Windows scheme fixed.
+
+#### Platform TDP control
+
+The maximum platform TDP repetition passed all six stages,
+27 Vulkan probes and 144 D3D12 intervention samples. Raw
+timing medians agree with the retained summaries. Stage error
+logs are empty. Both campaigns use the same executable revision,
+Release build, adapter index, identical capability reports
+and Windows High performance scheme. The platform profile
+is operator-reported.
+
+| Phase | Balanced GPU (us) | Maximum TDP GPU (us) | Maximum TDP wall (us) |
+| --- | ---: | ---: | ---: |
+| Initial | 537.44 | 536.08 | 659.80 |
+| First D3D12 intervention | 252.48 | 252.00 | 307.20 |
+| Idle 1 s | 539.60 | 535.72 | 661.70 |
+| Idle 5 s | 538.68 | 537.28 | 667.10 |
+| Duration-matched idle | 539.84 | 538.64 | 651.30 |
+| Second D3D12 intervention | 251.64 | 253.12 | 315.10 |
+| Idle 1 s | 537.80 | 538.52 | 650.60 |
+| Idle 5 s | 537.40 | 747.36 | 871.30 |
+| Duration-matched idle | 538.08 | 538.12 | 664.40 |
+
+The eight other phase medians differ by at most 0.72%.
+The second five-second idle group at maximum TDP contains
+819.48, 747.36 and 537.84 us probes, consistent with transient
+slow probes rather than a sustained new regime. Intervention
+durations are 1642.90 and 1574.65 ms. D3D12 intervention
+per-dispatch process medians across all cases span
+274.52–356.24 us on Balanced and 271.00–286.28 us at maximum
+TDP. Matched case medians across the four processes span
+274.70–287.98 and 274.66–275.96 us respectively. This small
+campaign indicates more uniform D3D12 intervals, not a
+general performance guarantee.
+
+The higher platform TDP ceiling does not eliminate the
+Vulkan transition, nor materially change its steady fast
+and slow intervals. A TDP ceiling alone is insufficient
+to explain the observed effect. Dynamic clock selection,
+power policy and scheduling remain unmeasured. Do not
+change the reference profile or introduce cross-API priming
+into ordinary execution.

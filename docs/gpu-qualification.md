@@ -1048,3 +1048,10 @@ The recorded Windows scheme is High performance; the platform
 profile is Balanced as reported by the operator. The runner
 does not change either setting. See
 [recovery timings](../research/experiments/results/gpu-foundation.md#live-device-cross-api-recovery).
+
+The maximum platform TDP repetition passed the same six stages
+with identical reported adapter capabilities, executable revision
+and Windows power scheme. Both Vulkan timing regimes and
+recovery cycles persist. The TDP setting is reported by the
+operator, not queried by the runner. Balanced remains the
+reference platform profile.
