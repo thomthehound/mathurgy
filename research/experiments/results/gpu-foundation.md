@@ -2681,3 +2681,88 @@ all rows, including in-process warm-ups, and reconstructs
 the endpoint interval. Probe and sort output checks remain
 outside the timed submission; this experiment does not yet
 remove intervening host verification or vary idle duration.
+
+
+#### Independent probe results
+
+The 2026-12-15 Release campaign passes all 123 stages,
+9720 measured and 9720 matching warm-up process submissions,
+and 12960 intermediate traces including in-process warm-ups.
+All 60 Vulkan processes select family 1, flags 14, 64-bit
+timestamps. The 9720 measured trace totals agree with
+their corresponding endpoint intervals; all interval
+counts and sums match. Recomputed per-process GPU, recording,
+submission and wall medians agree with the supplied summaries.
+
+For the nominal 16-bit width, traced slow samples identified
+by final timestamp intervals above 0.8 us:
+
+| Sequence | Vulkan measured / warm-up | D3D12 measured / warm-up |
+| --- | ---: | ---: |
+| Sort only | 10 / 10 | 11 / 7 |
+| Bracketed sort | 5 / 5 | 1 / 4 |
+| Probes only | 0 / 0 | 0 / 0 |
+
+Each column component contains 270 submissions, excluding
+in-process warm-ups. No 8- or 32-bit traced sequence has a
+slow final interval.
+
+Vulkan bracketed 16-bit sort, fast/slow medians in us
+(265/5 measured submissions):
+
+| Interval | Fast | Slow |
+| --- | ---: | ---: |
+| Initial adjacent timestamps | 0.24 | 1.16 |
+| Pre-GEMM | 6.72 | 30.52 |
+| Pre-copy | 2.40 | 10.64 |
+| First rank/count | 1.96 | 9.96 |
+| Post-GEMM | 5.92 | 28.52 |
+| Post-copy | 4.44 | 14.88 |
+| Final interval | 0.24 | 1.16 |
+| Total GPU | 52.56 | 250.56 |
+| Wall | 116.6 | 350.1 |
+
+The one slow D3D12 measured bracketed trace has GPU/wall
+intervals of 224.40/470.9 us versus fast medians of
+45.72/118.9. The initial adjacent timestamps and both
+GEMM intervals are already slow. The D3D12 native-copy
+intervals are close to adjacent timestamp costs; do not
+interpret them as isolated copy throughput.
+
+Endpoint-only probe sequences with no sort dispatch
+exhibit separated timing populations at nominal width 16.
+For Vulkan, the fast/slow split above 40 us yields 258/12
+measured samples, GPU medians 19.14/78.52 us and wall
+medians 65.7/181.1 us. For D3D12, the split above 30 us
+yields 261/9, GPU medians 9.92/38.00 us and wall medians
+64.4/144.7 us. Matching warm-up processes yield 9 and 16
+slow endpoint-only probe samples respectively. These
+submissions contain no radix dispatch; previous submissions
+in the process can still contain sorts. The host still
+constructs and sorts the reference keys for every width
+before the sequence, and all variants retain the same
+preparation submission.
+
+All separated slow populations occur in the first
+sequence variant and first instrumentation mode after
+preparing the nominal 16-bit workload: rotation 0 sort-only
+traced, rotation 1 bracketed-sort traced, rotation 2
+probe-only endpoint. Neither endpoint-only sort variant
+exceeds 80 us (sort only) or 120 us (bracketed) in the
+16-bit workload. The traced probe-only sequence is always
+fast. Consequently, the absence of slow samples in a
+particular variant or timing mode does not establish that
+it prevents the condition. Sequence position, nominal
+width, host preparation and instrumentation order remain
+confounded. The presence of the slow state before a
+bracketed sort and in unrelated dispatches establishes
+that radix arithmetic is not necessary within the affected
+submission. It does not establish the initiating event.
+
+Next remove all GPU radix work from the process, isolate
+host reference construction from elapsed idle duration,
+and compare identical probe submissions after controlled
+predecessors and gaps. Record chronological CPU intervals
+as well as native timestamp intervals. Do not infer a
+particular power-management switch or introduce priming
+as a production policy.
