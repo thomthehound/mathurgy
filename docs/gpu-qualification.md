@@ -422,3 +422,50 @@ eight larger matched cases, but its largest local force errors are higher
 in clustered cases. Pair-level antisymmetry does not imply exact global
 momentum conservation after independent rounding. No performance or
 trajectory energy-drift comparison is established.
+
+## Periodic incidence reduction
+
+Both physical APIs passed exact endpoint incidence, guarded outputs,
+capacity rejection and coefficient-only refresh without rebuilding
+incidence. All three schedules were exact for the small fixtures.
+Larger incidence-reduction measurements:
+
+| Particles | Distribution | API | Maximum force error | Maximum energy error | Maximum virial error | Net force norm |
+| ---: | --- | --- | ---: | ---: | ---: | ---: |
+| 257 | Clustered | D3D12 | 1.82688e-5 | 9.04251e-6 | 1.82493e-6 | 1.36825e-4 |
+| 257 | Clustered | Vulkan | 1.22488e-5 | 9.14274e-6 | 1.98977e-6 | 7.16737e-5 |
+| 257 | Dispersed | D3D12 | 1.04308e-6 | 6.14641e-7 | 2.84927e-7 | 7.22590e-6 |
+| 257 | Dispersed | Vulkan | 1.08778e-6 | 6.20426e-7 | 2.75191e-7 | 5.86856e-6 |
+| 1025 | Clustered | D3D12 | 2.51755e-5 | 1.12901e-5 | 5.28520e-6 | 4.50133e-4 |
+| 1025 | Clustered | Vulkan | 2.51755e-5 | 1.12901e-5 | 5.28520e-6 | 5.10945e-4 |
+| 1025 | Dispersed | D3D12 | 1.29640e-6 | 8.17931e-7 | 4.26313e-7 | 1.27221e-5 |
+| 1025 | Dispersed | Vulkan | 1.31875e-6 | 6.15069e-7 | 5.27361e-7 | 1.67067e-5 |
+
+The incidence schedule lowers all four observed error metrics relative
+to full traversal and the contemporaneous atomic samples in all eight
+larger cases. For the clustered 1025-particle fixture, maximum force
+error falls by 18.9x/20.1x and net force norm by 12.9x/8.5x relative to
+full traversal (D3D12/Vulkan). The reduction uses 32 lanes per component
+and a tree rather than a single serial accumulation; the arithmetic
+remains FP32. Coefficient refresh at half stiffness halves the reported
+errors and residuals to printed precision. The within-row incidence
+order is unspecified at construction, so these observations do not
+establish deterministic results, a general accuracy ordering or
+trajectory conservation. The observed atomic errors also vary between
+qualification runs.
+
+The periodic-pairs foundation benchmark compares full traversal, atomic
+publication and incidence reduction. Rows is particle count, cols is
+the ten output components, inner is allocated unordered pair capacity
+n(n-1)/2, and variant is 2*distribution + rebuild (clustered=0,
+dispersed=1). Retained execution uses previously built bins or pair
+topology and incidence; rebuilt execution includes all required
+resident topology preparation in the same timed submission. Atomic
+initialization is inside both timed atomic schedules. Position upload,
+native allocation, pipeline creation, guard seeding and independent
+readback checks are outside the timed interval. Rebuilt cases reconstruct
+the same supplied positions per sample; distinct distributions are
+separate cases, not a trajectory. The benchmark checks every output
+component and total momentum, energy and virial, output guards, and
+resident pair count for half-pair schedules. Pair-parallel dispatch
+currently covers capacity, not just realized pair count.

@@ -92,6 +92,7 @@ void foundation_exact(Device& device, Pipeline& fill, std::string_view operation
 }
 
 #include "dense_benchmark.hpp"
+#include "periodic_benchmark.hpp"
 
 namespace mathurgy::qualification {
 
@@ -2112,7 +2113,7 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
 }
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,29> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "precision", "dense-solvers",
+    constexpr std::array<std::string_view,30> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "precision", "dense-solvers", "periodic-pairs",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
         "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
@@ -2133,6 +2134,8 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         benchmark_block_sparse(device,shaders);
     } else if (suite == "spatial") {
         benchmark_spatial(device,shaders);
+    } else if (suite == "periodic-pairs") {
+        benchmark_periodic_pairs(device,shaders);
     } else if (suite == "dense-solvers") {
         benchmark_dense_solvers(device,shaders);
     } else if (suite == "precision") {

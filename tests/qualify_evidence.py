@@ -377,3 +377,7 @@ if len(complex_cases) != 54 or complex_cases & foundation_cases("campaign"):
 bandwidth = foundation_cases("bandwidth")
 if len(bandwidth) != 28 or bandwidth & foundation_cases("campaign"):
     raise AssertionError("incorrect bandwidth workload matrix")
+
+periodic_pair_cases = foundation_cases("periodic-pairs")
+if len(periodic_pair_cases) != 36 or periodic_pair_cases & foundation_cases("campaign"):
+    raise AssertionError("periodic pair benchmark matrix mismatch")
