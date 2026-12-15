@@ -166,6 +166,15 @@ complete delivery cost; do not interpret checkpoint
 intervals as isolated operation costs or infer universal
 backend scaling factors.
 
+Completion-stage endpoint timing supersedes the earlier
+Vulkan top-of-pipe start convention. Historical native
+intervals retain their original measurement boundaries;
+wall delivery remains separately comparable under matched
+conditions. The idle-entry transition does not establish
+recovery duration: characterize sustained demand and
+short-burst restart separately rather than assign a
+universal wake-up penalty.
+
 ## Platform survey and empirical calibration
 
 A platform survey and benchmark tool supplies a persistent local

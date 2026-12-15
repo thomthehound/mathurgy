@@ -57,9 +57,11 @@ void qualify_async(Device& device, const std::filesystem::path& shaders) {
         device.copy(dc, rewritten);
         const auto s2 = device.submit_async();
 
-        if (!device.try_begin(true)) throw std::runtime_error("third recording context unavailable");
+        device.begin_trace(2);
         device.copy(ha_next, da);
+        device.mark_timestamp();
         gpu::gemm(device, gemm, d, da, db, dc);
+        device.mark_timestamp();
         device.copy(dc, second);
         const auto s3 = device.submit_async();
         (void)device.ready(s1);
@@ -71,8 +73,17 @@ void qualify_async(Device& device, const std::filesystem::path& shaders) {
             throw std::runtime_error("submission completion mismatch");
         device.wait(s1);
         const auto elapsed = device.elapsed_ms();
-        if (!std::isfinite(elapsed) || elapsed < 0)
+        if (!std::isfinite(elapsed) || elapsed <= 0)
             throw std::runtime_error("invalid asynchronous timestamp interval");
+        const auto intervals=device.trace_intervals_ms();
+        double total=0.;
+        for (double interval:intervals) {
+            if (!std::isfinite(interval) || interval<0)
+                throw std::runtime_error("invalid asynchronous trace interval");
+            total+=interval;
+        }
+        if (intervals.size()!=3 || std::abs(total-elapsed)>1e-9*elapsed)
+            throw std::runtime_error("asynchronous trace endpoint mismatch");
         std::vector<float> observed_first(expected_first.size()), observed_second(expected_second.size()),
                            observed_rewritten(expected_second.size());
         std::array<float, 1> observed_total{};

@@ -79,7 +79,8 @@ public:
     pipeline create_pipeline(std::span<const char> shader, gpu::bindings layout);
     // Load a library kernel from the selected backend's shader artifact directory.
     pipeline create_pipeline(gpu::kernel id, const std::filesystem::path& shaders);
-    // Timed batches measure the native queue interval; results are valid after completion and before the next recording.
+    // Timed batches use native EndQuery completion-stage timestamps at both endpoints.
+    // Results are valid after completion and before the next recording.
     // Never waits for an occupied context. try_begin returns false if all are busy.
     bool try_begin(bool timed = false);
     void begin(bool timed = false);

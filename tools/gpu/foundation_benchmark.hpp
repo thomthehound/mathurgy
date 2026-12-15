@@ -2627,10 +2627,113 @@ void benchmark_probe_gap(Device& device, const std::filesystem::path& shaders, b
 }
 
 template<class Device>
+void benchmark_probe_composition(Device& device,const std::filesystem::path& shaders) {
+    using gpu::memory;
+    auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
+    auto gemm=gpu::make_gemm_pipelines(device,shaders,fill);
+    constexpr unsigned copy_count=262144;
+    std::vector<std::uint32_t> words(copy_count),actual_words(copy_count);
+    for (unsigned i=0;i<copy_count;++i) words[i]=0x9e3779b9u*(i+1u);
+    auto source=foundation_upload(device,words);
+    for (unsigned side:{128u,512u}) {
+        const row_major_layout layout{side,side};
+        std::vector<float> a(layout.span_size()),b(a.size()),expected(a.size()),actual(a.size());
+        for (unsigned r=0;r<side;++r) for (unsigned c=0;c<side;++c) {
+            a[r*side+c]=float(int(r%5)-2);
+            b[r*side+c]=float(int(c%7)-3);
+            expected[r*side+c]=side*a[r*side+c]*b[r*side+c];
+        }
+        auto da=foundation_upload(device,a),db=foundation_upload(device,b);
+        std::vector<decltype(da)> matrices,matrix_reads;
+        std::vector<decltype(source)> copies,copy_reads;
+        const unsigned capacity=side==128?64:32;
+        for (unsigned i=0;i<capacity;++i) {
+            matrices.push_back(gpu::allocate<float>(device,a.size(),memory::device));
+            matrix_reads.push_back(gpu::allocate<float>(device,a.size(),memory::readback));
+            if (side==128) {
+                copies.push_back(gpu::allocate<std::uint32_t>(device,copy_count,memory::device));
+                copy_reads.push_back(gpu::allocate<std::uint32_t>(device,copy_count,memory::readback));
+            }
+        }
+        const auto run=[&](unsigned count,unsigned mode,unsigned gap_us,bool traced) {
+            const bool arithmetic=mode==0 || mode==2 || mode==3;
+            const bool movement=mode!=0;
+            const auto multiply=[&](unsigned i) {
+                gpu::gemm(device,gemm,da.matrix(layout),db.matrix(layout),matrices[i].matrix(layout));
+            };
+            const auto copy=[&](unsigned i) {
+                gpu::copy(device,mode==4 && i?copies[i-1].view():source.view(),copies[i].view());
+            };
+            for (int sample=-1;sample<3;++sample) {
+                device.begin();
+                for (unsigned i=0;i<count;++i) {
+                    if (arithmetic) gpu::fill32(device,fill,matrices[i].view(),-12345.f);
+                    if (movement) gpu::fill32(device,fill,copies[i].view(),0u);
+                }
+                device.submit();
+                const auto start=std::chrono::steady_clock::now();
+                if (gap_us) {
+                    const auto deadline=start+std::chrono::microseconds(gap_us);
+                    while (std::chrono::steady_clock::now()<deadline) {}
+                }
+                const double gap_ms=std::chrono::duration<double,std::milli>(
+                    std::chrono::steady_clock::now()-start).count();
+                const auto operation=side==128?"probe_composition":
+                    traced?"probe_recovery_trace":"probe_recovery";
+                foundation_sample(device,operation,side,side==128?copy_count:gap_us,count,mode,sample,[&] {
+                    if (mode==2) {
+                        for (unsigned i=0;i<count;++i) { multiply(i); copy(i); }
+                    } else {
+                        if (arithmetic) for (unsigned i=0;i<count;++i) {
+                            multiply(i);
+                            if (traced && ((i+1)&i)==0) device.mark_timestamp();
+                        }
+                        if (movement) for (unsigned i=0;i<count;++i) copy(i);
+                    }
+                },[&] {
+                    if (traced) {
+                        std::cerr << std::setprecision(std::numeric_limits<double>::max_digits10)
+                                  << "probe_recovery_intervals," << gap_us << ',' << count << ',' << sample
+                                  << ',' << gap_ms << ',' << device.elapsed_ms();
+                        for (double t:device.trace_intervals_ms()) std::cerr << ',' << t;
+                        std::cerr << '\n';
+                    }
+                    device.begin();
+                    for (unsigned i=0;i<count;++i) {
+                        if (arithmetic) gpu::copy(device,matrices[i].view(),matrix_reads[i].view());
+                        if (movement) gpu::copy(device,copies[i].view(),copy_reads[i].view());
+                    }
+                    device.submit();
+                    for (unsigned i=0;i<count;++i) {
+                        if (arithmetic) {
+                            matrix_reads[i].read(actual);
+                            if (actual!=expected) throw std::runtime_error("composition GEMM mismatch");
+                        }
+                        if (movement) {
+                            copy_reads[i].read(actual_words);
+                            if (actual_words!=words) throw std::runtime_error("composition copy mismatch");
+                        }
+                    }
+                    return 0u;
+                },traced?6u:0u);
+            }
+        };
+        if (side==128) {
+            for (unsigned count:{2u,16u,64u})
+                for (unsigned mode=0;mode<5;++mode) run(count,mode,0,false);
+        } else {
+            for (unsigned count:{1u,8u,32u})
+                for (unsigned gap:{0u,8000u}) run(count,0,gap,false);
+            for (unsigned gap:{0u,8000u}) run(32,0,gap,true);
+        }
+    }
+}
+
+template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,43> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "nonlinear",
+    constexpr std::array<std::string_view,44> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "nonlinear",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
-        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "radix-trace", "radix-probe", "probe-gap", "probe-gap-fine", "probe-clock", "probe-clock-profiling", "probe-clock-peak", "bandwidth", "campaign"};
+        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "radix-trace", "radix-probe", "probe-gap", "probe-gap-fine", "probe-clock", "probe-clock-profiling", "probe-clock-peak", "probe-composition", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
@@ -2638,6 +2741,8 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
     const bool clock_probe=suite == "probe-clock" || suite == "probe-clock-profiling" || suite == "probe-clock-peak";
     if (suite == "probe-gap" || suite == "probe-gap-fine" || clock_probe) {
         benchmark_probe_gap(device,shaders,suite != "probe-gap",clock_probe);
+    } else if (suite == "probe-composition") {
+        benchmark_probe_composition(device,shaders);
     } else if (suite == "fourier") {
         benchmark_fourier(device,shaders);
     } else if (suite == "real-fourier") {

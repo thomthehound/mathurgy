@@ -344,6 +344,16 @@ PROBE_GAP_FINE_CASES = {
 PROBE_CLOCK_CASES = {case for case in PROBE_GAP_FINE_CASES
                      if case[2] in (1000, 2000, 3000, 8000) and case[3] == 1}
 
+PROBE_COMPOSITION_CASES = {
+    ("probe_composition", 128, 262144, count, mode)
+    for count in (2, 16, 64) for mode in range(5)
+} | {
+    ("probe_recovery", 512, gap, count, 0)
+    for count in (1, 8, 32) for gap in (0, 8000)
+} | {
+    ("probe_recovery_trace", 512, gap, 32, 0) for gap in (0, 8000)
+}
+
 CONTRACTION_SCHEDULE_CASES = {
     ("gemm_schedule", m, n, k, tile) for op, m, n, k, _ in FOUNDATION_CASES
     if op == "gemm" for tile in (32, 64)
@@ -440,6 +450,7 @@ FOUNDATION_SUITES = {
     "probe-clock": {case[0] for case in PROBE_CLOCK_CASES},
     "probe-clock-profiling": {case[0] for case in PROBE_CLOCK_CASES},
     "probe-clock-peak": {case[0] for case in PROBE_CLOCK_CASES},
+    "probe-composition": {case[0] for case in PROBE_COMPOSITION_CASES},
     "bandwidth": {case[0] for case in BANDWIDTH_CASES},
     "complex": {case[0] for case in COMPLEX_CASES},
     "fourier": {case[0] for case in FOURIER_CASES},
@@ -492,6 +503,8 @@ def foundation_cases(suite):
         return PROBE_GAP_FINE_CASES
     if suite in ("probe-clock", "probe-clock-profiling", "probe-clock-peak"):
         return PROBE_CLOCK_CASES
+    if suite == "probe-composition":
+        return PROBE_COMPOSITION_CASES
     if suite in SPATIAL_TRANSITION_CASES:
         return SPATIAL_TRANSITION_CASES[suite]
     if suite in COMPLETION_CASES:
@@ -713,6 +726,28 @@ def validate_probe_gap(stderr, groups, cases):
         raise ValueError("incomplete probe-gap timing")
 
 
+def validate_probe_recovery(stderr, groups):
+    expected = {(gap, 32, sample) for gap in (0, 8000) for sample in range(-1, SAMPLES)}
+    for line in stderr.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("probe_recovery_intervals,"):
+            continue
+        fields = line.split(",")
+        gap, count, sample = map(int, fields[1:4])
+        actual_gap, total, *intervals = map(float, fields[4:])
+        key = (gap, count, sample)
+        if (key not in expected or not math.isfinite(actual_gap) or actual_gap < gap / 1000
+                or not math.isfinite(total) or total <= 0
+                or len(intervals) != 7 or not all(math.isfinite(t) and t >= 0 for t in intervals)
+                or not math.isclose(sum(intervals), total, rel_tol=1e-9, abs_tol=1e-9)):
+            raise ValueError("invalid recovery trace")
+        case = ("probe_recovery_trace", 512, gap, count, 0)
+        if sample >= 0 and not math.isclose(total, groups[case][sample][0], rel_tol=1e-9, abs_tol=1e-9):
+            raise ValueError("recovery trace differs from measured interval")
+        expected.remove(key)
+    if expected:
+        raise ValueError("incomplete recovery trace")
+
+
 def summarize_foundation_runs(directory, name, runs):
     with (directory / (name + ".summary.csv")).open("w", newline="", encoding="utf-8") as out:
         writer = csv.writer(out)
@@ -793,6 +828,8 @@ def compare_foundation(directory, baseline, backend, manifest, runs):
             raise ValueError("baseline configuration mismatch: " + field)
     if previous.get("warmup_processes_per_run", 0) != manifest.get("warmup_processes_per_run", 0):
         raise ValueError("baseline process warm-up policy differs")
+    if backend == "vk" and previous.get("gpu_timestamp_boundaries", {}).get(backend) != manifest["gpu_timestamp_boundaries"][backend]:
+        raise ValueError("baseline Vulkan timestamp boundary convention differs")
     capabilities = backend + "-capabilities.stdout.log"
     if (baseline / capabilities).read_text(encoding="utf-8") != (directory / capabilities).read_text(encoding="utf-8"):
         raise ValueError("baseline capability report differs: " + backend)
@@ -1106,6 +1143,7 @@ def main():
                 "warmup_processes_per_run": int(not args.no_run_warmup),
                 "warmup_submissions_per_case": 0 if recovery or foundation and args.suite in SPATIAL_TRANSITION_CASES else 1,
                 "measured_submissions_per_case": SAMPLES,
+                "gpu_timestamp_boundaries": {"vk": "all_commands/all_commands", "d3d12": "end_query/end_query"},
                 "stages": [], "complete": False, "performance_trace": args.trace}
     if foundation:
         manifest["suite"] = args.suite
@@ -1139,6 +1177,8 @@ def main():
                     validate_radix_trace(directory / result["stderr"], groups, args.suite)
                 if foundation and args.suite in ("probe-gap", "probe-gap-fine", "probe-clock", "probe-clock-profiling", "probe-clock-peak"):
                     validate_probe_gap(directory / result["stderr"], groups, selected_cases)
+                if foundation and args.suite == "probe-composition":
+                    validate_probe_recovery(directory / result["stderr"], groups)
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"
             except (OSError, ValueError, KeyError) as exc:

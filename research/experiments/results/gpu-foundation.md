@@ -3078,3 +3078,45 @@ kernel code, synchronization, scheduling or timing semantics.
 Do not infer a backend-wide performance factor from this
 probe or change the production synchronization contract
 to equalize a timing result.
+
+#### Completion-stage timing and recovery controls
+
+Vulkan timed recordings now use native synchronization2
+ALL_COMMANDS timestamps at the start, intermediate
+checkpoints and end. D3D12 retains EndQuery at every
+boundary. Both measure completion-stage queue intervals;
+neither timestamp contract establishes isolated operation
+durations or forbids subsequent independent work from
+overlapping earlier work. No additional execution or
+memory barriers are inserted by the measurement change.
+Historical Vulkan results use a top-of-pipe start and
+remain evidence under that convention. The campaign
+manifest identifies the boundary convention; automatic
+Vulkan baseline comparison rejects an incompatible
+convention. Wall measurement boundaries are unchanged.
+
+The established idle-entry transition does not establish
+the recovery duration. Short preparation and numerical
+submissions often leave the device in the slow population.
+A utilization window, occupancy-sensitive policy or
+hysteresis could explain persistence, but none is
+qualified. No fixed wake latency or requirement for
+artificial priming follows from the measurements.
+
+The `probe-composition` control measures 2, 16 and 64
+independent 128-cubed GEMMs, 1 MiB copies, alternating and
+grouped GEMM/copy sequences, and a dependent copy chain.
+Each destination is independently allocated, seeded
+outside timing and verified against an exact reference.
+The 512-cubed recovery control compares 1, 8 and 32
+independent GEMMs after preparation with and without an
+8-ms busy-wait gap. A separate 32-GEMM trace marks
+completed prefixes of 1, 2, 4, 8, 16 and 32 dispatches;
+the retained interval totals must reconstruct the batch.
+This distinguishes sustained demand from repeatedly
+restarting short submissions without assuming a clock
+ramp threshold. Compare default-policy recovery and
+controlled-peak composition separately. The latter may
+use a non-submitting Vulkan holder for both backends.
+Neither the composition nor the recovery results are
+yet qualified.

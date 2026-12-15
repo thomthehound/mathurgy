@@ -887,7 +887,7 @@ bool device::try_begin_timestamps(unsigned count) {
     ctx.next_timestamp = 2;
     if (count) {
         vkCmdResetQueryPool(ctx.commands, ctx.timestamps, 0, count);
-        vkCmdWriteTimestamp(ctx.commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx.timestamps, 0);
+        vkCmdWriteTimestamp2(ctx.commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, ctx.timestamps, 0);
     }
     return true;
 }
@@ -920,7 +920,7 @@ void device::mark_timestamp() {
     auto& ctx = *impl->active;
     if (ctx.next_timestamp >= ctx.timestamp_count)
         throw std::logic_error("timestamp checkpoint capacity exhausted");
-    vkCmdWriteTimestamp(ctx.commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx.timestamps, ctx.next_timestamp++);
+    vkCmdWriteTimestamp2(ctx.commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, ctx.timestamps, ctx.next_timestamp++);
 }
 
 std::vector<double> device::trace_intervals_ms() const {
@@ -1120,7 +1120,7 @@ std::uint64_t device::submit_async() {
     if (impl->active->timestamp_count) {
         auto& ctx = *impl->active;
         if (ctx.next_timestamp != ctx.timestamp_count) throw std::logic_error("missing timestamp marks");
-        vkCmdWriteTimestamp(ctx.commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx.timestamps, 1);
+        vkCmdWriteTimestamp2(ctx.commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, ctx.timestamps, 1);
     }
     check(vkEndCommandBuffer(impl->active->commands), "vkEndCommandBuffer");
     check(vkResetFences(impl->device, 1, &impl->active->fence), "vkResetFences");
