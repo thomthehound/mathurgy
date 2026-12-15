@@ -2931,3 +2931,27 @@ and independent hardware-state evidence are more informative
 than further widening the gap matrix. Preserve default-policy
 measurements and do not introduce keep-alive work or clock
 overrides into normal execution.
+
+#### Controlled clock-policy comparison
+
+The clock-mode feature is reported available on the qualified
+Radeon 8060S. The `probe-clock` and `probe-clock-profiling`
+suites retain the fine-gap workload with 1, 2, 3 and 8 ms
+busy waits, both preparation positions and both timing modes.
+Only the latter suite requests a stable clock policy. Vulkan
+explicitly enables the native feature in both suites and logs
+the returned engine and memory clock ratios outside measured
+work. D3D12 uses its development-only stable-power-state
+control; Developer Mode is required. Explicit restoration on
+successful completion is checked; destruction also attempts
+restoration following failure. No ordinary execution path
+requests a clock override.
+
+Compare default, profiling, and restored-default campaigns.
+A Vulkan `--hold-profiling-clocks <adapter>` diagnostic
+retains the requested policy without submitting work until
+released by stdin. Measure D3D12 with its ordinary policy
+while the holder is active and again after its release.
+This tests cross-API influence without a keep-alive workload.
+A reported clock ratio is a point observation, not a trace
+of the clock throughout the timed submission.

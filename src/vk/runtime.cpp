@@ -263,6 +263,8 @@ struct device::implementation {
     VkDevice device{};
     VkQueue queue{};
     PFN_vkCmdPushDescriptorSetKHR push_descriptors{};
+    PFN_vkSetGpaDeviceClockModeAMD set_clock_mode{};
+    bool profiling_clocks = false;
     VkPhysicalDeviceMemoryProperties memory_properties{};
     struct context {
         VkDevice device;
@@ -326,13 +328,19 @@ struct device::implementation {
     ~implementation() {
         if (!device) return;
         if (submitted > completed) vkDeviceWaitIdle(device);
+        if (profiling_clocks) {
+            VkGpaDeviceClockModeInfoAMD mode{VK_STRUCTURE_TYPE_GPA_DEVICE_CLOCK_MODE_INFO_AMD};
+            mode.clockMode = VK_GPA_DEVICE_CLOCK_MODE_DEFAULT_AMD;
+            if (set_clock_mode(device, &mode) != VK_SUCCESS)
+                std::cerr << "Failed to restore default Vulkan clocks\n";
+        }
         contexts.clear();
         layouts.clear();
         vkDestroyDevice(device, nullptr);
     }
 
     void initialize(unsigned index, unsigned in_flight, matrix_arithmetic matrix, wide_arithmetic requested,
-                    shader_memory memory_model, std::optional<unsigned> queue_family) {
+                    shader_memory memory_model, std::optional<unsigned> queue_family, bool clock_control) {
         wide = requested;
         cooperative = matrix != matrix_arithmetic::none;
         if (!in_flight) throw std::invalid_argument("invalid recording context count");
@@ -498,9 +506,28 @@ struct device::implementation {
             else info.pNext = &enabled11;
             extensions.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
         }
+        VkPhysicalDeviceGpaFeaturesAMD gpa{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GPA_FEATURES_AMD};
+        if (clock_control) {
+            if (!advertises_extension(adapter, VK_AMD_GPA_INTERFACE_EXTENSION_NAME))
+                throw std::runtime_error("GPA clock control unavailable");
+            VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            query.pNext = &gpa;
+            vkGetPhysicalDeviceFeatures2(adapter, &query);
+            if (!gpa.clockModes) throw std::runtime_error("GPA clock modes unavailable");
+            gpa = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GPA_FEATURES_AMD};
+            gpa.clockModes = VK_TRUE;
+            gpa.pNext = const_cast<void*>(info.pNext);
+            info.pNext = &gpa;
+            extensions.push_back(VK_AMD_GPA_INTERFACE_EXTENSION_NAME);
+        }
         info.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
         info.ppEnabledExtensionNames = extensions.data();
         check(vkCreateDevice(adapter, &info, nullptr, &device), "vkCreateDevice");
+        if (clock_control) {
+            set_clock_mode = reinterpret_cast<PFN_vkSetGpaDeviceClockModeAMD>(
+                vkGetDeviceProcAddr(device, "vkSetGpaDeviceClockModeAMD"));
+            if (!set_clock_mode) throw std::runtime_error("GPA clock command unavailable");
+        }
         push_descriptors = reinterpret_cast<PFN_vkCmdPushDescriptorSetKHR>(vkGetDeviceProcAddr(device,
             core_push ? "vkCmdPushDescriptorSet" : "vkCmdPushDescriptorSetKHR"));
         if (!push_descriptors) throw std::runtime_error("push descriptor command unavailable");
@@ -659,11 +686,25 @@ void report_capabilities(unsigned index) {
 }
 
 device::device(unsigned adapter, unsigned in_flight, matrix_arithmetic matrix, wide_arithmetic wide,
-               shader_memory memory_model, std::optional<unsigned> queue_family)
+               shader_memory memory_model, std::optional<unsigned> queue_family, bool clock_control)
     : impl(std::make_unique<implementation>()) {
-    impl->initialize(adapter, in_flight, matrix, wide, memory_model, queue_family);
+    impl->initialize(adapter, in_flight, matrix, wide, memory_model, queue_family, clock_control);
 }
 device::~device() = default;
+
+void device::set_profiling_clocks(bool enabled) {
+    if (!impl->set_clock_mode || impl->recording || impl->submitted != impl->completed)
+        throw std::logic_error("clock control requires enabled feature and completed work");
+    VkGpaDeviceClockModeInfoAMD mode{VK_STRUCTURE_TYPE_GPA_DEVICE_CLOCK_MODE_INFO_AMD};
+    mode.clockMode = enabled ? VK_GPA_DEVICE_CLOCK_MODE_PROFILING_AMD : VK_GPA_DEVICE_CLOCK_MODE_DEFAULT_AMD;
+    check(impl->set_clock_mode(impl->device, &mode), "vkSetGpaDeviceClockModeAMD");
+    impl->profiling_clocks = enabled;
+    mode.clockMode = VK_GPA_DEVICE_CLOCK_MODE_QUERY_AMD;
+    check(impl->set_clock_mode(impl->device, &mode), "GPA clock query");
+    std::cerr << "GPA clock policy: " << (enabled ? "profiling" : "default")
+              << ", engine/peak: " << mode.engineClockRatioToPeak
+              << ", memory/peak: " << mode.memoryClockRatioToPeak << '\n';
+}
 
 buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage purpose,
                         std::optional<unsigned> memory_type) {

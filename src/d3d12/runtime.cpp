@@ -191,6 +191,7 @@ struct device::implementation {
     mutable UINT64 completed = 0;
     UINT64 fence_value = 0;
     bool recording = false;
+    bool profiling_clocks = false;
     bool subgroup_arithmetic = false;
     unsigned subgroup_min = 0, subgroup_max = 0;
     struct root_layout {
@@ -243,6 +244,8 @@ struct device::implementation {
     ~implementation() {
         if (fence_value > completed)
             fence->SetEventOnCompletion(fence_value, nullptr);
+        if (profiling_clocks && FAILED(device->SetStablePowerState(FALSE)))
+            std::cerr << "Failed to restore default D3D12 clocks\n";
     }
     void require_recording() const {
         if (!recording) throw std::logic_error("no active recording");
@@ -316,6 +319,15 @@ device::device(unsigned index, unsigned in_flight) {
     impl = std::make_unique<implementation>(adapter.Get(), in_flight);
 }
 device::~device() = default;
+
+void device::set_profiling_clocks(bool enabled) {
+    if (impl->recording || impl->fence_value != impl->completed)
+        throw std::logic_error("clock control requires completed work");
+    check(impl->device->SetStablePowerState(enabled ? TRUE : FALSE), "SetStablePowerState");
+    impl->profiling_clocks = enabled;
+    check(impl->queue->GetTimestampFrequency(&impl->timestamp_frequency), "GetTimestampFrequency");
+    std::cerr << "D3D12 stable power state: " << enabled << '\n';
+}
 
 buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage usage) {
     if (usage == gpu::buffer_usage::indirect && (kind != gpu::memory::device || bytes != sizeof(gpu::groups)))

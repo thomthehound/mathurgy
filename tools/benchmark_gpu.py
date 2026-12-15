@@ -341,6 +341,9 @@ PROBE_GAP_FINE_CASES = {
     for method in (1, 2) for position in (0, 1)
 }
 
+PROBE_CLOCK_CASES = {case for case in PROBE_GAP_FINE_CASES
+                     if case[2] in (1000, 2000, 3000, 8000) and case[3] == 1}
+
 CONTRACTION_SCHEDULE_CASES = {
     ("gemm_schedule", m, n, k, tile) for op, m, n, k, _ in FOUNDATION_CASES
     if op == "gemm" for tile in (32, 64)
@@ -434,6 +437,8 @@ FOUNDATION_SUITES = {
     "radix-probe": {case[0] for case in RADIX_PROBE_CASES},
     "probe-gap": {case[0] for case in PROBE_GAP_CASES},
     "probe-gap-fine": {case[0] for case in PROBE_GAP_FINE_CASES},
+    "probe-clock": {case[0] for case in PROBE_CLOCK_CASES},
+    "probe-clock-profiling": {case[0] for case in PROBE_CLOCK_CASES},
     "bandwidth": {case[0] for case in BANDWIDTH_CASES},
     "complex": {case[0] for case in COMPLEX_CASES},
     "fourier": {case[0] for case in FOURIER_CASES},
@@ -484,6 +489,8 @@ def foundation_cases(suite):
         return PROBE_GAP_CASES
     if suite == "probe-gap-fine":
         return PROBE_GAP_FINE_CASES
+    if suite in ("probe-clock", "probe-clock-profiling"):
+        return PROBE_CLOCK_CASES
     if suite in SPATIAL_TRANSITION_CASES:
         return SPATIAL_TRANSITION_CASES[suite]
     if suite in COMPLETION_CASES:
@@ -1127,7 +1134,7 @@ def main():
                           summarize(directory / result["stdout"], directory, name, matrix, matrix_cases))
                 if foundation and args.suite in ("radix-trace", "radix-probe"):
                     validate_radix_trace(directory / result["stderr"], groups, args.suite)
-                if foundation and args.suite in ("probe-gap", "probe-gap-fine"):
+                if foundation and args.suite in ("probe-gap", "probe-gap-fine", "probe-clock", "probe-clock-profiling"):
                     validate_probe_gap(directory / result["stderr"], groups, selected_cases)
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"

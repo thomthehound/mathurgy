@@ -67,6 +67,8 @@ public:
     static constexpr unsigned gemm_tile = gpu::specification(gpu::kernel::gemm).dxil_tile;
     explicit device(unsigned adapter, unsigned in_flight = 1);
     ~device();
+    // Diagnostic only; Windows Developer Mode is required. Complete all work first.
+    void set_profiling_clocks(bool enabled);
     device(const device&) = delete;
     device& operator=(const device&) = delete;
     buffer allocate(std::size_t bytes, gpu::memory kind,

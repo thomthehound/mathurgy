@@ -332,10 +332,24 @@ int main(int argc, char** argv) {
             return 0;
         }
 #endif
+        if (argc == 3 && std::string_view(argv[1]) == "--hold-profiling-clocks") {
+            vk::device device(adapter_index(argv[2]),1,vk::matrix_arithmetic::none,{},
+                              vk::shader_memory::ordinary,std::nullopt,true);
+            device.set_profiling_clocks(true);
+            std::cout << "Profiling clocks active; press Enter to restore defaults." << std::endl;
+            std::string release;
+            std::getline(std::cin,release);
+            device.set_profiling_clocks(false);
+            return 0;
+        }
         if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--bench-foundation") {
             const std::string_view suite=argc==5?argv[4]:"all";
-            vk::device device(adapter_index(argv[3]),1,vk::matrix_arithmetic::none,{false,suite=="precision"});
+            const bool clocks=suite=="probe-clock" || suite=="probe-clock-profiling";
+            vk::device device(adapter_index(argv[3]),1,vk::matrix_arithmetic::none,{false,suite=="precision"},
+                              vk::shader_memory::ordinary,std::nullopt,clocks);
+            if (clocks) device.set_profiling_clocks(suite=="probe-clock-profiling");
             benchmark_foundation(device, argv[2], suite);
+            if (suite=="probe-clock-profiling") device.set_profiling_clocks(false);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-dot") {

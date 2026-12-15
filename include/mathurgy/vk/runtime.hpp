@@ -75,8 +75,11 @@ public:
     explicit device(unsigned adapter, unsigned in_flight = 1,
                     matrix_arithmetic matrix = matrix_arithmetic::none, wide_arithmetic wide = {},
                     shader_memory memory_model = shader_memory::ordinary,
-                    std::optional<unsigned> queue_family = std::nullopt);
+                    std::optional<unsigned> queue_family = std::nullopt,
+                    bool clock_control = false);
     ~device();
+    // Diagnostic only. Requires explicit clock-control feature enablement and completed work.
+    void set_profiling_clocks(bool enabled);
     device(const device&) = delete;
     device& operator=(const device&) = delete;
     // An explicit native index must satisfy the buffer's memory requirements.

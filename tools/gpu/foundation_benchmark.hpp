@@ -2484,17 +2484,17 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
         benchmark_solvers(device,shaders,fill,spmv,gemv,suite);
 }
 template<class Device>
-void benchmark_probe_gap(Device& device, const std::filesystem::path& shaders, bool fine) {
+void benchmark_probe_gap(Device& device, const std::filesystem::path& shaders, bool fine, bool clock_probe=false) {
     using clock=std::chrono::steady_clock;
     const auto ms=[](auto t) {return std::chrono::duration<double,std::milli>(t).count();};
     constexpr unsigned n=65536,side=128,matrix_count=side*side,copy_count=262144;
 #ifdef _WIN32
     std::unique_ptr<void, decltype(&CloseHandle)> timer(
-        fine ? CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+        fine && !clock_probe ? CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                      TIMER_MODIFY_STATE | SYNCHRONIZE) : nullptr, CloseHandle);
-    if (fine && !timer) throw std::runtime_error("CreateWaitableTimerExW failed");
+    if (fine && !clock_probe && !timer) throw std::runtime_error("CreateWaitableTimerExW failed");
 #else
-    if (fine) throw std::runtime_error("high-resolution wait control requires Windows");
+    if (fine && !clock_probe) throw std::runtime_error("high-resolution wait control requires Windows");
 #endif
     const row_major_layout layout{side,side};
     auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
@@ -2524,7 +2524,9 @@ void benchmark_probe_gap(Device& device, const std::filesystem::path& shaders, b
     };
     std::vector<row> results;
     std::vector<std::pair<unsigned,unsigned>> interventions;
-    if (fine) {
+    if (clock_probe) {
+        for (unsigned gap : {1000u,2000u,3000u,8000u}) interventions.emplace_back(gap,1u);
+    } else if (fine) {
         for (unsigned gap : {100u,500u,1000u,2000u,3000u,4000u,6000u,8000u,12000u,16000u,32000u})
             for (unsigned method : {1u,2u}) interventions.emplace_back(gap,method);
     } else {
@@ -2626,15 +2628,15 @@ void benchmark_probe_gap(Device& device, const std::filesystem::path& shaders, b
 
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,40> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "nonlinear",
+    constexpr std::array<std::string_view,42> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "nonlinear",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
-        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "radix-trace", "radix-probe", "probe-gap", "probe-gap-fine", "bandwidth", "campaign"};
+        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "radix-trace", "radix-probe", "probe-gap", "probe-gap-fine", "probe-clock", "probe-clock-profiling", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
               << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
-    if (suite == "probe-gap" || suite == "probe-gap-fine") {
-        benchmark_probe_gap(device,shaders,suite == "probe-gap-fine");
+    if (suite == "probe-gap" || suite == "probe-gap-fine" || suite == "probe-clock" || suite == "probe-clock-profiling") {
+        benchmark_probe_gap(device,shaders,suite != "probe-gap",suite == "probe-clock" || suite == "probe-clock-profiling");
     } else if (suite == "fourier") {
         benchmark_fourier(device,shaders);
     } else if (suite == "real-fourier") {
