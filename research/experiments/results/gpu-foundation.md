@@ -1934,3 +1934,18 @@ resource availability and telemetry fidelity remain unresolved.
 Compare matched independent GEMM and streaming bandwidth workloads
 with and without the asymmetric intervention, and sample adapter
 memory performance data in the spatial control.
+
+A subsequent five-sample GPU Engine counter capture with
+the asymmetric intervention active reports Vulkan engine 0
+(3D) utilization of 64.13, 64.24, 63.99, 64.98 and 64.51
+percent (mean 64.37%). All seven other exposed engine
+instances for the Vulkan process and all eight instances for
+the pulse process report zero utilization. Both processes
+are attributed to the same adapter LUID and physical adapter
+index. All captured counter statuses are zero. The earlier
+unprimed capture averages 74.292% engine 0 utilization.
+No migration or loss of process attribution is observed in
+this capture. The pulse submits no GPU commands.
+The counter captures are not paired with simultaneous
+numerical timing traces; busy time alone does not establish
+execution-resource occupancy or work per unit busy time.
