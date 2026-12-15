@@ -600,6 +600,16 @@ void report_capabilities(unsigned index) {
                   << ", host-cached " << bool(flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) << '\n';
     }
 
+    const bool gpa = advertises_extension(adapter, VK_AMD_GPA_INTERFACE_EXTENSION_NAME);
+    std::cout << "VK_AMD_gpa_interface advertised: " << gpa << '\n';
+    if (gpa) {
+        VkPhysicalDeviceGpaFeaturesAMD gpa_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GPA_FEATURES_AMD};
+        VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        query.pNext = &gpa_features;
+        vkGetPhysicalDeviceFeatures2(adapter, &query);
+        std::cout << "GPA clock modes: " << gpa_features.clockModes << '\n';
+    }
+
     const bool bfloat16 = advertises_extension(adapter, VK_KHR_SHADER_BFLOAT16_EXTENSION_NAME);
     std::cout << "VK_KHR_shader_bfloat16 advertised: " << bfloat16 << '\n';
     if (bfloat16) {

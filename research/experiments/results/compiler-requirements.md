@@ -149,7 +149,7 @@ requirements.
 ## Platform survey and empirical calibration
 
 A platform survey and benchmark tool supplies a persistent local
-calibration database to compilation and execution planning. Support
+calibration profile to compilation and execution planning. Support
 previously uncharacterized systems without requiring a hand-maintained
 optimization table for every device or configuration.
 
@@ -193,10 +193,10 @@ calibration, retain legal portable execution without asserting
 machine-specific optimality. Do not confuse local tuning evidence
 with portability of the numerical program.
 
-The database format and search strategy remain open pending concrete
-consumers and cross-target qualification. Establish the survey,
-measurement and selection contracts before committing to a storage
-engine or prediction implementation.
+Prefer a lightweight serialized profile loaded directly into memory.
+The representation and search strategy remain open pending concrete
+consumers and cross-target qualification; no database engine is
+required by the calibration contract.
 
 ## Initial lowering scope
 
