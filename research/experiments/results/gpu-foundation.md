@@ -1590,3 +1590,36 @@ first and second post-idle probes (1271.59 and 745.60 us),
 followed by 537.12 us. Bare-device controls never enter the
 fast regime. Separate the release boundaries while retaining
 the device and process. No physical mechanism is established.
+
+### Isolated queue release
+
+The staged release campaign passed all six stages on Radeon
+8060S, Windows build 26300, High performance scheme. All 108
+Vulkan probes and four ordered child completion records passed.
+Raw sample medians agree with the retained summaries. GPU
+intervals in microseconds:
+
+| Phase | Device 1 | Compute 1 | Compute 2 | Device 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | 536.88 | 536.24 | 537.96 | 536.84 |
+| Initialization | 535.84 | 262.36 | 261.92 | 536.44 |
+| Idle 1 s | 534.88 | 539.88 | 714.88 | 536.64 |
+| Queue reference release | 522.96 | 262.80 | 263.32 | 535.68 |
+| Idle 1 s | 536.44 | 537.52 | 537.24 | 537.04 |
+| Device reference release | 537.64 | 539.00 | 538.32 | 538.32 |
+| Idle 1 s | 538.16 | 537.68 | 537.00 | 537.08 |
+| Child exit | 535.36 | 536.68 | 536.68 | 536.68 |
+| Idle 1 s | 537.80 | 536.68 | 539.44 | 537.76 |
+
+The compute creation wall medians are 313.4 and 315.5 us;
+the queue-release wall medians are 315.0 and 314.7 us.
+Initialization and queue release each restore the fast regime
+while the same D3D12 device and child remain alive. The
+subsequent device release and child exit do not. The second
+compute cycle has elevated post-creation idle samples
+(742.44, 714.88, 536.68 us, sorted); it does not remain fast.
+No D3D12 command lists are submitted. These results isolate
+both compute queue lifetime boundaries, not their underlying
+physical mechanism. Repeated queue transitions on a retained
+device are a candidate diagnostic stimulus; their ability to
+sustain the fast regime and their costs remain unmeasured.

@@ -1,0 +1,130 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+
+namespace {
+using Microsoft::WRL::ComPtr;
+using clock_type=std::chrono::steady_clock;
+
+HANDLE stop_event=nullptr;
+
+BOOL WINAPI stop(DWORD type) {
+    if (type==CTRL_C_EVENT || type==CTRL_BREAK_EVENT)
+        return SetEvent(stop_event);
+    return FALSE;
+}
+
+void check(HRESULT result,const char* operation) {
+    if (FAILED(result))
+        throw std::runtime_error(std::string(operation)+": HRESULT "+
+                                 std::to_string(static_cast<unsigned>(result)));
+}
+
+unsigned number(std::string_view arg) {
+    unsigned value{};
+    const auto [end,ec]=std::from_chars(arg.data(),arg.data()+arg.size(),value);
+    if (ec!=std::errc{} || end!=arg.data()+arg.size())
+        throw std::invalid_argument("expected unsigned integer");
+    return value;
+}
+
+struct timings {
+    std::uint64_t count{};
+    double total{}, minimum=std::numeric_limits<double>::infinity(), maximum{};
+    void add(clock_type::duration elapsed) {
+        const auto us=std::chrono::duration<double,std::micro>(elapsed).count();
+        ++count;
+        total+=us;
+        minimum=std::min(minimum,us);
+        maximum=std::max(maximum,us);
+    }
+    void print(const wchar_t* name) const {
+        if (count)
+            std::wcout << name << L": " << count << L" operations; min/mean/max "
+                       << minimum << L'/' << total/count << L'/' << maximum << L" us\n";
+    }
+};
+}
+
+int main(int argc,char** argv) {
+    try {
+        if (argc!=3 && !(argc==2 && std::string_view(argv[1])=="--list"))
+            throw std::invalid_argument("usage: mathurgy-queue-pulse <adapter-index> <idle-ms> | --list");
+        ComPtr<IDXGIFactory4> factory;
+        check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)),"CreateDXGIFactory1");
+        if (argc==2) {
+            for (unsigned i=0;;++i) {
+                ComPtr<IDXGIAdapter1> adapter;
+                const auto result=factory->EnumAdapters1(i,&adapter);
+                if (result==DXGI_ERROR_NOT_FOUND) break;
+                check(result,"EnumAdapters1");
+                DXGI_ADAPTER_DESC1 desc{};
+                check(adapter->GetDesc1(&desc),"GetDesc1");
+                if (!(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE))
+                    std::wcout << i << L": " << desc.Description << L'\n';
+            }
+            return 0;
+        }
+        const auto index=number(argv[1]), interval=number(argv[2]);
+        if (!interval || interval==INFINITE)
+            throw std::invalid_argument("idle interval must be positive and finite");
+        ComPtr<IDXGIAdapter1> adapter;
+        check(factory->EnumAdapters1(index,&adapter),"EnumAdapters1");
+        DXGI_ADAPTER_DESC1 desc{};
+        check(adapter->GetDesc1(&desc),"GetDesc1");
+        if (desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)
+            throw std::invalid_argument("physical adapter required");
+        ComPtr<ID3D12Device> device;
+        check(D3D12CreateDevice(adapter.Get(),D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(&device)),"D3D12CreateDevice");
+
+        stop_event=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+        if (!stop_event || !SetConsoleCtrlHandler(stop,TRUE))
+            throw std::runtime_error("console stop event initialization failed");
+        std::wcout << L"Adapter " << index << L": " << desc.Description
+                   << L" (vendor " << desc.VendorId << L", device " << desc.DeviceId << L")\n"
+                   << L"Compute queue transitions; idle interval " << interval
+                   << L" ms. No submissions. Ctrl+C to stop.\n" << std::flush;
+
+        D3D12_COMMAND_QUEUE_DESC queue_desc{};
+        queue_desc.Type=D3D12_COMMAND_LIST_TYPE_COMPUTE;
+        ComPtr<ID3D12CommandQueue> queue;
+        timings creation,release;
+        const auto started=clock_type::now();
+        for (;;) {
+            const auto begin=clock_type::now();
+            if (queue) {
+                queue.Reset();
+                release.add(clock_type::now()-begin);
+            } else {
+                check(device->CreateCommandQueue(&queue_desc,IID_PPV_ARGS(&queue)),"CreateCommandQueue");
+                creation.add(clock_type::now()-begin);
+            }
+            const auto result=WaitForSingleObject(stop_event,interval);
+            if (result==WAIT_OBJECT_0) break;
+            if (result!=WAIT_TIMEOUT)
+                throw std::runtime_error("console stop wait failed");
+        }
+        const auto elapsed=std::chrono::duration<double>(clock_type::now()-started).count();
+        queue.Reset();
+        creation.print(L"Create");
+        release.print(L"Release");
+        std::wcout << L"Elapsed " << elapsed << L" s\n" << std::flush;
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

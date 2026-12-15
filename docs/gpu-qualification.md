@@ -1139,3 +1139,14 @@ and after child exit and one second of idle. The adapter and factory
 remain live until child exit. Each release is acknowledged before
 probing; all 108 numerical probes and four ordered child completion
 records are required. No commands are submitted in the child.
+
+The separate `mathurgy-queue-pulse` diagnostic retains one native
+D3D12 device and alternates compute queue creation and release with
+a caller-selected idle interval in milliseconds. It submits no
+commands and changes no system settings. The console reports
+adapter identity and CPU wall duration statistics for both operations
+on Ctrl+C. A matched unprimed Vulkan transition sequence before,
+during and after the diagnostic measures the external effect,
+including sustained dispatches and idle periods. Keep the interval
+and platform profile explicit. Neither sustained recovery nor
+acceptable interference is a qualification assumption.

@@ -78,6 +78,13 @@ if(MATHURGY_WORK_GRAPH_QUALIFICATION)
     add_dependencies(mathurgy-work-graph mathurgy-work-graph-shader)
 endif()
 
+if(MATHURGY_GPU_QUALIFICATION AND MATHURGY_D3D12)
+    add_executable(mathurgy-queue-pulse research/experiments/queue-pulse.cpp)
+    target_compile_features(mathurgy-queue-pulse PRIVATE cxx_std_23)
+    target_link_libraries(mathurgy-queue-pulse PRIVATE d3d12 dxgi)
+    set_target_properties(mathurgy-queue-pulse PROPERTIES CXX_EXTENSIONS OFF)
+endif()
+
 if(MATHURGY_D3D12 OR MATHURGY_VK)
     if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
         message(FATAL_ERROR "Native GPU libraries currently require Windows x64")
