@@ -2212,7 +2212,7 @@ budget:
 | 64 | 318.04/264.88 | 279.84/231.68 |
 
 All six Vulkan process-median ranges for this comparison
-span less than 1 us within each configuration and do not
+span at most 1.24 us within each configuration and do not
 overlap between schedules at matched budgets. The budget
 remains caller-owned. Batched CG at order 256 and population
 256 takes 16.08/19.40 us GPU and 62.8/74.3 us wall on
