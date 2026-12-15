@@ -948,3 +948,15 @@ counter category is required. Missing samples remain missing.
 The benchmark records the collector as a separate stage and
 finalizes numerical summaries even when requested telemetry fails;
 the overall campaign still fails.
+
+The corrective two-run campaign passed all 12 stages, including
+trace collection and finalization. The collector reported four
+CounterApiError diagnostics while retaining four counter records:
+1468 valid GPU instance samples, 32 invalid samples with null
+values and their original status, and four valid readings for
+each CPU counter. Thus invalid counter instances recur without
+invalidating the entire collection. All numerical-stage error
+logs are empty. The trace cadence is too coarse to attribute
+individual GPU intervals to particular device states. The
+[repeated timing evidence](../research/experiments/results/gpu-foundation.md#isolated-spatial-timing-regimes)
+does not recover the earlier fast Vulkan regime.

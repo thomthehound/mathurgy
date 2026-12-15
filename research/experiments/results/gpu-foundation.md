@@ -1224,3 +1224,38 @@ regime. The persistent difference in device intervals is not
 explained by per-submission host overhead. The earlier regime
 remains unexplained; no device-clock or driver-state correlation
 is available from this run.
+
+The corrective traced campaign passed all 12 stages, with 144
+measured and 144 warm-up samples. Independently recomputed
+GPU, recording, submission/wait and wall medians match the
+aggregate summaries. All numerical-stage error logs are empty.
+The counter error recurs four times, but collection retains
+1468 valid GPU instance samples and 32 invalid samples
+(status 0xc0000bc6, null value), plus four valid readings each
+of processor utility and frequency. There are four counter
+records spanning 6.49 seconds; CPU frequency is reported as
+3000 MHz and total processor utility ranges from 2.62% to
+3.37%. GPU engine utilization is not GPU frequency, and the
+sampling intervals cannot resolve individual dispatches.
+No causal correlation with hardware or driver state is established.
+
+Repeated median GPU microseconds per target dispatch:
+
+| Order | Predecessor | D3D12 single / batch | Vulkan single / batch |
+| --- | --- | ---: | ---: |
+| Forward | None | 274.76 / 280.36 | 536.16 / 555.16 |
+| Forward | Conventional | 284.76 / 284.44 | 537.10 / 549.20 |
+| Forward | Tiled | 292.84 / 287.22 | 532.82 / 543.07 |
+| Reverse | None | 275.66 / 280.31 | 536.80 / 536.48 |
+| Reverse | Conventional | 289.14 / 283.20 | 537.06 / 538.21 |
+| Reverse | Tiled | 289.94 / 289.20 | 534.30 / 535.93 |
+
+Measured process-median ranges across conditions are
+274.72–294.68 us and 529.04–575.28 us respectively. The
+Vulkan median remains 1.82–1.98 times the matched D3D12
+median across conditions. Neither campaign recovers the
+earlier fast regime. Retain the measured slower regime
+and its uncertainty; further native instruction, resource
+usage, timestamp and device-state investigation is separate
+from numerical acceptance. No backend-wide cost ratio or
+causal explanation follows from these measurements.
