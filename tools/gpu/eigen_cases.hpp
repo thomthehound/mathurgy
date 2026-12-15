@@ -1,6 +1,7 @@
 #pragma once
 #include <mathurgy/gpu/eigen.hpp>
 #include "hermitian_metric_cases.hpp"
+#include "lattice_cases.hpp"
 #include <mathurgy/gpu/storage.hpp>
 #include <algorithm>
 #include <cmath>
@@ -193,6 +194,7 @@ void qualify_eigensystems(Device& device,const std::filesystem::path& shaders) {
     qualify_eigen<false>(device,shaders);
     qualify_eigen<true>(device,shaders);
     qualify_generalized_eigen(device,shaders);
+    qualify_lattice_dynamics(device,shaders);
 }
 
 }

@@ -815,3 +815,15 @@ Median measured-process GPU intervals in microseconds, general pattern:
 Compensated FP32 is 1.26–2.39 times faster than native FP64 across the twelve matched comparisons. FP32 output cannot retain information beyond its final storage resolution; correctly rounded output in these fixtures does not establish a general correctly rounded contract. The schedules differ in tile and register blocking, so timing ratios are not isolated arithmetic throughput measurements. Conversion, upload and readback are outside the timed resident contractions.
 
 Median max/min process-median spread was 1.67% on D3D12 and 0.95% on Vulkan. The 64 x 64 x 257 cancellation-heavy ordinary FP32 case exhibited 4.37x and 4.53x spreads respectively despite paired warm-ups. The underlying timing-state investigation remains open; variability is not exclusive to Vulkan.
+
+### Mixed-precision SPD refinement
+
+Dense manufactured Walsh-basis SPD systems with exact binary32 coefficients and five right-hand sides passed qualification on both physical backends. The first correction solves from zero with the FP32 Cholesky factor. Five further corrections reuse that factor with FP64 residual evaluation and solution accumulation.
+
+| Order | Spectral condition number | D3D12 forward error, 1 / 6 corrections | Vulkan forward error, 1 / 6 corrections |
+| ---: | ---: | ---: | ---: |
+| 32 | 4096 | 3.63511e-5 / 1.27547e-13 | 3.72823e-5 / 1.21942e-13 |
+| 64 | 65536 | 6.46844e-4 / 1.59068e-12 | 7.16283e-4 / 1.57284e-12 |
+| 128 | 262144 | 1.92509e-3 / 6.36793e-12 | 1.71213e-3 / 7.04565e-12 |
+
+After six corrections, normwise backward errors were 4.17e-17 to 4.78e-17 across both backends. These are manufactured systems, not a guarantee of refinement convergence for arbitrary SPD inputs. The factor rejection and independently pitched storage contracts also passed.
