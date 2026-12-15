@@ -1386,3 +1386,46 @@ are not established. Both distinct kernels exhibit substantial
 timing differences; shared clock, power or scheduling state
 warrants investigation before attributing the effect to
 static shader compilation. No clock measurements were recorded.
+
+### Live-device cross-API recovery
+
+The first recovery campaign passed all six stages, including
+27 individually qualified Vulkan probes and 144 retained
+D3D12 timing samples from four intervention processes. Stage
+error logs are empty. The Windows power scheme is recorded as
+High performance; the operator reports the platform TDP
+profile as Balanced. No power setting is modified by the
+experiment.
+
+Conventional Vulkan probe medians, in microseconds, from
+the same device, pipeline and allocations:
+
+| Phase | GPU | Complete wall |
+| --- | ---: | ---: |
+| Initial | 537.44 | 665.90 |
+| First D3D12 intervention | 252.48 | 320.70 |
+| Idle 1 s | 539.60 | 640.50 |
+| Idle 5 s | 538.68 | 654.60 |
+| Duration-matched idle | 539.84 | 652.90 |
+| Second D3D12 intervention | 251.64 | 326.60 |
+| Idle 1 s | 537.80 | 596.50 |
+| Idle 5 s | 537.40 | 649.00 |
+| Duration-matched idle | 538.08 | 651.10 |
+
+Interventions take 1623.39 and 1641.43 ms respectively,
+including process creation, execution and teardown. Individual
+GPU probe intervals after the first intervention are 726.92,
+252.48 and 252.40 us; after the second they are 259.92,
+250.36 and 251.64 us. Initial probes after idle can be slower
+than the steady slow regime. Both interventions restore fast
+execution, with corresponding completion-time improvements;
+the benefit is lost by the next one-second idle probe group.
+Idle alone for the intervention duration does not recover it.
+
+Static shader compilation, pipeline creation and Vulkan device
+initialization alone cannot explain recovery on the existing
+pipeline. Dynamic shared device or driver state is implicated.
+The experiment does not measure GPU clocks, power or firmware
+state and does not establish a specific power-management
+defect. A separately selected platform TDP profile is an
+independent control; hold the Windows scheme fixed.

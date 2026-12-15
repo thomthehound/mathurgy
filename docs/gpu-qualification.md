@@ -1037,3 +1037,14 @@ and intervention records are qualified separately. The active
 Windows power scheme is captured without changing it. The
 suite requires --backend vk and --no-run-warmup; it is a
 diagnostic rather than a modification to normal execution.
+
+The initial live-device recovery campaign passed all six stages
+on Radeon 8060S, including all 27 Vulkan probes and four D3D12
+intervention processes. Both interventions restore the fast
+regime without recreating Vulkan state. The duration-matched
+idle controls do not restore it. Platform TDP profiles and
+Windows power schemes are distinct experimental variables.
+The recorded Windows scheme is High performance; the platform
+profile is Balanced as reported by the operator. The runner
+does not change either setting. See
+[recovery timings](../research/experiments/results/gpu-foundation.md#live-device-cross-api-recovery).
