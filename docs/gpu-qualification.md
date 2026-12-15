@@ -892,3 +892,47 @@ is 4*n or 4*ceil(n/2) bytes; the retained ladder occupies
 All input encoding, allocation, upload, reset and verification
 are outside the timed interval. The campaign does not measure
 packing cost or native FP16/BF16 arithmetic throughput.
+
+Both APIs passed the mixed-representation and complete-evolution
+campaign. Every measured ladder and accumulated moment satisfies
+the decoded-domain bounds, and each final field satisfies its
+FP64 discrete reference, mass, range and guard checks. See
+[matched timing and representation evidence](../research/experiments/results/gpu-foundation.md#nonlinear-composition-performance).
+
+Independent host evaluation of the 257 distinct original and
+rounded argument values using the binary64 incomplete gamma
+relation gives maximum relative representation-only ladder errors:
+
+| Maximum order | FP16 | BF16 |
+| ---: | ---: | ---: |
+| 0 | 2.01995e-4 | 1.43607e-3 |
+| 8 | 3.42837e-3 | 2.45774e-2 |
+| 16 | 6.64433e-3 | 4.82606e-2 |
+
+These compare mathematical values at original and rounded
+arguments; they are not GPU arithmetic errors. The original-domain
+accumulation allowance includes representation sensitivity and
+does not certify a particular relative accuracy for narrowed input.
+
+## Spatial timing-regime diagnostic
+
+The spatial-regime suite isolates the existing 256 x 192 x 16
+zero-exterior, ungrouped FP32 spatial contraction with its original
+inputs and exact reference. All measured dispatches use the
+same conventional kernel and destination. The preparation phase
+seeds the destination and optionally records 32 conventional
+or 32 tiled contractions into a separate scratch field, completing
+them before the timed submission. A no-predecessor case imposes
+no numerical prelude beyond seeding; it does not establish cold
+device state. Each measured submission records either one or
+32 consecutive identical conventional contractions. Both orders
+of predecessor cases are measured in the same process.
+
+CSV rows, cols and inner retain spatial geometry. Variant
+2*(3*order+predecessor)+batch, with order 0/1 forward/reverse,
+predecessor 0/1/2 none/conventional/tiled and batch 0/1 one/32
+dispatches. GPU and wall intervals describe the entire target batch,
+not the preceding work. Each sample verifies the exact final field.
+The existing chronological run-order evidence and optional coarse
+Windows performance counters can identify associations, not GPU
+clock or driver-state causation. No timestamp mechanism changes.

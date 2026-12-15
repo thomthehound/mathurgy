@@ -438,3 +438,7 @@ if len(attention_cases) != 54 or attention_cases & foundation_cases("campaign"):
 nonlinear_cases = foundation_cases("nonlinear")
 if len(nonlinear_cases) != 33 or nonlinear_cases & foundation_cases("campaign"):
     raise AssertionError("nonlinear benchmark matrix mismatch")
+
+regime_cases = foundation_cases("spatial-regime")
+if len(regime_cases) != 12 or regime_cases & foundation_cases("spatial"):
+    raise AssertionError("spatial regime benchmark matrix mismatch")

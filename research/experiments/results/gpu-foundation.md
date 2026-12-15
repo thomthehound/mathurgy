@@ -1137,3 +1137,59 @@ workloads, not universal thresholds. Split partial storage and
 additional dispatch are justified by key-axis parallelism in the
 low-query case. The timed output checks and the separate
 [pitched partial/empty-domain guard suite](../../../docs/gpu-qualification.md#interval-masked-attention) passed on both APIs.
+
+### Nonlinear composition performance
+
+Five paired warm-up and measured processes on Radeon 8060S
+passed all 23 stages, with 990 measured and 990 warm-up samples
+across 33 configurations per API. Error logs are empty; all
+per-case sample sets are complete, and independently recomputed
+GPU, recording, submit/wait and wall medians match the summaries.
+Median max/min process-median GPU ratios are 1.00261/1.04211,
+maxima 1.06214/1.07568 (D3D12/Vulkan). Wall ratios have medians
+1.05538/1.05381. The numerical checks use the
+[explicit contracts](../../../docs/gpu-qualification.md#nonlinear-composition-performance-and-argument-representation).
+
+Burgers GPU and wall intervals in microseconds for all 32
+steps, fused / materialized:
+
+| Cells | D3D12 GPU | Vulkan GPU | D3D12 wall | Vulkan wall |
+| ---: | ---: | ---: | ---: | ---: |
+| 257 | 15.36 / 32.80 | 14.08 / 31.88 | 87.20 / 117.60 | 70.50 / 99.90 |
+| 4096 | 15.68 / 34.12 | 15.32 / 33.80 | 86.80 / 122.60 | 70.70 / 100.90 |
+| 65536 | 27.08 / 57.96 | 37.56 / 76.16 | 96.50 / 149.20 | 96.60 / 144.50 |
+
+Fusion wins all comparisons, improving GPU time 2.03–2.26x
+and complete submission 1.35–1.55x, while reducing numerical
+field storage from 12 to 8 bytes per cell. This removes one
+dispatch per time step and recomputes oriented fluxes; it does
+not isolate individual synchronization or memory-traffic costs.
+
+Boys moment GPU intervals in microseconds, FP32 / FP16 / BF16
+argument storage, all with FP32 evaluation and accumulation:
+
+| Arguments | Order | D3D12 | Vulkan |
+| ---: | ---: | ---: | ---: |
+| 257 | 0 | 2.08 / 2.12 / 2.12 | 3.52 / 3.60 / 3.60 |
+| 257 | 8 | 5.60 / 5.60 / 5.60 | 7.88 / 7.96 / 7.92 |
+| 257 | 16 | 5.60 / 5.60 / 5.60 | 7.88 / 7.96 / 7.92 |
+| 4096 | 0 | 6.76 / 6.76 / 6.76 | 7.96 / 7.96 / 8.00 |
+| 4096 | 8 | 62.00 / 61.44 / 61.44 | 78.56 / 79.16 / 79.16 |
+| 4096 | 16 | 60.84 / 61.44 / 61.44 | 83.48 / 82.12 / 82.76 |
+| 65536 | 0 | 86.36 / 87.36 / 86.88 | 82.52 / 81.12 / 82.24 |
+| 65536 | 8 | 1163.48 / 1162.16 / 1168.52 | 1225.96 / 1209.40 / 1201.16 |
+| 65536 | 16 | 1382.04 / 1377.32 / 1379.80 | 1310.88 / 1309.72 / 1276.88 |
+
+At 65536 arguments and order 16, complete submission medians
+are 1468.50/1471.10/1476.40 us and 1393.50/1391.20/1366.90 us.
+Narrowing reduces argument storage from 256 to 128 KiB, but
+the materialized FP32 ladder retains 4.25 MiB, plus 256 KiB
+of FP32 coefficients. All three representations pass their
+decoded-domain bounds. The measured timing differences do not
+justify narrowing solely for speed. The independent host
+representation study finds maximum order-16 changes of 0.6644%
+and 4.8261% from FP16 and BF16 rounding alone. Input rounding
+can dominate qualified evaluation error, particularly at high
+order; allocation reduction alone does not justify it. A
+streamed or fused moment accumulation remains an algorithmic
+alternative when the ladder has no independent consumer.

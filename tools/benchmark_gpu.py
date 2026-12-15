@@ -195,6 +195,8 @@ PERIODIC_PAIR_CASES = {
     for op in ("periodic_full", "periodic_atomic", "periodic_incidence")
 }
 
+SPATIAL_REGIME_CASES = {("spatial_regime", 192, 256, 16, variant) for variant in range(12)}
+
 NONLINEAR_CASES = {
     ("boys_moments", n, order+1, 1, representation)
     for n in (257, 4096, 65536) for order in (0, 8, 16)
@@ -392,6 +394,7 @@ FOUNDATION_SUITES = {
     "periodic-full-schedules": {"periodic_full", "periodic_full_parallel"},
     "attention": {case[0] for case in ATTENTION_CASES},
     "nonlinear": {case[0] for case in NONLINEAR_CASES},
+    "spatial-regime": {"spatial_regime"},
     "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
@@ -410,7 +413,7 @@ FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in
 def foundation_cases(suite):
     if suite in COMPLETION_CASES:
         return COMPLETION_CASES[suite]
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES | ND_FOURIER_CASES | POISSON_CASES | FIELD_POISSON_CASES | BLOCK_SPARSE_CASES | SPATIAL_CASES | PRECISION_CASES | DENSE_SOLVER_CASES | PERIODIC_PAIR_CASES | PERIODIC_FULL_CASES | ATTENTION_CASES | NONLINEAR_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES | ND_FOURIER_CASES | POISSON_CASES | FIELD_POISSON_CASES | BLOCK_SPARSE_CASES | SPATIAL_CASES | PRECISION_CASES | DENSE_SOLVER_CASES | PERIODIC_PAIR_CASES | PERIODIC_FULL_CASES | ATTENTION_CASES | NONLINEAR_CASES | SPATIAL_REGIME_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 

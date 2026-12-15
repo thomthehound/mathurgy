@@ -695,7 +695,7 @@ void benchmark_periodic_poisson(Device& device,const std::filesystem::path& shad
 // Match output semantics across boundary and quantization schedules.
 // Resident coefficient/input preparation and allocation are outside timing.
 template<class Device>
-void benchmark_spatial(Device& device,const std::filesystem::path& shaders) {
+void benchmark_spatial(Device& device,const std::filesystem::path& shaders,bool regime=false) {
     using gpu::memory;
     using enum field_boundary;
     auto direct=device.create_pipeline(gpu::kernel::spatial_contract,shaders);
@@ -715,6 +715,7 @@ void benchmark_spatial(Device& device,const std::filesystem::path& shaders) {
     };
     for (auto shape:{std::array{63u,47u},std::array{256u,192u}}) {
         const auto [nx,ny]=shape;
+        if (regime && nx!=256) continue;
         const field_layout a{{nx,ny,channels},nx,std::size_t(nx)*ny};
         const field_layout h{{nx+2,ny+2,channels},nx+2,std::size_t(nx+2)*(ny+2)};
         const unsigned words=(nx+3)/4;
@@ -732,6 +733,7 @@ void benchmark_spatial(Device& device,const std::filesystem::path& shaders) {
         const auto ai=gpu::field(accum.view(),a);
         const auto qi=gpu::field(narrow.view(),packed);
         for (unsigned groups:{1u,4u,16u}) {
+            if (regime && groups!=1) continue;
             const unsigned local=channels/groups,inner=local*9;
             const row_major_layout wl{channels,inner};
             std::vector<float> weights(wl.span_size());
@@ -740,6 +742,7 @@ void benchmark_spatial(Device& device,const std::filesystem::path& shaders) {
             auto wf=foundation_upload(device,weights);
             auto wi=foundation_upload(device,pack(weights));
             for (unsigned boundary:{0u,1u}) {
+                if (regime && boundary!=0) continue;
                 const std::array edges{boundary?periodic:zero,boundary?periodic:zero};
                 const gpu::spatial_window window{{3,3},{1,1},{1,1},{1,1},edges,groups};
                 const gpu::spatial_window interior{{3,3},{1,1},{1,1},{0,0},{zero,zero},groups};
@@ -775,6 +778,40 @@ void benchmark_spatial(Device& device,const std::filesystem::path& shaders) {
                         const auto code=static_cast<std::uint32_t>(std::clamp(q,std::int64_t(-128),std::int64_t(127)))&255u;
                         expected_quant[c*packed.plane_stride+std::size_t(y)*words+x/4]|=code<<(8*(x%4));
                     }
+                if (regime) {
+                    auto preceding=gpu::allocate<float>(device,a.span_size(),memory::device);
+                    const auto pre_dst=gpu::field(preceding.view(),a);
+                    auto readback=gpu::allocate<float>(device,a.span_size(),memory::readback);
+                    std::vector<float> actual(expected.size());
+                    for (unsigned order=0;order<2;++order)
+                        for (unsigned index=0;index<3;++index) {
+                            const unsigned predecessor=order?2-index:index;
+                            for (unsigned batch=0;batch<2;++batch) {
+                                foundation_samples(device,"spatial_regime",ny,nx,channels,
+                                    2*(3*order+predecessor)+batch,[&] {
+                                        device.begin();
+                                        gpu::fill32(device,fill,out.view(),-12345.f);
+                                        if (predecessor)
+                                            for (unsigned i=0;i<32;++i)
+                                                if (predecessor==1)
+                                                    gpu::spatial_contract(device,direct,src,wf.matrix(wl),pre_dst,window);
+                                                else
+                                                    gpu::spatial_contract_tiled(device,tiled,src,wf.matrix(wl),pre_dst,window);
+                                        device.submit();
+                                    },[&] {
+                                        for (unsigned i=0;i<(batch?32u:1u);++i)
+                                            gpu::spatial_contract(device,direct,src,wf.matrix(wl),dst,window);
+                                    },[&] {
+                                        device.begin(); gpu::copy(device,out.view(),readback.view());
+                                        device.submit(); readback.read(actual);
+                                        if (actual!=expected)
+                                            throw std::runtime_error("spatial regime reference mismatch");
+                                        return 0u;
+                                    });
+                            }
+                        }
+                    return;
+                }
                 const auto materialize=[&] { gpu::materialize_halo(device,halo,src,hv,{1,1},edges); };
                 foundation_exact(device,fill,"spatial_halo",ny,nx,channels,variant,dh,expected_halo,materialize);
                 const auto record_direct=[&] { gpu::spatial_contract(device,direct,src,wf.matrix(wl),dst,window); };
@@ -2115,7 +2152,7 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
 }
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,33> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "nonlinear",
+    constexpr std::array<std::string_view,34> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "nonlinear",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
         "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
@@ -2134,8 +2171,8 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         benchmark_field_poisson(device,shaders);
     } else if (suite == "block-sparse") {
         benchmark_block_sparse(device,shaders);
-    } else if (suite == "spatial") {
-        benchmark_spatial(device,shaders);
+    } else if (suite == "spatial" || suite == "spatial-regime") {
+        benchmark_spatial(device,shaders,suite=="spatial-regime");
     } else if (suite == "periodic-pairs" || suite == "periodic-full-schedules") {
         benchmark_periodic_pairs(device,shaders,suite == "periodic-full-schedules");
     } else if (suite == "attention") {

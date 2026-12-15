@@ -125,17 +125,17 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Qualify analytic decay residual/Jacobian, direct and materialized Jacobian actions, and resident Gauss–Newton step including failed-factor publication.
 - [x] Qualify a bounded Boys-function ladder and signed screened Gaussian moment accumulation, including derivative identity, recurrence boundary and cancellation.
 - [x] Qualify periodic Burgers evolution with explicit interface fluxes and fused flux evaluation, independent FP64 evolution, conservation and grid convergence.
-- [ ] Measure resident Burgers evolution and Boys moment composition with FP32, packed FP16 and packed BF16 argument storage, checking decoded-domain arithmetic and original-domain representation error separately.
+- [x] Measure resident Burgers evolution and Boys moment composition with FP32, packed FP16 and packed BF16 argument storage, checking decoded-domain arithmetic and original-domain representation error separately.
 
 - [x] Stable masked attention, positional rotations, normalization and gated contractions with explicit accumulation, empty-row and mask semantics. Compare tiled/fused execution against a separately materialized reference; avoid compulsory quadratic intermediate storage.
 - [x] Analytic derivative and Jacobian-action composition, resident nonlinear least-squares/optimization step and representative special-function recurrence with specified range and accuracy. Keep solver policies above primitive arithmetic; general automatic differentiation lowering belongs to later compiler work.
 - [x] Qualify a screened integral/accumulation proxy and a nonlinear conservative field evolution or equivalent independently specified scientific composition. Test derivative agreement, cancellation, extreme inputs, conservation and convergence.
-- [ ] Measure complete compositions and retained state, not just their constituent kernels. Establish low-precision storage and higher-precision accumulation choices using the same explicit numerical contract.
+- [x] Measure complete compositions and retained state, not just their constituent kernels. Establish low-precision storage and higher-precision accumulation choices using the same explicit numerical contract.
 
 ## T7 — Closeout and compiler readiness
 
 - [x] Establish reproducible spatial benchmark measurements using five measured processes, each preceded by a matching warm-up process; retain chronological timing evidence.
-- [ ] Investigate the remaining Vulkan performance regime discrepancy independently of numerical qualification. Correlate workload order, device state and hardware telemetry before deriving cost-model assumptions.
+- [ ] Investigate the remaining Vulkan performance regime discrepancy independently of numerical qualification. Run the targeted spatial-regime probe with predecessor and batch-depth controls; correlate chronological results with available coarse system counters. GPU clocks and driver execution state are not observed by those counters. Retain unresolved variability rather than deriving unsupported cost-model assumptions.
 - [ ] Run the full retained PR2 qualification and the new tranche suites on both native GPU APIs; repeat installed core and GPU native consumers. Compare matched baselines, investigate material reproducible regressions and retain unresolved variability with evidence.
 - [ ] Qualify composed workloads across dense, sparse, complex/spectral, structured, irregular and nonlinear domains. Cover static and device-produced extents, reused topology, independent output consumers, aliasing, in-flight state and explicit completion.
 - [ ] Demonstrate equivalent mathematical work with different representations, schedules and physical placements. Compare manually prepared reusable execution and storage plans against direct native recording, including binding, scratch, preparation and repeated execution costs.
