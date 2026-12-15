@@ -50,6 +50,8 @@
 #ifdef _WIN32
 #include <process.h>
 #include <fstream>
+#include <optional>
+#include "spatial_hold.hpp"
 #endif
 
 int main(int argc, char** argv) {
@@ -264,11 +266,13 @@ int main(int argc, char** argv) {
         if (argc == 5 && (std::string_view(argv[1]) == "--bench-spatial-recovery" ||
                           std::string_view(argv[1]) == "--bench-spatial-recovery-minimal" ||
                           std::string_view(argv[1]) == "--bench-spatial-recovery-context" ||
-                          std::string_view(argv[1]) == "--bench-spatial-recovery-queues")) {
+                          std::string_view(argv[1]) == "--bench-spatial-recovery-queues" ||
+                          std::string_view(argv[1]) == "--bench-spatial-recovery-lifetime")) {
             const std::string_view study=std::string_view(argv[1]).substr(8);
             const bool minimal=study=="spatial-recovery-minimal";
             const bool context=study=="spatial-recovery-context";
             const bool queues=study=="spatial-recovery-queues";
+            const bool lifetime=study=="spatial-recovery-lifetime";
             const std::filesystem::path shaders(argv[2]), evidence(argv[4]);
             const auto executable=std::filesystem::absolute(argv[0]).parent_path()/"mathurgy-qualify-d3d12.exe";
             // The CRT passes a quoted command line to the child.
@@ -278,19 +282,27 @@ int main(int argc, char** argv) {
             std::ofstream events(evidence/"interventions.csv");
             events.exceptions(std::ios::failbit|std::ios::badbit);
             events << "cycle,wall_ms\n";
+            std::optional<spatial_hold> hold;
             const auto prime=[&](unsigned cycle) {
                 const auto start=std::chrono::steady_clock::now();
                 constexpr std::array modes{L"context",L"empty",L"setup",L"dispatch"};
                 constexpr std::array context_modes{L"process",L"factory",L"adapter",L"device",L"queue",L"context"};
-                const auto mode=queues?spatial_queue_modes[cycle]:context?context_modes[cycle]:
+                const auto mode=lifetime?spatial_lifetime_modes[cycle]:queues?spatial_queue_modes[cycle]:context?context_modes[cycle]:
                     minimal && cycle<modes.size()?modes[cycle]:nullptr;
-                const unsigned first=minimal || context || queues?cycle+1:cycle*2+1;
+                const unsigned first=minimal || context || queues || lifetime?cycle+1:cycle*2+1;
                 for (unsigned i=0;i<(mode?1u:2u);++i) {
                     const auto log=quote(evidence/("d3d12-prime-"+std::to_string(first+i)+".stdout.log"));
-                    const wchar_t* args[]{exe.c_str(),L"--bench-spatial-prime",shader_arg.c_str(),
-                                          adapter.c_str(),log.c_str(),mode,nullptr};
-                    if (_wspawnv(_P_WAIT,executable.c_str(),args)!=0)
-                        throw std::runtime_error("D3D12 spatial intervention failed");
+                    if (lifetime) {
+                        hold.emplace();
+                        const wchar_t* args[]{exe.c_str(),L"--bench-spatial-prime",shader_arg.c_str(),
+                                              adapter.c_str(),log.c_str(),mode,hold->token.c_str(),nullptr};
+                        hold->start(executable,args);
+                    } else {
+                        const wchar_t* args[]{exe.c_str(),L"--bench-spatial-prime",shader_arg.c_str(),
+                                              adapter.c_str(),log.c_str(),mode,nullptr};
+                        if (_wspawnv(_P_WAIT,executable.c_str(),args)!=0)
+                            throw std::runtime_error("D3D12 spatial intervention failed");
+                    }
                 }
                 const auto duration=std::chrono::steady_clock::now()-start;
                 events << cycle << ',' << std::chrono::duration<double,std::milli>(duration).count() << std::endl;
@@ -299,7 +311,10 @@ int main(int argc, char** argv) {
             vk::device device(adapter_index(argv[3]));
             std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
                       << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
-            benchmark_spatial(device,shaders,study,prime);
+            benchmark_spatial(device,shaders,study,prime,[&] {
+                hold->finish();
+                hold.reset();
+            });
             return 0;
         }
 #endif

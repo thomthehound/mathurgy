@@ -1530,3 +1530,34 @@ driver, scheduler or power-management mechanism. The six
 interventions occur in fixed order on one machine; repeat
 with varied order, queue types and independent workloads
 before generalizing.
+
+### Native queue-type isolation
+
+All six stages passed on Radeon 8060S under Windows 11 build
+26300 with the High performance scheme. The mirrored campaign
+retains 54 exact-reference Vulkan probes and nine successful child
+processes. Median GPU and wall intervals in microseconds:
+
+| Intervention | Before GPU | After GPU | Before wall | After wall |
+| --- | ---: | ---: | ---: | ---: |
+| Device | 536.36 | 524.24 | 660.7 | 585.7 |
+| Compute | 538.40 | 251.52 | 657.2 | 333.8 |
+| Direct | 538.28 | 523.80 | 674.8 | 625.8 |
+| Copy | 538.88 | 523.00 | 718.9 | 664.1 |
+| Device | 540.36 | 525.00 | 665.6 | 654.5 |
+| Copy | 536.28 | 524.28 | 663.3 | 665.6 |
+| Direct | 537.72 | 524.48 | 668.5 | 636.5 |
+| Compute | 540.00 | 251.68 | 651.9 | 304.6 |
+| Device | 537.76 | 524.12 | 671.6 | 584.6 |
+
+The two compute queue interventions restore the fast regime;
+no direct, copy or bare-device intervention does. All child
+processes take 105.558–113.545 ms. The first post-compute
+probes are 335.80 and 440.12 us; the subsequent probes are
+251.36/251.52 and 251.68/251.48 us. The remaining interventions
+produce second and third probes near 523–526 us, not the fast
+regime. General queue creation or shader-capable queue creation
+alone does not explain recovery. The physical engine mapping,
+clock behavior and driver scheduling policy remain unmeasured.
+Retain an idle compute queue across idle intervals and compare
+with a retained bare device to distinguish lifetime from creation.

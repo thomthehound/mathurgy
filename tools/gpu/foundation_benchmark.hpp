@@ -704,12 +704,14 @@ void benchmark_periodic_poisson(Device& device,const std::filesystem::path& shad
 // Mirror the queue order around a bare-device control.
 inline constexpr std::array spatial_queue_modes{L"device",L"queue",L"queue-direct",L"queue-copy",
     L"device",L"queue-copy",L"queue-direct",L"queue",L"device"};
+inline constexpr std::array spatial_lifetime_modes{L"device",L"queue",L"queue",L"device"};
 
 // Match output semantics across boundary and quantization schedules.
 // Resident coefficient/input preparation and allocation are outside timing.
 template<class Device>
 void benchmark_spatial(Device& device,const std::filesystem::path& shaders,std::string_view study,
-                       const std::function<std::chrono::steady_clock::duration(unsigned)>& prime = {}) {
+                       const std::function<std::chrono::steady_clock::duration(unsigned)>& prime = {},
+                       const std::function<void()>& release = {}) {
     const bool regime=study!="spatial";
     const bool transition=study=="spatial-transition-direct" || study=="spatial-transition-tiled";
     using gpu::memory;
@@ -800,11 +802,13 @@ void benchmark_spatial(Device& device,const std::filesystem::path& shaders,std::
                     auto readback=gpu::allocate<float>(device,a.span_size(),memory::readback);
                     std::vector<float> actual(expected.size());
                     if (study=="spatial-recovery" || study=="spatial-recovery-minimal" ||
-                        study=="spatial-recovery-context" || study=="spatial-recovery-queues") {
+                        study=="spatial-recovery-context" || study=="spatial-recovery-queues" ||
+                        study=="spatial-recovery-lifetime") {
                         if (!prime) throw std::invalid_argument("spatial recovery requires D3D12 intervention");
                         const auto operation=study=="spatial-recovery"?"spatial_recovery_probe":
                             study=="spatial-recovery-minimal"?"spatial_recovery_minimal_probe":
-                            study=="spatial-recovery-context"?"spatial_recovery_context_probe":"spatial_recovery_queues_probe";
+                            study=="spatial-recovery-context"?"spatial_recovery_context_probe":
+                            study=="spatial-recovery-queues"?"spatial_recovery_queues_probe":"spatial_recovery_lifetime_probe";
                         const auto probe=[&](unsigned phase) {
                             for (int sample=0;sample<3;++sample) {
                                 device.begin(); gpu::fill32(device,fill,out.view(),-12345.f); device.submit();
@@ -819,6 +823,25 @@ void benchmark_spatial(Device& device,const std::filesystem::path& shaders,std::
                                 });
                             }
                         };
+                        if (study=="spatial-recovery-lifetime") {
+                            if (!release) throw std::invalid_argument("spatial lifetime requires release");
+                            for (unsigned cycle=0;cycle<spatial_lifetime_modes.size();++cycle) {
+                                const auto phase=6*cycle;
+                                std::this_thread::sleep_for(std::chrono::seconds(5));
+                                probe(phase);
+                                prime(cycle);
+                                probe(phase+1);
+                                std::this_thread::sleep_for(std::chrono::seconds(1));
+                                probe(phase+2);
+                                std::this_thread::sleep_for(std::chrono::seconds(5));
+                                probe(phase+3);
+                                release();
+                                probe(phase+4);
+                                std::this_thread::sleep_for(std::chrono::seconds(1));
+                                probe(phase+5);
+                            }
+                            return;
+                        }
                         if (study!="spatial-recovery") {
                             const auto cycles=study=="spatial-recovery-queues"?spatial_queue_modes.size():
                                 study=="spatial-recovery-context"?6u:5u;

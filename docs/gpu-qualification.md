@@ -1115,3 +1115,15 @@ Vulkan pipeline. Phases 2*i and 2*i+1 identify the before and after
 measurements. All 54 numerical probes and nine successful child processes
 are required. Compare only cycles with an observed slow baseline;
 qualification does not require a particular timing outcome.
+
+The spatial-recovery-lifetime suite retains a bare D3D12 device or
+an idle compute queue in a separate process until explicit release.
+The four cycles use device, compute, compute, device. Each cycle
+records six groups of three Vulkan probes: after five seconds of idle,
+immediately after child readiness, after one second of idle while held,
+after a further five seconds while held, immediately after child exit,
+and after one second of idle following exit. The child signals readiness
+only after native initialization and waits without submitting work.
+The parent waits for successful child exit before post-release probes.
+The intervention timing measures startup through readiness. All 72
+probes and four child completion records are required.
