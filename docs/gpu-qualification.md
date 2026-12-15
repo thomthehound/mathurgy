@@ -1182,3 +1182,18 @@ begins after queue release. Both waits are interruptible. The symmetric
 form uses the same interval for both waits. Use matched continuous
 traces to measure fast-batch coverage, complete throughput and
 transition-overlap latency; preserve the actual cadence in the trace.
+
+The optional `mathurgy-gpu-telemetry` target uses D3DKMT adapter
+queries without creating a rendering device or queue. Build it
+explicitly; the instrument requires the native d3dkmthk.h header.
+Invoke `mathurgy-gpu-telemetry <adapter-index> <node-ordinal>
+<idle-ms> <trace.csv>` for a single physical adapter (index zero
+within the selected DXGI adapter). The requested node's engine type
+is reported before sampling. The trace contains reported engine
+frequency in Hz, voltage in mV, and query begin/end QPC values.
+Stop with Ctrl+C. The driver determines the refresh cadence of the
+reported values; a 20 ms query interval does not guarantee 20 ms
+hardware samples. Compare Vulkan traces without the sampler, with
+the sampler alone and with both sampler and pulse. Do not assume
+telemetry is non-perturbing or a zero reported frequency is a
+measured zero hardware clock.
