@@ -327,6 +327,30 @@ if len(nd_fourier_cases) != 200 or nd_fourier_cases & (fourier_cases | real_four
 dense_solver_cases = foundation_cases("dense-solvers")
 if len(dense_solver_cases) != 45 or dense_solver_cases & foundation_cases("campaign"):
     raise AssertionError("dense solver benchmark matrix mismatch")
+with TemporaryDirectory() as tmp:
+    raw = Path(tmp) / "dense.csv"
+    with raw.open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow(FOUNDATION_FIELDS)
+        for key in sorted(dense_solver_cases):
+            iterations = 5 * key[3] if key[0] in ("dense_symmetric", "dense_hermitian", "dense_generalized") else 0
+            for sample in range(3):
+                writer.writerow((*key, sample, 0.01, 0.02, 0.03, 0.05, iterations))
+    _, lines = read_foundation(raw, dense_solver_cases)
+    for operation, invalid in (("dense_symmetric", 31), ("dense_hermitian", 1025),
+                               ("dense_generalized", 0), ("dense_qr_solve", 1)):
+        bad = lines.copy()
+        index = next(i for i, line in enumerate(bad)
+                     if line.split(",")[0] == operation and line.split(",")[3] == "32")
+        bad[index] = bad[index].rsplit(",", 1)[0] + "," + str(invalid)
+        raw.write_text("\n".join(bad) + "\n", encoding="utf-8")
+        try:
+            read_foundation(raw, dense_solver_cases)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid dense solver iteration count accepted")
+print("Dense solver evidence qualification passed")
 precision_cases = foundation_cases("precision")
 if len(precision_cases) != 24 or precision_cases & foundation_cases("campaign"):
     raise AssertionError("precision benchmark matrix mismatch")

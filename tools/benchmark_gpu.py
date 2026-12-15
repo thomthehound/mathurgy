@@ -506,6 +506,7 @@ def read_foundation(stdout, cases):
             1 <= iterations <= key[3] if key[0] in ("cg", "pcg", "cg_resident", "pcg_resident", "cg_budget", "pcg_budget")
             else 1 <= iterations <= key[4] if key[0] in ("field_poisson_cg", "field_poisson_csr")
             else key[2] <= iterations <= key[2] * key[3] if key[0] in ("cg_batch", "pcg_batch")
+            else key[3] <= iterations <= 32 * key[3] if key[0] in ("dense_symmetric", "dense_hermitian", "dense_generalized")
             else iterations == (1 if key[0] in ("cg_step", "pcg_step") else 0))
         if (key not in cases or not 0 <= sample < SAMPLES
                 or not all(map(math.isfinite, timings))
