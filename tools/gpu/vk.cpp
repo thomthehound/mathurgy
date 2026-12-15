@@ -47,6 +47,7 @@
 #include "packed_matrix_cases.hpp"
 
 int main(int argc, char** argv) {
+    const auto host_placement=[](const mathurgy::vk::buffer& b,bool) { return std::string("vk:")+std::to_string(b.memory_type_index()); };
     using namespace mathurgy;
     using namespace mathurgy::qualification;
     try {
@@ -221,7 +222,7 @@ int main(int argc, char** argv) {
         }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-overlap-stream") {
             vk::device device(adapter_index(argv[3]),8);
-            benchmark_overlap_stream(device,argv[2]);
+            benchmark_overlap_stream(device,argv[2],host_placement);
             return 0;
         }
         if (argc == 4 && (std::string_view(argv[1]) == "--bench-inflight-execution" ||
@@ -230,7 +231,7 @@ int main(int argc, char** argv) {
             vk::device device(adapter_index(argv[3]),8);
             const auto mode=std::string_view(argv[1]);
             benchmark_inflight(device,argv[2],mode=="--bench-inflight-fusion"?inflight_study::fusion:
-                mode=="--bench-inflight-placement"?inflight_study::placement:inflight_study::execution);
+                mode=="--bench-inflight-placement"?inflight_study::placement:inflight_study::execution,host_placement);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-provisioned-execution") {

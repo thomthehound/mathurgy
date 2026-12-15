@@ -301,11 +301,11 @@ for cases, count in ((INFLIGHT_CASES, 18), (INFLIGHT_PLACEMENT_CASES, 36), (INFL
                     writer.writerow((*key, sample, (3+slots*key[4])*size, 8*size,
                                      0 if key[0].endswith("_direct") else 8*size,
                                      "vk:3", 0.01, 0.02, 0.03, 0.07, 0.04))
-        groups, data = read_inflight(raw, cases)
+        groups, data = read_inflight(raw, cases, "vk")
         summarize_phase_runs(root, "inflight", [groups], INFLIGHT_FIELDS, 4)
         raw.write_text("\n".join(data[:-1]) + "\n", encoding="utf-8")
         try:
-            read_inflight(raw, cases)
+            read_inflight(raw, cases, "vk")
         except ValueError:
             pass
         else:
@@ -400,13 +400,32 @@ with TemporaryDirectory() as tmp:
                      2*frames*fb+(0 if direct else 2*(frames+3)*rb))
             for sample in range(3):
                 writer.writerow((*key, sample, *sizes, "vk:0", .01, .02, .03, .1, .01))
-    read_inflight(raw, OVERLAP_STREAM_CASES)
+    read_inflight(raw, OVERLAP_STREAM_CASES, "vk")
+    try:
+        read_inflight(raw, OVERLAP_STREAM_CASES, "d3d12")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("accepted Vulkan placement for D3D12")
     lines = raw.read_text(encoding="utf-8").splitlines()
+    wrong = [lines[0]]
+    for line in lines[1:]:
+        row = line.split(",")
+        row[9] = "d3d12:write_back" if row[0].endswith("_direct") else "d3d12:readback"
+        wrong.append(",".join(row))
+    raw.write_text("\n".join(wrong)+"\n", encoding="utf-8")
+    read_inflight(raw, OVERLAP_STREAM_CASES, "d3d12")
+    try:
+        read_inflight(raw, OVERLAP_STREAM_CASES, "vk")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("accepted D3D12 placement for Vulkan")
     row = lines[-1].split(",")
     row[8] = str(int(row[8])+4)
     raw.write_text("\n".join(lines[:-1]+[",".join(row)])+"\n", encoding="utf-8")
     try:
-        read_inflight(raw, OVERLAP_STREAM_CASES)
+        read_inflight(raw, OVERLAP_STREAM_CASES, "vk")
     except ValueError:
         pass
     else:

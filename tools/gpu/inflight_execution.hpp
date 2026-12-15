@@ -19,8 +19,8 @@ enum class inflight_study { execution, placement, fusion };
 
 // One ordered queue, eight recording contexts, two submissions per job.
 // A workspace survives both submissions and is retired at the final consumer.
-template<class Device>
-void benchmark_inflight(Device& device, const std::filesystem::path& shaders, inflight_study study) {
+template<class Device,class Placement>
+void benchmark_inflight(Device& device, const std::filesystem::path& shaders, inflight_study study, Placement host_placement) {
     using gpu::memory;
     using clock=std::chrono::steady_clock;
     using Buffer=decltype(device.allocate(std::size_t{},memory::device));
@@ -70,11 +70,7 @@ void benchmark_inflight(Device& device, const std::filesystem::path& shaders, in
             results.reserve(jobs);
             for (unsigned j=0;j<jobs;++j)
                 results.push_back(device.allocate(bytes,direct?memory::host_visible:memory::readback));
-            const auto native_placement = [&] {
-                if constexpr (requires { results.front().memory_type_index(); })
-                    return std::string("vk:") + std::to_string(results.front().memory_type_index());
-                else return std::string(direct ? "d3d12:write_back" : "d3d12:readback");
-            }();
+            const auto native_placement=host_placement(results.front(),direct);
             for (unsigned capacity : {1u,2u,4u}) {
                 const std::array scratch_sizes{bytes,bytes};
                 gpu::workspace_pool pool(device,capacity,[&] {

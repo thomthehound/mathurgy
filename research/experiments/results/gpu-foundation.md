@@ -980,3 +980,56 @@ Vulkan retained parallel case has process medians 38.92, 38.88, 23.68,
 Retain scalar traversal as a control and qualify the parallel edge
 cases and temporal composition. No universal lane selection threshold
 is established.
+
+### Bounded overlap-add stream delivery
+
+All 23 stages passed on Radeon 8060S with five paired warm-up and
+measured processes per API, 18 configurations per API, 540 measured
+and 540 warm-up samples. All delivered numerical results and final
+state checks passed; error logs are empty. Recomputed medians of
+process medians match the summaries. See the
+[streaming contract](../../../docs/gpu-qualification.md#weighted-overlap-add).
+
+Wall milliseconds for two streams (256 input frames and six tail
+hops), including input staging, submission, waits and CPU consumption.
+Each entry lists capacities 1 / 2 / 4:
+
+| Frame length | API | Staged | Direct host-visible |
+| ---: | --- | ---: | ---: |
+| 256 | D3D12 | 13.5062 / 6.8146 / 4.0986 | 12.4659 / 6.0844 / 3.6028 |
+| 256 | Vulkan | 10.7151 / 4.4479 / 4.4601 | 10.3365 / 4.3589 / 4.3543 |
+| 4096 | D3D12 | 14.8102 / 7.8638 / 5.0150 | 13.7591 / 6.5383 / 4.3526 |
+| 4096 | Vulkan | 11.9674 / 5.9619 / 5.9063 | 12.8128 / 5.9481 / 5.8001 |
+| 65536 | D3D12 | 21.0782 / 11.7205 / 9.2103 | 20.4237 / 11.1097 / 9.1093 |
+| 65536 | Vulkan | 22.0750 / 12.9363 / 12.8449 | 21.9201 / 12.9624 / 12.6318 |
+
+At length 256, direct D3D12 delivery improves 3.46x from one to
+four slots; Vulkan improves 2.37x from one to two, with essentially
+no additional improvement at four. At length 65536, corresponding
+gains are 2.24x and 1.69x. At two slots, Vulkan's length-256
+direct explicit wait median is 0.0826 ms while submission is
+3.8521 ms, compared with D3D12 4.2388 and 1.2164 ms. At four
+slots the medians are 0.0820/3.8443 ms and 1.9623/1.0389 ms.
+Thus submission overhead is material even when explicit waits are
+nearly eliminated; these host timings do not explain the separate
+GPU execution timing regimes. Median max/min wall process-median
+ratios are 1.103/1.114, with maxima 1.239/1.549 (D3D12/Vulkan).
+Small differences between two and four slots or placement paths
+are not reliable universal rankings.
+
+At length 65536 and capacity four, staged/direct device logical
+storage is 3.5/3 MiB, host result storage 0.5 MiB and upload
+storage 2 MiB. The two circular accumulators account for 1 MiB
+of device storage. Each batch copies 128 MiB of input and, for
+staged output, another 32.75 MiB of results. Direct output removes
+these logical result copies, not necessarily physical memory traffic.
+At four slots the direct path is only 1.011x/1.017x faster than
+staging at this length. These storage counts exclude allocation
+overhead and reference-only readback.
+
+The original Vulkan CSVs incorrectly label native memory placement
+as D3D12. Backend-specific entry points now supply native placement
+reporting, and the evidence parser rejects cross-backend labels.
+The original timing and numerical results remain valid; the actual
+Vulkan memory-type indices in those measurements are not established.
+No placement-specific causal inference is drawn from them.

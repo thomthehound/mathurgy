@@ -15,8 +15,8 @@
 
 namespace mathurgy::qualification {
 
-template<class Device>
-void benchmark_overlap_stream(Device& device,const std::filesystem::path& shaders) {
+template<class Device,class Placement>
+void benchmark_overlap_stream(Device& device,const std::filesystem::path& shaders,Placement host_placement) {
     using gpu::memory;
     using clock=std::chrono::steady_clock;
     using Buffer=decltype(device.allocate(std::size_t{},memory::device));
@@ -47,12 +47,7 @@ void benchmark_overlap_stream(Device& device,const std::filesystem::path& shader
                     device.allocate(result_bytes,direct?memory::host_visible:memory::device),{}});
                 if (!direct) slots.back().readback.emplace(device.allocate(result_bytes,memory::readback));
             }
-            auto& host=direct?slots.front().output:*slots.front().readback;
-            const auto placement=[&] {
-                if constexpr (requires { host.memory_type_index(); })
-                    return std::string("vk:")+std::to_string(host.memory_type_index());
-                else return std::string(direct?"d3d12:write_back":"d3d12:readback");
-            }();
+            const auto placement=host_placement(direct?slots.front().output:*slots.front().readback,direct);
             for (unsigned sample=0;sample<4;++sample) {
                 std::vector<float> xs(std::size_t(streams)*frames*length),ws(xs.size());
                 std::array<std::vector<double>,streams> numerator,coverage;

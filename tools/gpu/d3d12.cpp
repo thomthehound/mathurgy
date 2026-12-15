@@ -44,6 +44,7 @@
 #include "energy_cases.hpp"
 
 int main(int argc, char** argv) {
+    const auto host_placement=[](const mathurgy::d3d12::buffer&,bool direct) { return std::string(direct?"d3d12:write_back":"d3d12:readback"); };
     using namespace mathurgy;
     using namespace mathurgy::qualification;
     try {
@@ -181,7 +182,7 @@ int main(int argc, char** argv) {
         }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-overlap-stream") {
             d3d12::device device(adapter_index(argv[3]),8);
-            benchmark_overlap_stream(device,argv[2]);
+            benchmark_overlap_stream(device,argv[2],host_placement);
             return 0;
         }
         if (argc == 4 && (std::string_view(argv[1]) == "--bench-inflight-execution" ||
@@ -190,7 +191,7 @@ int main(int argc, char** argv) {
             d3d12::device device(adapter_index(argv[3]),8);
             const auto mode=std::string_view(argv[1]);
             benchmark_inflight(device,argv[2],mode=="--bench-inflight-fusion"?inflight_study::fusion:
-                mode=="--bench-inflight-placement"?inflight_study::placement:inflight_study::execution);
+                mode=="--bench-inflight-placement"?inflight_study::placement:inflight_study::execution,host_placement);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-provisioned-execution") {

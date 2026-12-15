@@ -800,7 +800,7 @@ OVERLAP_STREAM_CASES = {
 }
 
 
-def read_inflight(stdout, cases=INFLIGHT_CASES):
+def read_inflight(stdout, cases, backend):
     lines = stdout.read_text(encoding="utf-8").splitlines()
     header = ",".join(INFLIGHT_FIELDS)
     if lines.count(header) != 1:
@@ -816,10 +816,10 @@ def read_inflight(stdout, cases=INFLIGHT_CASES):
         placement = row["host_result_placement"]
         direct = key[0].endswith("_direct")
         slots = 1 if key[0].endswith("_fused_direct") else 2
-        if placement.startswith("vk:"):
-            if not 0 <= int(placement[3:]) < 32:
+        if backend == "vk":
+            if not placement.startswith("vk:") or not 0 <= int(placement[3:]) < 32:
                 raise ValueError("invalid Vulkan memory type")
-        elif placement != ("d3d12:write_back" if direct else "d3d12:readback"):
+        elif backend != "d3d12" or placement != ("d3d12:write_back" if direct else "d3d12:readback"):
             raise ValueError("invalid host result placement")
         times = tuple(float(row[f]) for f in INFLIGHT_FIELDS[10:])
         if key[0] in ("overlap_stream", "overlap_stream_direct"):
@@ -848,8 +848,8 @@ def read_inflight(stdout, cases=INFLIGHT_CASES):
     return groups, data
 
 
-def summarize_inflight(stdout, directory, name, cases):
-    groups, data = read_inflight(stdout, cases)
+def summarize_inflight(stdout, directory, name, cases, backend):
+    groups, data = read_inflight(stdout, cases, backend)
     (directory / (name + ".csv")).write_text("\n".join(data) + "\n", encoding="utf-8")
     summarize_phase_runs(directory, name, [groups], INFLIGHT_FIELDS, 4)
     return groups
@@ -927,7 +927,7 @@ def main():
     write_json(manifest_path, manifest)
     print("Evidence:", directory, flush=True)
 
-    def stage(name, command, benchmark=False, matrix_cases=()):
+    def stage(name, command, benchmark=False, matrix_cases=(), backend=None):
         groups = None
         result = run_stage(name, command, directory, args.timeout, os.environ.copy())
         if benchmark and result["passed"]:
@@ -935,7 +935,7 @@ def main():
                 groups = (summarize_foundation(directory / result["stdout"], directory, name, selected_cases) if foundation else
                           summarize_lifecycle(directory / result["stdout"], directory, name) if lifecycle else
                           summarize_provisioned(directory / result["stdout"], directory, name) if provisioned else
-                          summarize_inflight(directory / result["stdout"], directory, name, inflight_cases) if inflight else
+                          summarize_inflight(directory / result["stdout"], directory, name, inflight_cases, backend) if inflight else
                           summarize(directory / result["stdout"], directory, name, matrix, matrix_cases))
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"
@@ -985,7 +985,7 @@ def main():
                                str(build / "shaders"), str(args.adapter), *([args.suite] if foundation and not completion else [])]
                     if not args.no_run_warmup:
                         name = f"{backend}-warmup-{run + 1}"
-                        passed, groups = stage(name, command, True, cases)
+                        passed, groups = stage(name, command, True, cases, backend)
                         if not passed:
                             manifest.update(complete=True, passed=False)
                             write_json(manifest_path, manifest)
@@ -993,7 +993,7 @@ def main():
                         if foundation:
                             groups_by_stage[name] = groups
                     name = f"{backend}-run-{run + 1}"
-                    passed, groups = stage(name, command, True, cases)
+                    passed, groups = stage(name, command, True, cases, backend)
                     if passed:
                         results[backend].append(groups)
                         if foundation:

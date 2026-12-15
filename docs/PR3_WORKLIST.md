@@ -106,12 +106,13 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Measure parallel destination-owned traversal against scalar traversal, retaining the same resident bins without pair storage; all timed numerical checks pass.
 - [x] Qualify the parallel traversal's edge cases and resident periodic velocity-Verlet trajectory with changing topology, independent FP64 reference and conservation checks.
 - [x] Qualify bounded weighted overlap-add with circular state, varying coefficients, coverage, explicit tail retirement and independent interleaved streams.
-- [ ] Measure bounded asynchronous overlap-add delivery with staged and direct output, explicit retirement, input transfers and CPU consumption.
+- [x] Measure bounded asynchronous overlap-add delivery with staged and direct output, explicit retirement, input transfers and CPU consumption.
+- [ ] Verify corrected native placement reporting on both physical APIs; original Vulkan placement metadata is invalid, not inferred from capabilities.
 
-- [ ] Extend prepared incidence and indexed reductions to required real/vector value and value+arg contracts, with explicit tie, NaN/domain, identity, ordering and collision semantics. Separate immutable topology, mutable coefficients and changing topology.
-- [ ] Implement periodic spatial binning and neighbor-based pair interactions as a composition. Compare half-list accumulation, incidence gather and full-list computation including topology preparation and storage; check force symmetry, momentum, virial and energy drift.
-- [ ] Resident scatter/gather composition and bounded weighted overlap-add with explicit coverage, normalization, tails, retirement and placement. Preserve independent state across in-flight jobs.
-- [ ] Exercise changing distributions and long-running streams. Measure contention, preparation/reuse economics, peak live storage, transfer volume and complete delivery cost.
+- [x] Extend prepared incidence and indexed reductions to FP32 scalar extrema, value/argument extrema and pitched vector sums, with explicit tie, non-NaN domain, identity, ordering and collision semantics. Separate immutable topology, mutable coefficients and changing topology.
+- [x] Implement periodic spatial binning and neighbor-based pair interactions as a composition. Compare half-list accumulation, incidence gather and full-list computation including topology preparation and storage; check force symmetry, momentum, virial and energy drift in the specified fixtures.
+- [x] Resident scatter/gather composition and bounded weighted overlap-add with explicit coverage, normalization, tails, retirement and placement. Preserve independent state across in-flight jobs.
+- [x] Exercise changing distributions and bounded streams. Measure contention-sensitive schedules, preparation/reuse economics, provisioned logical storage, transfer volume and complete delivery cost. Dense and long-horizon trajectory conservation and native allocation overhead remain outside the tested scope.
 
 ## T6 — Nonlinear mathematics and compositions
 
