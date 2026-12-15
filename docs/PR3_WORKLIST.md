@@ -95,7 +95,7 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 ## T5 — Indexed and temporal computation
 
 - [x] Qualify FP32 indexed min/max with exact non-NaN ordering, signed zeros, subnormals, infinities and empty identities in direct and tiled schedules.
-- [ ] Qualify FP32 indexed value and argument extrema, lowest original source index ties, empty argument sentinel and direct/tiled agreement.
+- [x] Qualify FP32 indexed value and argument extrema, lowest original source index ties, empty argument sentinel and direct/tiled agreement.
 
 - [ ] Extend prepared incidence and indexed reductions to required real/vector value and value+arg contracts, with explicit tie, NaN/domain, identity, ordering and collision semantics. Separate immutable topology, mutable coefficients and changing topology.
 - [ ] Implement periodic spatial binning and neighbor-based pair interactions as a composition. Compare half-list accumulation, incidence gather and full-list computation including topology preparation and storage; check force symmetry, momentum, virial and energy drift.
