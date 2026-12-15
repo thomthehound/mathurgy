@@ -146,6 +146,58 @@ assuming the measured threshold is a portable invariant.
 Clock-policy controls are diagnostic, not normal runtime
 requirements.
 
+## Platform survey and empirical calibration
+
+A platform survey and benchmark tool supplies a persistent local
+calibration database to compilation and execution planning. Support
+previously uncharacterized systems without requiring a hand-maintained
+optimization table for every device or configuration.
+
+Keep three kinds of information distinct:
+
+- Declared capabilities and constraints determine legal execution:
+  available CPU, GPU and accelerator targets, native arithmetic and
+  memory features, queue topology, resource limits and placement.
+- Qualified measurements characterize costs for a particular platform
+  and execution context: arithmetic, movement, allocation, recording,
+  synchronization, concurrency, preparation and reuse, composed
+  execution, and idle-to-active behavior.
+- Cost predictions rank legal alternatives for a particular workload.
+  Predictions carry their calibration domain and uncertainty; they
+  are not capability declarations or numerical guarantees.
+
+Identify calibration by relevant hardware, driver, backend, enabled
+features, queue and memory placement, measured operating conditions,
+and the benchmark/kernel contract. Preserve measurement distributions
+and sample context rather than a single aggregate. Distinguish
+unknown or stale evidence from qualified measurements. Invalidate
+affected records when their defining conditions change; a device
+marketing name or adapter enumeration index is not sufficient identity.
+
+Start with bounded representative measurements of execution resources,
+memory paths and numerical primitive families. Sample shape, extent,
+representation, layout and distribution where they change the relative
+cost of schedules. Generate legal candidates from the numerical and
+resource contracts, eliminate dominated choices where justified, and
+use the measured costs to rank the remainder. Refine uncertain or
+consequential decisions with targeted comparisons of actual candidate
+plans; qualify results against the numerical contract before admitting
+their performance evidence. Include preparation, expected reuse,
+peak capacity, host participation and delivery in complete-plan cost.
+
+Separate calibration from application execution. Do not require
+exhaustive search, speculative runtime recovery, artificial GPU
+keep-alives or a particular clock policy. Permit explicit calibration
+budgets and persistent reuse of compatible evidence. Without
+calibration, retain legal portable execution without asserting
+machine-specific optimality. Do not confuse local tuning evidence
+with portability of the numerical program.
+
+The database format and search strategy remain open pending concrete
+consumers and cross-target qualification. Establish the survey,
+measurement and selection contracts before committing to a storage
+engine or prediction implementation.
+
 ## Initial lowering scope
 
 Select a bounded, already qualified composition with multiple legitimate
