@@ -1921,3 +1921,16 @@ limitation. Identify the active process engine before
 interpreting its telemetry. Compare independent arithmetic
 and memory workloads and retain a stopped-intervention
 control. The physical mechanism remains unresolved.
+
+Windows GPU Engine process counters identify physical adapter 0,
+engine 0, type 3D as the active Vulkan spatial workload engine.
+Five one-second utilization samples are 73.65, 74.07, 74.70,
+74.09 and 74.95 percent (mean 74.292%). No other active engine
+is reported for that process. This identifies the sampled node,
+but engine busy time does not measure CU or SIMD occupancy.
+The measured execution-time difference is not explained by
+the reported frequency of the active engine. Other clock domains,
+resource availability and telemetry fidelity remain unresolved.
+Compare matched independent GEMM and streaming bandwidth workloads
+with and without the asymmetric intervention, and sample adapter
+memory performance data in the spatial control.

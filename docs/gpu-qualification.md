@@ -1191,6 +1191,11 @@ Invoke `mathurgy-gpu-telemetry <adapter-index> <node-ordinal>
 within the selected DXGI adapter). The requested node's engine type
 is reported before sampling. The trace contains reported engine
 frequency in Hz, voltage in mV, and query begin/end QPC values.
+A separate adapter performance query records memory frequency,
+reported memory transfer bytes, relative power in tenths of a percent,
+temperature in tenths of a degree Celsius and power-state override.
+Each query has its own QPC interval. Relative power is not watts;
+reported transfer bytes are not independently calibrated bandwidth.
 Stop with Ctrl+C. The driver determines the refresh cadence of the
 reported values; a 20 ms query interval does not guarantee 20 ms
 hardware samples. Compare Vulkan traces without the sampler, with

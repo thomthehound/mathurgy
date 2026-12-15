@@ -95,7 +95,9 @@ int main(int argc,char** argv) {
         std::ofstream trace;
         trace.exceptions(std::ios::failbit|std::ios::badbit);
         trace.open(argv[4]);
-        trace << "qpc_hz,node,engine_type,begin_qpc,end_qpc,frequency_hz,max_frequency_hz,voltage_mv\n";
+        trace << "qpc_hz,node,engine_type,begin_qpc,end_qpc,frequency_hz,max_frequency_hz,voltage_mv,"
+                 "adapter_begin_qpc,adapter_end_qpc,memory_frequency_hz,max_memory_frequency_hz,"
+                 "memory_transfer_bytes,power_tenths_percent,temperature_tenths_c,power_state_override\n";
         const auto frequency=qpc_frequency();
         stop_event=CreateEventW(nullptr,TRUE,FALSE,nullptr);
         if (!stop_event || !SetConsoleCtrlHandler(stop,TRUE))
@@ -107,9 +109,18 @@ int main(int argc,char** argv) {
             const auto begin=qpc_now();
             query(native.value,KMTQAITYPE_NODEPERFDATA,data);
             const auto end=qpc_now();
+            D3DKMT_ADAPTER_PERFDATA perf{};
+            perf.PhysicalAdapterIndex=0;
+            const auto adapter_begin=qpc_now();
+            query(native.value,KMTQAITYPE_ADAPTERPERFDATA,perf);
+            const auto adapter_end=qpc_now();
             trace << frequency << ',' << node << ',' << static_cast<unsigned>(metadata.NodeData.EngineType)
                   << ',' << begin << ',' << end << ',' << data.Frequency << ','
-                  << data.MaxFrequency << ',' << data.Voltage << '\n';
+                  << data.MaxFrequency << ',' << data.Voltage << ','
+                  << adapter_begin << ',' << adapter_end << ',' << perf.MemoryFrequency << ','
+                  << perf.MaxMemoryFrequency << ',' << perf.MemoryBandwidth << ','
+                  << perf.Power << ',' << perf.Temperature << ','
+                  << static_cast<unsigned>(perf.PowerStateOverride) << '\n';
             const auto result=WaitForSingleObject(stop_event,interval);
             if (result==WAIT_OBJECT_0) break;
             if (result!=WAIT_TIMEOUT)
