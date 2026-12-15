@@ -109,9 +109,101 @@ void qualify_fp64_gemm(Device& device,const std::filesystem::path& shaders) {
 }
 
 template<class Device>
+void qualify_compensated_gemm(Device& device,const std::filesystem::path& shaders) {
+    using gpu::memory;
+    using gpu::matrix_op;
+    auto pipeline=device.create_pipeline(gpu::kernel::gemm_compensated,shaders);
+    auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
+    auto ordinary=gpu::make_gemm_pipelines(device,shaders,fill);
+    constexpr float guard=-12345.f;
+    constexpr unsigned m=19,n=17;
+    const auto start=std::max<std::size_t>(1,device.storage_alignment()/sizeof(float));
+    const auto upload=[&](const std::vector<float>& data) {
+        auto h=gpu::allocate<float>(device,data.size(),memory::upload);
+        h.write(data); return h;
+    };
+    for (unsigned fixture=0;fixture<3;++fixture)
+        for (bool ta:{false,true}) for (bool tb:{false,true}) {
+            const unsigned k=fixture==0?3:fixture==1?2:259;
+            const row_major_layout al{ta?k:m,ta?m:k,(ta?m:k)+3},
+                bl{tb?n:k,tb?k:n,(tb?k:n)+5},cl{m,n,n+7};
+            std::vector<float> a(start+al.span_size()+3,guard),b(start+bl.span_size()+3,guard),
+                               initial(start+cl.span_size()+3,guard);
+            const auto ai=[&](unsigned r,unsigned i) {
+                return start+(ta?i:r)*al.row_stride+(ta?r:i);
+            };
+            const auto bi=[&](unsigned i,unsigned c) {
+                return start+(tb?c:i)*bl.row_stride+(tb?i:c);
+            };
+            for (unsigned r=0;r<m;++r) for (unsigned i=0;i<k;++i) {
+                const float scale=std::ldexp(1.f,int(r%5)-2);
+                if (fixture==0)
+                    a[ai(r,i)]=scale*(i==0?1.f:i==1?std::ldexp(1.f,-25):-1.f);
+                else if (fixture==1)
+                    a[ai(r,i)]=scale*(i==0?1.f+std::ldexp(1.f,-13):-1.f);
+                else
+                    a[ai(r,i)]=float(int((r*123457u+i*456791u+11)%2097143u)-1048571)/1048576.f;
+            }
+            for (unsigned i=0;i<k;++i) for (unsigned c=0;c<n;++c) {
+                const float scale=std::ldexp(1.f,int(c%5)-2);
+                if (fixture==0) b[bi(i,c)]=scale;
+                else if (fixture==1) b[bi(i,c)]=scale*(i==0?1.f-std::ldexp(1.f,-13):1.f);
+                else b[bi(i,c)]=float(int((i*65713u+c*91381u+23)%2097131u)-1048565)/1048576.f;
+            }
+            auto ha=upload(a),hb=upload(b),hc=upload(initial);
+            auto da=gpu::allocate<float>(device,a.size(),memory::device);
+            auto db=gpu::allocate<float>(device,b.size(),memory::device);
+            auto dc=gpu::allocate<float>(device,initial.size(),memory::device);
+            auto df=gpu::allocate<float>(device,initial.size(),memory::device);
+            auto rc=gpu::allocate<float>(device,initial.size(),memory::readback);
+            auto rf=gpu::allocate<float>(device,initial.size(),memory::readback);
+            const auto oa=ta?matrix_op::transpose:matrix_op::none,ob=tb?matrix_op::transpose:matrix_op::none;
+            device.begin();
+            gpu::copy(device,ha.view(),da.view()); gpu::copy(device,hb.view(),db.view());
+            gpu::copy(device,hc.view(),dc.view()); gpu::copy(device,hc.view(),df.view());
+            gpu::gemm(device,ordinary,da.matrix(al,start),db.matrix(bl,start),df.matrix(cl,start),oa,ob);
+            gpu::gemm_compensated(device,pipeline,fill,da.matrix(al,start),db.matrix(bl,start),dc.matrix(cl,start),oa,ob);
+            gpu::copy(device,dc.view(),rc.view()); gpu::copy(device,df.view(),rf.view());
+            device.submit();
+            auto actual=initial,baseline=initial;
+            rc.read(actual); rf.read(baseline);
+            double max_error=0.,ordinary_error=0.;
+            for (unsigned r=0;r<m;++r) for (unsigned c=0;c<n;++c) {
+                double exact=0.,magnitude=0.;
+                for (unsigned i=0;i<k;++i) {
+                    const double product=double(a[ai(r,i)])*b[bi(i,c)];
+                    exact+=product; magnitude+=std::abs(product);
+                }
+                const auto j=start+r*cl.row_stride+c;
+                const double e=std::abs(double(actual[j])-exact),e0=std::abs(double(baseline[j])-exact);
+                if (fixture<2?actual[j]!=static_cast<float>(exact):
+                    !(e<=6e-8*std::abs(exact)+3e-12*magnitude))
+                    throw std::runtime_error("compensated GEMM numerical mismatch");
+                max_error=std::max(max_error,e);
+                ordinary_error=std::max(ordinary_error,e0);
+                actual[j]=baseline[j]=guard;
+            }
+            if (actual!=initial || baseline!=initial)
+                throw std::runtime_error("compensated GEMM guard changed");
+            using Buffer=std::remove_reference_t<decltype(dc.view().bytes().allocation())>;
+            device.begin();
+            gpu::gemm_compensated(device,pipeline,fill,gpu::matrix_view<float,Buffer>(row_major_layout{m,0}),
+                gpu::matrix_view<float,Buffer>(row_major_layout{0,n}),dc.matrix(cl,start));
+            gpu::copy(device,dc.view(),rc.view()); device.submit(); rc.read(actual);
+            for (unsigned r=0;r<m;++r) for (unsigned c=0;c<n;++c)
+                initial[start+r*cl.row_stride+c]=0.f;
+            if (actual!=initial) throw std::runtime_error("compensated GEMM zero-inner mismatch");
+            std::cout << "Compensated FP32 GEMM: fixture " << fixture << ", transpose " << ta << tb
+                      << ", ordinary max absolute error " << ordinary_error
+                      << ", compensated max absolute error " << max_error << '\n';
+        }
+}
+
+template<class Device>
 void qualify_precision(Device& device,const std::filesystem::path& shaders) {
     qualify_fp64_gemm<false>(device,shaders);
     qualify_fp64_gemm<true>(device,shaders);
+    qualify_compensated_gemm(device,shaders);
 }
 
 }

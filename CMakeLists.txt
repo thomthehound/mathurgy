@@ -133,6 +133,9 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
                     list(APPEND defines -DMATHURGY_SPATIAL_FUSED=1)
                 endif()
             endif()
+        elseif(shader STREQUAL "gemm_compensated")
+            set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/gemm_fp64.slang")
+            set(defines -DMATHURGY_COMPENSATED=1)
         elseif(shader STREQUAL "complex_gemm_fp64")
             set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/gemm_fp64.slang")
             set(defines -DMATHURGY_COMPLEX_FP64=1)
@@ -456,6 +459,10 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
         if(shader MATCHES "^(pack|unpack)_(fp16|bf16)$" OR shader MATCHES "^dot_(fp16|bf16)_fp32$")
             list(APPEND shader_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/shaders/narrow_conversion.slangh")
         endif()
+        set(fp_options)
+        if(shader STREQUAL "gemm_compensated")
+            set(fp_options -fp-mode precise)
+        endif()
         set(dxil_defines ${defines})
         set(dxil_profile "${MATHURGY_DXIL_PROFILE}")
         if(dxil_tile_${shader} STREQUAL "32")
@@ -466,7 +473,7 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
             add_custom_command(
                 OUTPUT "${dxil}"
                 COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
-                COMMAND "${SLANGC_EXECUTABLE}" -warnings-as-errors all "${source}" ${dxil_defines} -entry main -stage compute
+                COMMAND "${SLANGC_EXECUTABLE}" -warnings-as-errors all "${source}" ${dxil_defines} ${fp_options} -entry main -stage compute
                         -target dxil -profile "${dxil_profile}" -o "${dxil}"
                 DEPENDS ${shader_dependencies} ${kernel_entry_${shader}}
                 VERBATIM)
@@ -484,7 +491,7 @@ if(MATHURGY_D3D12 OR MATHURGY_VK)
             add_custom_command(
                 OUTPUT "${spirv}"
                 COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
-                COMMAND "${SLANGC_EXECUTABLE}" -warnings-as-errors all "${source}" ${defines} -entry main -stage compute
+                COMMAND "${SLANGC_EXECUTABLE}" -warnings-as-errors all "${source}" ${defines} ${fp_options} -entry main -stage compute
                         -target spirv -profile spirv_1_5 ${spirv_options} -o "${spirv}"
                 DEPENDS ${shader_dependencies} ${kernel_entry_${shader}}
                 VERBATIM)

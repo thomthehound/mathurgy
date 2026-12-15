@@ -9,6 +9,24 @@ Element operand(Element a,uint adjoint)
     if (adjoint!=0) a.y=-a.y;
     return a;
 }
+#elif defined(MATHURGY_COMPENSATED)
+typedef float Element;
+Element operand(Element a,uint adjoint) { return a; }
+
+// Split binary32 significands into two parts of at most 12 bits each.
+// Four exact component products recover the rounding error of a*b.
+void accumulate(inout float sum,inout float correction,float a,float b)
+{
+    float ah=asfloat(asuint(a)&0xfffff000u),bh=asfloat(asuint(b)&0xfffff000u);
+    float al=a-ah,bl=b-bh;
+    float p=a*b;
+    float error=((ah*bh-p)+ah*bl+al*bh)+al*bl;
+    float next=sum+p;
+    float z=next-sum;
+    float addition_error=(sum-(next-z))+(p-z);
+    correction+=addition_error+error;
+    sum=next;
+}
 #else
 typedef double Element;
 Element product(Element a,Element b) { return a*b; }
@@ -33,6 +51,9 @@ void main(uint3 group : SV_GroupID,uint3 lane : SV_GroupThreadID)
 {
     uint row=group.y*16+lane.y,col=group.x*16+lane.x;
     Element sum=0;
+#ifdef MATHURGY_COMPENSATED
+    float correction=0.0;
+#endif
     for (uint base=0;base<inner;base+=16)
     {
         uint ar=lane.y,ak=lane.x,bk=lane.y,bc=lane.x;
@@ -47,8 +68,17 @@ void main(uint3 group : SV_GroupID,uint3 lane : SV_GroupThreadID)
         GroupMemoryBarrierWithGroupSync();
         [unroll]
         for (uint i=0;i<16;++i)
+#ifdef MATHURGY_COMPENSATED
+            accumulate(sum,correction,tile_a[lane.y][i],tile_b[i][lane.x]);
+#else
             sum+=product(tile_a[lane.y][i],tile_b[i][lane.x]);
+#endif
         GroupMemoryBarrierWithGroupSync();
     }
-    if (row<rows && col<cols) c[row*c_row+col]=sum;
+    if (row<rows && col<cols)
+#ifdef MATHURGY_COMPENSATED
+        c[row*c_row+col]=sum+correction;
+#else
+        c[row*c_row+col]=sum;
+#endif
 }
