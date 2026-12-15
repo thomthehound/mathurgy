@@ -1687,3 +1687,27 @@ frequency preserves median throughput in this sequence.
 The 500 ms interval is reported externally; pulse console
 statistics, actual cadence, longer intervals and sustained
 independent workloads remain outstanding.
+
+A subsequent run with a reported 2000 ms interval passes all
+three stages and 84 samples at the same clean source revision,
+adapter index and Release configuration. Pooled sample medians
+in microseconds:
+
+| Sample group | Count | GPU | Wall |
+| --- | ---: | ---: | ---: |
+| All single probes | 48 | 536.42 | 681.40 |
+| Probes before idle phases | 39 | 536.12 | 683.60 |
+| Probes following idle | 9 | 540.16 | 665.60 |
+| 32-dispatch preludes | 30 | 17135.68 | 17271.95 |
+
+No single probe falls below 534.12 us; all 32-dispatch GPU
+intervals are 17110.84–18961.84 us. Median throughput is
+essentially unprimed, unlike the 100 and 500 ms runs. First
+probes after 1, 5 and 15 seconds idle are 808.52, 749.36 and
+818.48 us. The tested 2000 ms interval does not preserve the
+fast regime at the sampled times. The benchmark's active
+sequence is short relative to that interval, and the external
+utility's transition timestamps and costs are not present.
+This does not establish a sharp recovery lifetime threshold.
+Repeat with intermediate intervals and sustained work across
+many transitions, including a stopped-utility control.
