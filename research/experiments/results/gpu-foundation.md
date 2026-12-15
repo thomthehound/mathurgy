@@ -1876,3 +1876,48 @@ These results establish sustained recovery for this fixture,
 not for all workloads or extended operating durations.
 The stopped-utility repetition, engine frequency, power cost
 and cross-device behavior remain unverified.
+
+### Independent engine telemetry control
+
+The native telemetry instrument compiles and records node 0
+(engine type 1, 3D) on the Radeon 8060S. Both 30-second
+Vulkan traces have contiguous batch sequences, ordered
+timestamps and complete telemetry coverage. GPU intervals
+are in microseconds per dispatch:
+
+| Configuration | Batches | GPU median | GPU p99 | Fast batches | Verified dispatches/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Off | 5866 | 537.750 | 631.439 | 0 | 1564.18 |
+| Telemetry only | 5823 | 537.740 | 639.104 | 0 | 1552.67 |
+| 150/450 ms pulse | 10486 | 256.985 | 257.656 | 10486 | 2796.27 |
+| Pulse and telemetry | 10460 | 256.755 | 257.592 | 10459 | 2789.32 |
+
+Telemetry does not restore the fast regime alone. With the
+pulse, only the initial batch exceeds 300 us per dispatch
+(318.430 us); all subsequent batches are fast. Complete
+throughput differs by less than 1% between the respective
+sampled and unsampled controls. These single runs do not
+establish a general telemetry overhead bound.
+
+| Node 0 measurement | Telemetry only | Pulse and telemetry |
+| --- | ---: | ---: |
+| Samples overlapping workload | 941 | 942 |
+| Mean reported frequency (GHz) | 2.827921 | 2.828106 |
+| Median reported frequency (GHz) | 2.900 | 2.900 |
+| Mean frequency after first second (GHz) | 2.873095 | 2.873076 |
+| Samples at or above 2.8 GHz | 845 | 846 |
+| Minimum reported frequency (GHz) | 0.780 | 0.779 |
+| Mean sample interval (ms) | 31.884 | 31.866 |
+| Mean query duration (ms) | 0.855 | 0.880 |
+
+The frequency distributions and initial ramp are nearly
+identical despite a 2.09-fold difference in median execution
+time. Both runs report zero voltage throughout; voltage is
+not established. The 3D node's reported frequency is not an
+explanation for the two timing regimes. This does not rule
+out a different execution node, another clock domain,
+effective execution-resource availability or a reporting
+limitation. Identify the active process engine before
+interpreting its telemetry. Compare independent arithmetic
+and memory workloads and retain a stopped-intervention
+control. The physical mechanism remains unresolved.
