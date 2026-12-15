@@ -565,3 +565,28 @@ allocation overhead is not included. Direct output uses native
 host-visible storage and explicit host publication, with the chosen
 memory type recorded. The benchmark checks every delivered sample
 and coverage, and the zeroed final accumulator.
+
+## Interval-masked attention
+
+The materialized schedule records Q*K^T, an in-place scaled
+row softmax, and P*V. Each query row has a resident half-open
+key interval [first,last), including empty intervals. Full,
+causal and windowed masks are expressible without a dense mask.
+The interval producer guarantees ordered endpoints within the
+key population. Finite FP32 inputs, finite dot-product
+intermediates and finite scaled logits are required; scale is
+positive and normal. Exponential underflow in shifted logits
+is permitted. An empty interval produces exact zero probabilities
+and output; a zero key population produces zero output without
+binding empty operands. Query/key width and value width are
+independent and positive. The caller supplies pitched Q, K, V, score/probability workspace
+and output views. Writable views are disjoint from other live
+views; read-only operands may share storage. The workspace is overwritten with
+normalized probabilities, not retained logits. No implicit
+transpose or allocation is required. The initial mask contract
+does not express disconnected key intervals within one query.
+
+Qualification compares the full probability and output matrices
+with an independent FP64 reference, including nonzero offsets,
+independent pitches, negative and positive large logits, empty
+and singleton masks, non-square populations and workgroup tails.

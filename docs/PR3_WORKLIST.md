@@ -107,7 +107,7 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Qualify the parallel traversal's edge cases and resident periodic velocity-Verlet trajectory with changing topology, independent FP64 reference and conservation checks.
 - [x] Qualify bounded weighted overlap-add with circular state, varying coefficients, coverage, explicit tail retirement and independent interleaved streams.
 - [x] Measure bounded asynchronous overlap-add delivery with staged and direct output, explicit retirement, input transfers and CPU consumption.
-- [ ] Verify corrected native placement reporting on both physical APIs; original Vulkan placement metadata is invalid, not inferred from capabilities.
+- [x] Verify corrected native placement reporting on both physical APIs; original Vulkan placement metadata is invalid, not inferred from capabilities.
 
 - [x] Extend prepared incidence and indexed reductions to FP32 scalar extrema, value/argument extrema and pitched vector sums, with explicit tie, non-NaN domain, identity, ordering and collision semantics. Separate immutable topology, mutable coefficients and changing topology.
 - [x] Implement periodic spatial binning and neighbor-based pair interactions as a composition. Compare half-list accumulation, incidence gather and full-list computation including topology preparation and storage; check force symmetry, momentum, virial and energy drift in the specified fixtures.
@@ -115,6 +115,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Exercise changing distributions and bounded streams. Measure contention-sensitive schedules, preparation/reuse economics, provisioned logical storage, transfer volume and complete delivery cost. Dense and long-horizon trajectory conservation and native allocation overhead remain outside the tested scope.
 
 ## T6 — Nonlinear mathematics and compositions
+
+- [ ] Qualify materialized FP32 attention with stable interval-masked softmax, pitched operands, empty rows and independent probability/output references.
 
 - [ ] Stable masked attention, positional rotations, normalization and gated contractions with explicit accumulation, empty-row and mask semantics. Compare tiled/fused execution against a separately materialized reference; avoid compulsory quadratic intermediate storage.
 - [ ] Analytic derivative and Jacobian-action composition, resident nonlinear least-squares/optimization step and representative special-function recurrence with specified range and accuracy. Keep solver policies above primitive arithmetic; general automatic differentiation lowering belongs to later compiler work.

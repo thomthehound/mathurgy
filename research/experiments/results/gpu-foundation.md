@@ -1033,3 +1033,11 @@ reporting, and the evidence parser rejects cross-backend labels.
 The original timing and numerical results remain valid; the actual
 Vulkan memory-type indices in those measurements are not established.
 No placement-specific causal inference is drawn from them.
+
+The single-process corrective placement run passed all five stages
+and 108 measured samples, with empty error logs and independently
+recomputed medians. All Vulkan staged and direct samples report
+type 3 (host-visible, coherent, cached, not device-local); D3D12
+reports readback and write-back respectively. This establishes
+placement for the corrective run only. It is not a replacement
+five-process timing campaign.
