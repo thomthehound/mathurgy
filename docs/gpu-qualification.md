@@ -1104,3 +1104,14 @@ and its dependencies. The complete context is the established
 positive control. All 36 probes and six intervention records
 are retained; initial slow baselines must be observed before
 inferring recovery.
+
+The spatial-recovery-queues suite compares three normal-priority
+D3D12 queue types without submission or allocation. Each intervention
+creates and destroys its own native device and, except for the bare-device
+control, one queue. The nine cycles use device, compute, direct, copy,
+device, copy, direct, compute, device. Each has five seconds of idle,
+three baseline probes and three post-intervention probes on the same
+Vulkan pipeline. Phases 2*i and 2*i+1 identify the before and after
+measurements. All 54 numerical probes and nine successful child processes
+are required. Compare only cycles with an observed slow baseline;
+qualification does not require a particular timing outcome.

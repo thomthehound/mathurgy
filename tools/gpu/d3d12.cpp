@@ -76,7 +76,8 @@ void spatial_context_prime(std::string_view mode,unsigned index) {
     check(D3D12CreateDevice(adapter.Get(),D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(&device)),"D3D12CreateDevice");
     if (mode=="device") return;
     D3D12_COMMAND_QUEUE_DESC queue_desc{};
-    queue_desc.Type=D3D12_COMMAND_LIST_TYPE_COMPUTE;
+    queue_desc.Type=mode=="queue-direct"?D3D12_COMMAND_LIST_TYPE_DIRECT:
+                    mode=="queue-copy"?D3D12_COMMAND_LIST_TYPE_COPY:D3D12_COMMAND_LIST_TYPE_COMPUTE;
     ComPtr<ID3D12CommandQueue> queue;
     check(device->CreateCommandQueue(&queue_desc,IID_PPV_ARGS(&queue)),"CreateCommandQueue");
 }
@@ -258,7 +259,8 @@ int main(int argc, char** argv) {
             if (freopen_s(&output,argv[4],"w",stdout)!=0)
                 throw std::runtime_error("cannot open spatial prime output");
             const std::string_view mode=argc==6?argv[5]:"sustained";
-            if (mode=="process" || mode=="factory" || mode=="adapter" || mode=="device" || mode=="queue") {
+            if (mode=="process" || mode=="factory" || mode=="adapter" || mode=="device" || mode=="queue" ||
+                mode=="queue-direct" || mode=="queue-copy") {
                 spatial_context_prime(mode,adapter_index(argv[3]));
             } else {
                 d3d12::device device(adapter_index(argv[3]));

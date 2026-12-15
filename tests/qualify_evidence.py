@@ -484,3 +484,7 @@ if minimal_recovery_cases != {("spatial_recovery_minimal_probe",192,256,16,phase
 context_recovery_cases = foundation_cases("spatial-recovery-context")
 if context_recovery_cases != {("spatial_recovery_context_probe",192,256,16,phase) for phase in range(12)}:
     raise AssertionError("context spatial recovery benchmark matrix mismatch")
+
+queue_recovery_cases = foundation_cases("spatial-recovery-queues")
+if queue_recovery_cases != {("spatial_recovery_queues_probe",192,256,16,phase) for phase in range(18)}:
+    raise AssertionError("queue spatial recovery benchmark matrix mismatch")
