@@ -62,7 +62,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Measure matched block CSR, dense and scalar CSR resident contraction, coefficient refresh, topology preparation and storage.
 - [x] Qualify grouped and depthwise spatial cross-correlation with explicit window geometry and pitched channels.
 - [x] Qualify packed signed INT8 spatial contraction and exact fixed-point requantization with rounding and saturation.
-- [ ] Qualify local-halo FP32 spatial contraction and fused INT8 contraction/requantization.
+- [x] Qualify local-halo FP32 spatial contraction and fused INT8 contraction/requantization.
+- [ ] Measure direct, local halo, explicit global halo and separate/fused integer epilogues with exact results.
 
 - [ ] Establish only the multidimensional view, pitch, indexing, boundary and halo contracts required by field and transform workloads. Represent logical extents separately from allocation and storage layout.
 - [ ] Resident local stencils, periodic and explicit nonperiodic boundary conditions, separable basis actions, grouped/depthwise spatial contractions and quantized spatial contraction with stated accumulator, rounding and saturation behavior.

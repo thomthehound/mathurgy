@@ -305,6 +305,10 @@ nd_fourier_cases = foundation_cases("nd-fourier")
 if len(nd_fourier_cases) != 200 or nd_fourier_cases & (fourier_cases | real_fourier_cases | foundation_cases("campaign")):
     raise AssertionError("multidimensional Fourier benchmark matrix mismatch")
 
+spatial_cases = foundation_cases("spatial")
+if len(spatial_cases) != 108 or spatial_cases & foundation_cases("campaign"):
+    raise AssertionError("spatial benchmark matrix mismatch")
+
 block_sparse_cases = foundation_cases("block-sparse")
 if len(block_sparse_cases) != 64 or block_sparse_cases & foundation_cases("campaign"):
     raise AssertionError("block sparse benchmark matrix mismatch")

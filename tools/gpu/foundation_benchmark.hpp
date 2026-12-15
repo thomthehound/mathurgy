@@ -9,6 +9,7 @@
 #include <complex>
 #include <mathurgy/gpu/csr.hpp>
 #include <mathurgy/gpu/block_csr.hpp>
+#include <mathurgy/gpu/spatial.hpp>
 #include <mathurgy/gpu/sliced_csr.hpp>
 #include <mathurgy/gpu/reduction.hpp>
 #include <mathurgy/gpu/sort.hpp>
@@ -585,6 +586,118 @@ void benchmark_periodic_poisson(Device& device,const std::filesystem::path& shad
                 foundation_samples(device,"periodic_poisson",grid.nz,grid.ny,grid.nx,
                     4*grid.batches+schedule,prepare,record,verify);
             });
+    }
+}
+
+// Match output semantics across boundary and quantization schedules.
+// Resident coefficient/input preparation and allocation are outside timing.
+template<class Device>
+void benchmark_spatial(Device& device,const std::filesystem::path& shaders) {
+    using gpu::memory;
+    using enum field_boundary;
+    auto direct=device.create_pipeline(gpu::kernel::spatial_contract,shaders);
+    auto tiled=device.create_pipeline(gpu::kernel::spatial_contract_tiled,shaders);
+    auto halo=device.create_pipeline(gpu::kernel::materialize_halo,shaders);
+    auto integer=device.create_pipeline(gpu::kernel::spatial_contract_i8,shaders);
+    auto quant=device.create_pipeline(gpu::kernel::requantize_i8,shaders);
+    auto fused=device.create_pipeline(gpu::kernel::spatial_contract_requantize_i8,shaders);
+    auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
+    constexpr unsigned channels=16;
+    constexpr std::uint32_t multiplier=3,shift=6;
+    const auto pack=[](const std::vector<float>& codes) {
+        std::vector<std::uint32_t> words((codes.size()+3)/4);
+        for (std::size_t i=0;i<codes.size();++i)
+            words[i/4]|=(static_cast<std::uint32_t>(static_cast<int>(codes[i]))&255u)<<(8*(i%4));
+        return words;
+    };
+    for (auto shape:{std::array{63u,47u},std::array{256u,192u}}) {
+        const auto [nx,ny]=shape;
+        const field_layout a{{nx,ny,channels},nx,std::size_t(nx)*ny};
+        const field_layout h{{nx+2,ny+2,channels},nx+2,std::size_t(nx+2)*(ny+2)};
+        const unsigned words=(nx+3)/4;
+        const field_layout packed{{words,ny,channels},words,std::size_t(words)*ny};
+        std::vector<float> source(a.span_size());
+        for (std::size_t i=0;i<source.size();++i)
+            source[i]=static_cast<float>(int((i*37+i/17)%63)-31);
+        auto df=foundation_upload(device,source);
+        auto di=foundation_upload(device,pack(source));
+        auto out=gpu::allocate<float>(device,a.span_size(),memory::device);
+        auto dh=gpu::allocate<float>(device,h.span_size(),memory::device);
+        auto accum=gpu::allocate<std::int32_t>(device,a.span_size(),memory::device);
+        auto narrow=gpu::allocate<std::uint32_t>(device,packed.span_size(),memory::device);
+        const auto src=gpu::field(df.view(),a),dst=gpu::field(out.view(),a),hv=gpu::field(dh.view(),h);
+        const auto ai=gpu::field(accum.view(),a);
+        const auto qi=gpu::field(narrow.view(),packed);
+        for (unsigned groups:{1u,4u,16u}) {
+            const unsigned local=channels/groups,inner=local*9;
+            const row_major_layout wl{channels,inner};
+            std::vector<float> weights(wl.span_size());
+            for (std::size_t i=0;i<weights.size();++i)
+                weights[i]=static_cast<float>(int((i*13+i/7)%17)-8);
+            auto wf=foundation_upload(device,weights);
+            auto wi=foundation_upload(device,pack(weights));
+            for (unsigned boundary:{0u,1u}) {
+                const std::array edges{boundary?periodic:zero,boundary?periodic:zero};
+                const gpu::spatial_window window{{3,3},{1,1},{1,1},{1,1},edges,groups};
+                const gpu::spatial_window interior{{3,3},{1,1},{1,1},{0,0},{zero,zero},groups};
+                const unsigned variant=groups*2+boundary;
+                const auto sample=[&](int x,int y,unsigned c) -> int {
+                    const int w=static_cast<int>(nx),hh=static_cast<int>(ny);
+                    if (boundary) { x=(x+w)%w; y=(y+hh)%hh; }
+                    if (x<0 || y<0 || x>=w || y>=hh) return 0;
+                    return static_cast<int>(source[c*a.plane_stride+std::size_t(y)*nx+std::size_t(x)]);
+                };
+                std::vector<float> expected_halo(h.span_size()),expected(a.span_size());
+                std::vector<std::int32_t> exact(a.span_size());
+                std::vector<std::uint32_t> expected_quant(packed.span_size());
+                for (unsigned c=0;c<channels;++c) for (unsigned y=0;y<ny+2;++y)
+                    for (unsigned x=0;x<nx+2;++x)
+                        expected_halo[c*h.plane_stride+std::size_t(y)*h.row_stride+x]=
+                            static_cast<float>(sample(int(x)-1,int(y)-1,c));
+                for (unsigned c=0;c<channels;++c) for (unsigned y=0;y<ny;++y)
+                    for (unsigned x=0;x<nx;++x) {
+                        std::int64_t sum=0;
+                        for (unsigned i=0;i<local;++i) for (unsigned j=0;j<3;++j)
+                            for (unsigned k=0;k<3;++k)
+                                sum+=std::int64_t(sample(int(x)+int(k)-1,int(y)+int(j)-1,
+                                    (c/local)*local+i))*static_cast<int>(weights[c*inner+(i*3+j)*3+k]);
+                        const auto p=c*a.plane_stride+std::size_t(y)*nx+x;
+                        exact[p]=static_cast<std::int32_t>(sum);
+                        expected[p]=static_cast<float>(sum);
+                        const auto product=sum*multiplier;
+                        const std::int64_t divisor=std::int64_t(1)<<shift;
+                        auto q=product/divisor;
+                        const auto r=std::abs(product%divisor);
+                        if (2*r>divisor || (2*r==divisor && q%2!=0)) q+=product<0?-1:1;
+                        const auto code=static_cast<std::uint32_t>(std::clamp(q,std::int64_t(-128),std::int64_t(127)))&255u;
+                        expected_quant[c*packed.plane_stride+std::size_t(y)*words+x/4]|=code<<(8*(x%4));
+                    }
+                const auto materialize=[&] { gpu::materialize_halo(device,halo,src,hv,{1,1},edges); };
+                foundation_exact(device,fill,"spatial_halo",ny,nx,channels,variant,dh,expected_halo,materialize);
+                const auto record_direct=[&] { gpu::spatial_contract(device,direct,src,wf.matrix(wl),dst,window); };
+                const auto record_tiled=[&] { gpu::spatial_contract_tiled(device,tiled,src,wf.matrix(wl),dst,window); };
+                const auto record_prepared=[&] { gpu::spatial_contract(device,direct,hv,wf.matrix(wl),dst,interior); };
+                foundation_exact(device,fill,"spatial_direct",ny,nx,channels,variant,out,expected,record_direct);
+                foundation_exact(device,fill,"spatial_tiled",ny,nx,channels,variant,out,expected,record_tiled);
+                foundation_exact(device,fill,"spatial_prepared",ny,nx,channels,variant,out,expected,record_prepared);
+                foundation_exact(device,fill,"spatial_materialized",ny,nx,channels,variant,out,expected,[&] {
+                    materialize(); record_prepared();
+                });
+                const auto record_integer=[&] {
+                    gpu::spatial_contract_i8(device,integer,di.view(),a,wi.view(),wl,ai,window);
+                };
+                foundation_exact(device,fill,"spatial_i32",ny,nx,channels,variant,accum,exact,record_integer);
+                const auto record_quant=[&] { gpu::requantize_i8(device,quant,ai,qi,multiplier,shift,0); };
+                foundation_exact(device,fill,"spatial_quantize",ny,nx,channels,variant,narrow,expected_quant,record_quant);
+                foundation_exact(device,fill,"spatial_quantized",ny,nx,channels,variant,narrow,expected_quant,[&] {
+                    record_integer(); record_quant();
+                });
+                foundation_exact(device,fill,"spatial_fused",ny,nx,channels,variant,narrow,expected_quant,[&] {
+                    gpu::spatial_contract_requantize_i8(device,fused,di.view(),a,wi.view(),wl,qi,nx,
+                        window,multiplier,shift,0);
+                });
+            }
+        }
     }
 }
 
@@ -1899,7 +2012,7 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
 }
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,26> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse",
+    constexpr std::array<std::string_view,27> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
         "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
@@ -1918,6 +2031,8 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         benchmark_field_poisson(device,shaders);
     } else if (suite == "block-sparse") {
         benchmark_block_sparse(device,shaders);
+    } else if (suite == "spatial") {
+        benchmark_spatial(device,shaders);
     } else if (suite == "complex") {
         benchmark_complex(device,shaders);
     } else if (suite == "campaign") {

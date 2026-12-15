@@ -31,14 +31,7 @@ int unpack_byte(uint word,uint index)
 #endif
 };
 
-bool sample_coordinate(inout int p,uint extent,uint wrap)
-{
-    if (p>=0 && p<int(extent)) return true;
-    if (wrap==0) return false;
-    p%=int(extent);
-    if (p<0) p+=int(extent);
-    return true;
-}
+#include "spatial_boundary.slangh"
 
 #ifdef MATHURGY_SPATIAL_TILED
 groupshared float halo[6][34];

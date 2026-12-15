@@ -33,10 +33,11 @@ void record_spatial_contract(Device& device,Pipeline& pipeline,
     for (unsigned d=0;d<2;++d) {
         if (!window.taps[d] || !window.stride[d] || !window.dilation[d] ||
             window.taps[d]>UINT32_MAX/inner || window.origin[d]>INT32_MAX ||
-            a.extent[d]>INT32_MAX || b.extent[d]>INT32_MAX)
+            a.extent[d]>INT32_MAX || (d==0?ox:oy)>INT32_MAX)
             throw std::invalid_argument("invalid spatial window");
         inner*=window.taps[d];
-        const auto last=b.extent[d]?b.extent[d]-1:0;
+        const auto extent=d==0?ox:oy;
+        const auto last=extent?extent-1:0;
         if (std::uint64_t(last)*window.stride[d]>INT32_MAX ||
             std::uint64_t(window.taps[d]-1)*window.dilation[d]>INT32_MAX ||
             std::uint64_t(last)*window.stride[d]+
@@ -100,6 +101,45 @@ void spatial_contract_i8(Device& device,Pipeline& pipeline,
     detail::record_spatial_contract<true>(device,pipeline,input_layout,weight_layout,output.layout(),
         input.subview(0,a/4+std::size_t(a%4!=0)).bytes(),
         weights.subview(0,w/4+std::size_t(w%4!=0)).bytes(),output.bytes(),window,output.layout().extent[0]);
+}
+
+// Materialize a planar exterior-sampled region. Output coordinate (x,y)
+// samples input (x-origin.x,y-origin.y); channels are unchanged.
+// The caller owns the distinct destination and controls its lifetime.
+template<class Device,class Pipeline,class Buffer>
+void materialize_halo(Device& device,Pipeline& pipeline,
+                      field_view<float,Buffer> input,field_view<float,Buffer> output,
+                      std::array<std::uint32_t,2> origin,
+                      std::array<field_boundary,2> boundary) {
+    const auto a=input.layout(),b=output.layout();
+    const auto [ix,iy,ic]=a.extent;
+    const auto [ox,oy,oc]=b.extent;
+    if (!ix || !iy || oc!=ic || ix>INT32_MAX || iy>INT32_MAX ||
+        origin[0]>INT32_MAX || origin[1]>INT32_MAX)
+        throw std::invalid_argument("invalid halo extent or origin");
+    std::uint32_t mask=0;
+    for (unsigned d=0;d<2;++d) {
+        if (boundary[d]==field_boundary::periodic) mask|=1u<<d;
+        else if (boundary[d]!=field_boundary::zero)
+            throw std::invalid_argument("invalid halo boundary");
+    }
+    if (!ox || !oy || !oc) return;
+    if (ox>65535u*32 || oy>65535u*4 || oc>65535u ||
+        a.row_stride>UINT32_MAX || a.plane_stride>UINT32_MAX ||
+        b.row_stride>UINT32_MAX || b.plane_stride>UINT32_MAX ||
+        a.span_size()>UINT32_MAX || b.span_size()>UINT32_MAX)
+        throw std::length_error("halo exceeds shader index or dispatch range");
+    if (input.bytes().allocation_ptr()==output.bytes().allocation_ptr())
+        throw std::invalid_argument("halo allocations must be distinct");
+    const buffer_range<Buffer> reads[]{input.bytes()},writes[]{output.bytes()};
+    device.dispatch(pipeline,{static_cast<std::uint32_t>((ox-1)/32+1),
+                              static_cast<std::uint32_t>((oy-1)/4+1),
+                              static_cast<std::uint32_t>(oc)},reads,writes,
+        {static_cast<std::uint32_t>(ix),static_cast<std::uint32_t>(iy),
+         static_cast<std::uint32_t>(ox),static_cast<std::uint32_t>(oy),
+         static_cast<std::uint32_t>(a.row_stride),static_cast<std::uint32_t>(a.plane_stride),
+         static_cast<std::uint32_t>(b.row_stride),static_cast<std::uint32_t>(b.plane_stride),
+         origin[0],origin[1],mask,0});
 }
 
 // Stage a 3x3 window's local halo per input channel.
