@@ -263,6 +263,100 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
         std::cout << "Indexed FP32 extrema: signed zeros, subnormals, infinities, empty identities and tiled incidence passed\n";
         std::cout << "Indexed FP32 arguments: source ties, infinity identities, cross-tile winners and guards passed\n";
     }
+    // Pitched vector rows reuse incidence across independent coefficient updates.
+    {
+        auto vector_gather=device.create_pipeline(gpu::kernel::indexed_vector_fp32,shaders);
+        auto vector_finish=device.create_pipeline(gpu::kernel::indexed_vector_finish_fp32,shaders);
+        struct shape { unsigned n, destinations, cols, pattern; };
+        for (auto [n,rows,cols,pattern]:{
+            shape{0,7,3,0}, shape{1,7,1,0}, shape{3073,7,3,0},
+            shape{4097,257,17,2}, shape{257,257,96,1},
+            shape{66560,65535,3,4}}) {
+            std::vector<std::uint32_t> keys(n),offsets(rows+1),incidence(n);
+            for (unsigned i=0;i<n;++i) {
+                const auto mixed=(i*0x9e3779b9u)^(i>>7);
+                keys[i]=pattern==0?0u:pattern==1?mixed%rows:
+                    pattern==2?(i%8?0u:mixed%rows):1u+(i-1026)%(rows-1);
+                if (pattern==4 && i<1026) keys[i]=0;
+            }
+            gpu::prepare_indexed(keys,offsets,incidence);
+            if (n>1 && offsets[1]>1) incidence[1]=incidence[0];
+            std::vector<std::uint32_t> tiles(gpu::indexed_tile_count(offsets)+1),dt(offsets.size());
+            gpu::prepare_indexed_tiles(offsets,tiles,dt);
+            if (pattern==4 && tiles.size()!=65537)
+                throw std::runtime_error("indexed vector tile grid extent mismatch");
+            auto ids=upload(incidence),off=upload(offsets),to=upload(tiles),dest=upload(dt);
+            const auto start=std::max<std::size_t>(1,device.storage_alignment()/sizeof(float));
+            const row_major_layout a{n,cols,cols+3}, b{rows,cols,cols+5},
+                p{tiles.size()-1,cols,cols+1};
+            constexpr float guard=-12345.f;
+            std::vector<float> input(start+a.span_size()+3,guard),seed(start+b.span_size()+3,guard),
+                actual(seed.size()),partial_seed(start+p.span_size()+3,guard),partial_actual(partial_seed.size());
+            auto values=upload(input),initial=upload(seed),partial_initial=upload(partial_seed);
+            auto output=gpu::allocate<float>(device,seed.size(),memory::device);
+            auto read=gpu::allocate<float>(device,seed.size(),memory::readback);
+            auto partial=gpu::allocate<float>(device,partial_seed.size(),memory::device);
+            auto partial_read=gpu::allocate<float>(device,partial_seed.size(),memory::readback);
+            auto av=values.matrix(a,start), bv=output.matrix(b,start), pv=partial.matrix(p,start);
+            for (unsigned pass=0;pass<2;++pass) {
+                for (unsigned i=0;i<n;++i)
+                    for (unsigned c=0;c<cols;++c) {
+                        const auto v=int((i*13u+c*7u+pass*5u)%31u)-15;
+                        input[start+i*a.row_stride+c]=pass?float(v)/13.f:float(v)/8.f;
+                    }
+                auto update=upload(input);
+                std::vector<double> expected(std::size_t(rows)*cols),magnitude(expected.size());
+                for (unsigned r=0;r<rows;++r)
+                    for (auto j=offsets[r];j<offsets[r+1];++j)
+                        for (unsigned c=0;c<cols;++c) {
+                            const auto v=double(input[start+incidence[j]*a.row_stride+c]);
+                            expected[r*cols+c]+=v;
+                            magnitude[r*cols+c]+=std::abs(v);
+                        }
+                for (bool tiled:{false,true}) {
+                    device.begin();
+                    gpu::copy(device,update.view(),values.view());
+                    gpu::copy(device,initial.view(),output.view());
+                    if (tiled) {
+                        gpu::copy(device,partial_initial.view(),partial.view());
+                        gpu::indexed_vector_sum_tiled(device,vector_gather,vector_finish,fill,av,ids.view(),
+                            to.view(),dest.view(),pv,bv);
+                        gpu::copy(device,partial.view(),partial_read.view());
+                    } else gpu::indexed_vector_sum(device,vector_gather,fill,av,off.view(),ids.view(),bv);
+                    gpu::copy(device,output.view(),read.view()); device.submit(); read.read(actual);
+                    if (tiled) partial_read.read(partial_actual);
+                    double max_error=0, max_fraction=0;
+                    for (unsigned r=0;r<rows;++r) {
+                        const auto terms=offsets[r+1]-offsets[r], tile_count=dt[r+1]-dt[r];
+                        const auto depth=tiled?(std::min(terms,gpu::indexed_tile_width)+31)/32+5+
+                            (tile_count+31)/32+5:(terms+31)/32+5;
+                        for (unsigned c=0;c<cols;++c) {
+                            const auto i=r*cols+c;
+                            const auto error=std::abs(double(actual[start+r*b.row_stride+c])-expected[i]);
+                            const auto bound=fp32_reduction_bound(depth,terms,magnitude[i]);
+                            if (!std::isfinite(error) || error>(pass?bound:0.0))
+                                throw std::runtime_error("indexed vector sum mismatch");
+                            max_error=std::max(max_error,error);
+                            if (bound>0) max_fraction=std::max(max_fraction,error/bound);
+                        }
+                    }
+                    const auto check_guards=[&](const auto& data,row_major_layout layout) {
+                        for (std::size_t i=0;i<data.size();++i)
+                            if ((i<start || i>=start+layout.span_size() ||
+                                 (i-start)%layout.row_stride>=layout.cols) && data[i]!=guard)
+                                throw std::runtime_error("indexed vector sum guard mismatch");
+                    };
+                    check_guards(actual,b);
+                    if (tiled) check_guards(partial_actual,p);
+                    std::cout << "Indexed FP32 vector sum: " << n << " entries, " << rows
+                              << " destinations, width " << cols << ", "
+                              << (tiled?"tiled":"direct") << ", " << (pass?"bounded":"exact")
+                              << ", maximum absolute error " << max_error
+                              << ", maximum bound fraction " << max_fraction << '\n';
+                }
+            }
+        }
+    }
     // One long list plus singleton destinations crosses the native X-grid
     // limit. A repeated source index contributes once per incidence entry.
     {

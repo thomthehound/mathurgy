@@ -240,4 +240,63 @@ void indexed_arg_reduce_tiled(Device& device, Pipeline& gather, Pipeline& finish
     device.dispatch(finish,{count},reads,writes,{static_cast<std::uint32_t>(op),count,count,0});
 }
 
+// Componentwise FP32 sum of pitched rows over prepared incidence. Each
+// occurrence contributes once. Finite normal/zero arithmetic, no overflow
+// or nonzero subnormal intermediates. Empty rows overwrite with +0.
+// The producer owns topology invariants; writable views are disjoint.
+// Each component uses 32 strided lane sums followed by a fixed radix-2 tree.
+template<class Device, class Pipeline, class Buffer>
+void indexed_vector_sum(Device& device, Pipeline& gather, Pipeline& fill,
+                        matrix_view<float,Buffer> values,
+                        buffer_view<std::uint32_t,Buffer> offsets,
+                        buffer_view<std::uint32_t,Buffer> incidence,
+                        matrix_view<float,Buffer> output) {
+    const auto a=values.layout(), b=output.layout();
+    if (a.cols!=b.cols || b.cols>65535u*4 || b.rows>65535u*256 ||
+        a.rows>65535u*256 || offsets.size()!=b.rows+1 ||
+        incidence.size()>65535u*256 || (incidence.size() && (!a.rows || !b.rows)))
+        throw std::invalid_argument("invalid indexed vector sum extent");
+    validate_matrix_indexing(values); validate_matrix_indexing(output);
+    if (!b.rows || !b.cols) return;
+    if (!incidence.size()) {
+        fill32(device,fill,output,0.f);
+        return;
+    }
+    const auto rows=static_cast<std::uint32_t>(b.rows);
+    const auto columns=static_cast<std::uint32_t>((b.cols+3)/4);
+    const groups grid=rows<=65535u ? groups{rows,columns} : groups{256,columns,(rows+255)/256};
+    const buffer_range<Buffer> reads[]{values.bytes(),offsets.bytes(),incidence.bytes()}, writes[]{output.bytes()};
+    device.dispatch(gather,grid,reads,writes,{rows,static_cast<std::uint32_t>(b.cols),
+        static_cast<std::uint32_t>(a.row_stride),static_cast<std::uint32_t>(b.row_stride)});
+}
+
+// One caller-owned partial row per incidence tile. Both passes use the
+// componentwise sum tree; rounding may differ from the direct schedule.
+template<class Device, class Pipeline, class Buffer>
+void indexed_vector_sum_tiled(Device& device, Pipeline& gather, Pipeline& finish, Pipeline& fill,
+                              matrix_view<float,Buffer> values,
+                              buffer_view<std::uint32_t,Buffer> incidence,
+                              buffer_view<std::uint32_t,Buffer> tile_offsets,
+                              buffer_view<std::uint32_t,Buffer> destination_tiles,
+                              matrix_view<float,Buffer> partial,
+                              matrix_view<float,Buffer> output) {
+    const auto a=values.layout(), p=partial.layout(), b=output.layout();
+    if (a.cols!=b.cols || p.cols!=b.cols || b.cols>65535u*4 || b.rows>65535 ||
+        destination_tiles.size()!=b.rows+1 || tile_offsets.size()!=p.rows+1 ||
+        (bool(p.rows)!=bool(incidence.size())) || (p.rows && !b.rows))
+        throw std::invalid_argument("invalid indexed vector tile extent");
+    validate_matrix_indexing(output);
+    indexed_vector_sum(device,gather,fill,values,tile_offsets,incidence,partial);
+    if (!b.rows || !b.cols) return;
+    if (!p.rows) {
+        fill32(device,fill,output,0.f);
+        return;
+    }
+    const auto rows=static_cast<std::uint32_t>(b.rows);
+    const buffer_range<Buffer> reads[]{partial.bytes(),destination_tiles.bytes()}, writes[]{output.bytes()};
+    device.dispatch(finish,{rows,static_cast<std::uint32_t>((b.cols+3)/4)},reads,writes,
+        {rows,static_cast<std::uint32_t>(b.cols),static_cast<std::uint32_t>(p.row_stride),
+         static_cast<std::uint32_t>(b.row_stride)});
+}
+
 }
