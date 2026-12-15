@@ -47,6 +47,10 @@
 #include "integer_matrix_cases.hpp"
 #include "wide_matrix_cases.hpp"
 #include "packed_matrix_cases.hpp"
+#ifdef _WIN32
+#include <process.h>
+#include <fstream>
+#endif
 
 int main(int argc, char** argv) {
     const auto host_placement=[](const mathurgy::vk::buffer& b,bool) { return std::string("vk:")+std::to_string(b.memory_type_index()); };
@@ -256,6 +260,37 @@ int main(int argc, char** argv) {
             benchmark_sparse_lifecycle(device);
             return 0;
         }
+#ifdef _WIN32
+        if (argc == 5 && std::string_view(argv[1]) == "--bench-spatial-recovery") {
+            const std::filesystem::path shaders(argv[2]), evidence(argv[4]);
+            const auto executable=std::filesystem::absolute(argv[0]).parent_path()/"mathurgy-qualify-d3d12.exe";
+            // The CRT passes a quoted command line to the child.
+            const auto quote=[](const std::filesystem::path& path) { return L"\""+path.wstring()+L"\""; };
+            const auto exe=quote(executable), shader_arg=quote(std::filesystem::absolute(shaders));
+            const auto adapter=std::to_wstring(adapter_index(argv[3]));
+            std::ofstream events(evidence/"interventions.csv");
+            events.exceptions(std::ios::failbit|std::ios::badbit);
+            events << "cycle,wall_ms\n";
+            const auto prime=[&](unsigned cycle) {
+                const auto start=std::chrono::steady_clock::now();
+                for (unsigned i=0;i<2;++i) {
+                    const auto log=quote(evidence/("d3d12-prime-"+std::to_string(cycle*2+i+1)+".stdout.log"));
+                    const wchar_t* args[]{exe.c_str(),L"--bench-spatial-prime",shader_arg.c_str(),
+                                          adapter.c_str(),log.c_str(),nullptr};
+                    if (_wspawnv(_P_WAIT,executable.c_str(),args)!=0)
+                        throw std::runtime_error("D3D12 spatial intervention failed");
+                }
+                const auto duration=std::chrono::steady_clock::now()-start;
+                events << cycle << ',' << std::chrono::duration<double,std::milli>(duration).count() << std::endl;
+                return duration;
+            };
+            vk::device device(adapter_index(argv[3]));
+            std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
+                      << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
+            benchmark_spatial(device,shaders,"spatial-recovery",prime);
+            return 0;
+        }
+#endif
         if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--bench-foundation") {
             const std::string_view suite=argc==5?argv[4]:"all";
             vk::device device(adapter_index(argv[3]),1,vk::matrix_arithmetic::none,{false,suite=="precision"});

@@ -44,6 +44,7 @@
 #include "attention_cases.hpp"
 #include "nonlinear_cases.hpp"
 #include "energy_cases.hpp"
+#include <cstdio>
 
 int main(int argc, char** argv) {
     const auto host_placement=[](const mathurgy::d3d12::buffer&,bool direct) { return std::string(direct?"d3d12:write_back":"d3d12:readback"); };
@@ -214,6 +215,16 @@ int main(int argc, char** argv) {
         if (argc == 4 && std::string_view(argv[1]) == "--bench-sparse-lifecycle") {
             d3d12::device device(adapter_index(argv[3]));
             benchmark_sparse_lifecycle(device);
+            return 0;
+        }
+        if (argc == 5 && std::string_view(argv[1]) == "--bench-spatial-prime") {
+            FILE* output=nullptr;
+            if (freopen_s(&output,argv[4],"w",stdout)!=0)
+                throw std::runtime_error("cannot open spatial prime output");
+            d3d12::device device(adapter_index(argv[3]));
+            benchmark_foundation(device,argv[2],"spatial-regime");
+            std::cout.flush();
+            if (!std::cout) throw std::runtime_error("spatial prime output failed");
             return 0;
         }
         if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--bench-foundation") {

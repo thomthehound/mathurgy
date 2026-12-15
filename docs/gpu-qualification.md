@@ -1013,3 +1013,27 @@ Unprimed sequences with the same revised initial setup provide
 the control. There is no assumption that priming establishes a
 particular device state; the measured initial probes determine
 whether a fast-to-slow transition can be observed.
+
+### Live-device cross-API recovery
+
+The Windows spatial-recovery suite preserves one Vulkan device,
+conventional pipeline, source, weights and destination throughout
+two interventions. Three individual exact-reference probes are
+recorded after five seconds of initial idle (phase 0). Each
+intervention executes two independent D3D12 spatial-regime
+processes while the Vulkan queue is idle. The same Vulkan
+pipeline is then measured immediately, after one second idle,
+after another five seconds idle, and after an additional idle
+interval equal to the measured duration of the intervention.
+These are phases 1–4 and 5–8 respectively. Each phase records
+three probes with no discarded warm-up samples. The preceding
+probe provides the baseline for each intervention or idle
+control. An already-fast baseline cannot establish recovery.
+
+The four D3D12 processes retain independently validated spatial
+timing files; intervention durations include process creation,
+fixture setup, execution and teardown. The Vulkan probe matrix
+and intervention records are qualified separately. The active
+Windows power scheme is captured without changing it. The
+suite requires --backend vk and --no-run-warmup; it is a
+diagnostic rather than a modification to normal execution.

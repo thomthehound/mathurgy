@@ -472,3 +472,7 @@ for kind,cases in (("direct",direct_transition),("tiled",tiled_transition)):
         raise AssertionError("spatial transition benchmark matrix mismatch")
 if (direct_transition & tiled_transition) != probes:
     raise AssertionError("spatial transition probe controls differ")
+
+recovery_cases = foundation_cases("spatial-recovery")
+if recovery_cases != {("spatial_recovery_probe",192,256,16,phase) for phase in range(9)}:
+    raise AssertionError("spatial recovery benchmark matrix mismatch")

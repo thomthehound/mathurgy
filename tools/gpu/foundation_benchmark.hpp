@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cmath>
 #include <iomanip>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <numeric>
@@ -703,7 +704,8 @@ void benchmark_periodic_poisson(Device& device,const std::filesystem::path& shad
 // Match output semantics across boundary and quantization schedules.
 // Resident coefficient/input preparation and allocation are outside timing.
 template<class Device>
-void benchmark_spatial(Device& device,const std::filesystem::path& shaders,std::string_view study) {
+void benchmark_spatial(Device& device,const std::filesystem::path& shaders,std::string_view study,
+                       const std::function<std::chrono::steady_clock::duration(unsigned)>& prime = {}) {
     const bool regime=study!="spatial";
     const bool transition=study=="spatial-transition-direct" || study=="spatial-transition-tiled";
     using gpu::memory;
@@ -793,6 +795,36 @@ void benchmark_spatial(Device& device,const std::filesystem::path& shaders,std::
                     const auto pre_dst=gpu::field(preceding.view(),a);
                     auto readback=gpu::allocate<float>(device,a.span_size(),memory::readback);
                     std::vector<float> actual(expected.size());
+                    if (study=="spatial-recovery") {
+                        if (!prime) throw std::invalid_argument("spatial recovery requires D3D12 intervention");
+                        const auto probe=[&](unsigned phase) {
+                            for (int sample=0;sample<3;++sample) {
+                                device.begin(); gpu::fill32(device,fill,out.view(),-12345.f); device.submit();
+                                foundation_sample(device,"spatial_recovery_probe",ny,nx,channels,phase,sample,[&] {
+                                    gpu::spatial_contract(device,direct,src,wf.matrix(wl),dst,window);
+                                },[&] {
+                                    device.begin(); gpu::copy(device,out.view(),readback.view());
+                                    device.submit(); readback.read(actual);
+                                    if (actual!=expected) throw std::runtime_error("spatial recovery reference mismatch");
+                                    return 0u;
+                                });
+                            }
+                        };
+                        std::this_thread::sleep_for(std::chrono::seconds(5));
+                        probe(0);
+                        for (unsigned cycle=0;cycle<2;++cycle) {
+                            const unsigned phase=1+4*cycle;
+                            const auto duration=prime(cycle);
+                            probe(phase);
+                            std::this_thread::sleep_for(std::chrono::seconds(1));
+                            probe(phase+1);
+                            std::this_thread::sleep_for(std::chrono::seconds(5));
+                            probe(phase+2);
+                            std::this_thread::sleep_for(duration);
+                            probe(phase+3);
+                        }
+                        return;
+                    }
                     if (transition) {
                         constexpr std::array depths{0u,1u,8u,32u,32u,32u,32u,32u,
                                                     32u,32u,32u,32u,32u,0u,0u,0u};
