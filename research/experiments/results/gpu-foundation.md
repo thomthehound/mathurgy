@@ -2011,3 +2011,42 @@ measurements do not isolate cache residency, execution
 occupancy or memory clock. Compare adapter memory telemetry
 and a fixed-traffic arithmetic-intensity sweep; keep the
 workload schedules identical within each comparison.
+
+### Adapter memory and power telemetry
+
+Matched 30-second spatial traces contain 5075 unprimed
+and 8601 pulse-on eight-dispatch batches (109408 verified
+dispatches). Both sequences are contiguous with ordered
+host timestamps and complete telemetry coverage.
+
+| Measurement | Off | 150/450 ms pulse |
+| --- | ---: | ---: |
+| Median GPU interval per dispatch (us) | 537.535 | 256.775 |
+| GPU p99 (us/dispatch) | 620.461 | 257.460 |
+| Fast batches (<300 us/dispatch) | 0/5075 | 8601/8601 |
+| Complete verified dispatches/s | 1353.12 | 2293.44 |
+| Telemetry samples inside workload | 941 | 942 |
+| Mean engine frequency (GHz) | 2.827437 | 2.828934 |
+| Mean memory frequency (MHz) | 980.892 | 997.734 |
+| Mean relative power (%) | 4.5726 | 6.7877 |
+| Mean temperature (C) | 48.548 | 49.902 |
+
+Engine-frequency medians are 2.900 GHz in both runs. Memory
+frequency medians are 983 and 1000 MHz. The reported power
+increases 48.4% while GPU execution throughput increases
+2.093 times. Relative power is not watts, and its increase
+may be a consequence of higher execution throughput rather
+than its cause. Voltage and memory-transfer fields are zero
+throughout. The power-state override field is one (powered
+on) throughout, not a performance-level identifier.
+
+Complete throughput is lower in both runs than in the prior
+engine-only telemetry campaign; the cause of that difference
+is not established. The GPU intervals reproduce both regimes.
+Neither reported frequency difference accounts for the GPU
+timing ratio. Unreported clock domains and execution resources
+remain unresolved. The runtime selects the first compute-capable
+Vulkan queue family; the observed workload is attributed to
+the 3D node. Compare explicitly selected compute-capable
+families with no external intervention before introducing
+additional arithmetic probes.

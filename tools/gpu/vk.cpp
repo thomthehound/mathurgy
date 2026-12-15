@@ -263,11 +263,13 @@ int main(int argc, char** argv) {
             return 0;
         }
 #ifdef _WIN32
-        if (argc == 5 && std::string_view(argv[1]) == "--bench-spatial-timeline") {
+        if ((argc == 5 || argc == 6) && std::string_view(argv[1]) == "--bench-spatial-timeline") {
             std::ofstream timeline;
             timeline.exceptions(std::ios::failbit|std::ios::badbit);
             timeline.open(argv[4]);
-            vk::device device(adapter_index(argv[3]));
+            const auto family = argc == 6 ? std::optional<unsigned>{adapter_index(argv[5])} : std::nullopt;
+            vk::device device(adapter_index(argv[3]), 1, vk::matrix_arithmetic::none, {},
+                              vk::shader_memory::ordinary, family);
             benchmark_spatial(device,argv[2],"spatial-timeline",{},{},{},&timeline);
             timeline.close();
             return 0;

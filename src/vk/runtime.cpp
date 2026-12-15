@@ -330,7 +330,7 @@ struct device::implementation {
     }
 
     void initialize(unsigned index, unsigned in_flight, matrix_arithmetic matrix, wide_arithmetic requested,
-                    shader_memory memory_model) {
+                    shader_memory memory_model, std::optional<unsigned> queue_family) {
         wide = requested;
         cooperative = matrix != matrix_arithmetic::none;
         if (!in_flight) throw std::invalid_argument("invalid recording context count");
@@ -371,9 +371,18 @@ struct device::implementation {
         std::vector<VkQueueFamilyProperties> families(count);
         vkGetPhysicalDeviceQueueFamilyProperties(adapter, &count, families.data());
         uint32_t family = 0;
-        while (family < count && (!(families[family].queueFlags & VK_QUEUE_COMPUTE_BIT) ||
-                                  families[family].queueCount == 0)) ++family;
-        if (family == count) throw std::runtime_error("compute queue unavailable");
+        if (queue_family) {
+            family = *queue_family;
+            if (family >= count || !(families[family].queueFlags & VK_QUEUE_COMPUTE_BIT) ||
+                families[family].queueCount == 0)
+                throw std::invalid_argument("requested queue family does not support compute");
+        } else {
+            while (family < count && (!(families[family].queueFlags & VK_QUEUE_COMPUTE_BIT) ||
+                                      families[family].queueCount == 0)) ++family;
+            if (family == count) throw std::runtime_error("compute queue unavailable");
+        }
+        std::cout << "Vulkan queue family: " << family << ", flags " << families[family].queueFlags
+                  << ", timestamp bits " << families[family].timestampValidBits << '\n';
         timestamp_bits = families[family].timestampValidBits;
         timestamp_period = props.limits.timestampPeriod;
         const float priority = 1.f;
@@ -555,6 +564,18 @@ void report_capabilities(unsigned index) {
               << ", size control: " << features13.subgroupSizeControl
               << ", range: " << properties13.minSubgroupSize << "-" << properties13.maxSubgroupSize << '\n';
 
+    uint32_t family_count{};
+    vkGetPhysicalDeviceQueueFamilyProperties(adapter, &family_count, nullptr);
+    std::vector<VkQueueFamilyProperties> families(family_count);
+    vkGetPhysicalDeviceQueueFamilyProperties(adapter, &family_count, families.data());
+    for (uint32_t i = 0; i < family_count; ++i) {
+        const auto& family = families[i];
+        std::cout << "Queue family " << i << ", count " << family.queueCount
+                  << ", graphics " << bool(family.queueFlags & VK_QUEUE_GRAPHICS_BIT)
+                  << ", compute " << bool(family.queueFlags & VK_QUEUE_COMPUTE_BIT)
+                  << ", transfer " << bool(family.queueFlags & VK_QUEUE_TRANSFER_BIT)
+                  << ", timestamp bits " << family.timestampValidBits << '\n';
+    }
     VkPhysicalDeviceMemoryProperties memory{};
     vkGetPhysicalDeviceMemoryProperties(adapter, &memory);
     for (uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
@@ -617,9 +638,9 @@ void report_capabilities(unsigned index) {
 }
 
 device::device(unsigned adapter, unsigned in_flight, matrix_arithmetic matrix, wide_arithmetic wide,
-               shader_memory memory_model)
+               shader_memory memory_model, std::optional<unsigned> queue_family)
     : impl(std::make_unique<implementation>()) {
-    impl->initialize(adapter, in_flight, matrix, wide, memory_model);
+    impl->initialize(adapter, in_flight, matrix, wide, memory_model, queue_family);
 }
 device::~device() = default;
 

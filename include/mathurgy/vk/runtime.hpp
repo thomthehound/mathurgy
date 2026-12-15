@@ -71,7 +71,8 @@ public:
     static constexpr unsigned gemm_tile = gpu::specification(gpu::kernel::gemm).spirv_tile;
     explicit device(unsigned adapter, unsigned in_flight = 1,
                     matrix_arithmetic matrix = matrix_arithmetic::none, wide_arithmetic wide = {},
-                    shader_memory memory_model = shader_memory::ordinary);
+                    shader_memory memory_model = shader_memory::ordinary,
+                    std::optional<unsigned> queue_family = std::nullopt);
     ~device();
     device(const device&) = delete;
     device& operator=(const device&) = delete;
