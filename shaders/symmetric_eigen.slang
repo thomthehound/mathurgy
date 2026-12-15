@@ -20,10 +20,17 @@ float norm_squared(Element x) { return x*x; }
 #endif
 
 [[vk::binding(0, 0)]] StructuredBuffer<Element> source : register(t0);
+struct EigenStatus { uint converged, sweeps; float relative_offdiag; };
+#ifdef MATHURGY_METRIC_GATE
+[[vk::binding(1, 0)]] StructuredBuffer<uint> metric_status : register(t1);
+[[vk::binding(2, 0)]] RWStructuredBuffer<float> values : register(u0);
+[[vk::binding(3, 0)]] RWStructuredBuffer<Element> vectors : register(u1);
+[[vk::binding(4, 0)]] RWStructuredBuffer<EigenStatus> status : register(u2);
+#else
 [[vk::binding(1, 0)]] RWStructuredBuffer<float> values : register(u0);
 [[vk::binding(2, 0)]] RWStructuredBuffer<Element> vectors : register(u1);
-struct EigenStatus { uint converged, sweeps; float relative_offdiag; };
 [[vk::binding(3, 0)]] RWStructuredBuffer<EigenStatus> status : register(u2);
+#endif
 [[vk::push_constant]] cbuffer Parameters
 {
     uint n, input_pitch, value_pitch, vector_pitch;
@@ -71,6 +78,20 @@ void measure(uint lane,uint extent)
 void main(uint3 group : SV_GroupID,uint3 local : SV_GroupThreadID)
 {
     uint lane=local.x,extent=n+(n&1u),pairs=extent/2;
+#ifdef MATHURGY_METRIC_GATE
+    if (metric_status[group.x]!=0xffffffffu)
+    {
+        if (lane==0)
+        {
+            EigenStatus result;
+            result.converged=0;
+            result.sweeps=0;
+            result.relative_offdiag=asfloat(0x7f800000u);
+            status[group.x]=result;
+        }
+        return;
+    }
+#endif
     uint input_base=group.x*n*input_pitch;
     float magnitude=0.0;
     for (uint i=lane;i<extent*extent;i+=256)

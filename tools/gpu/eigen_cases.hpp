@@ -1,5 +1,6 @@
 #pragma once
 #include <mathurgy/gpu/eigen.hpp>
+#include "hermitian_metric_cases.hpp"
 #include <mathurgy/gpu/storage.hpp>
 #include <algorithm>
 #include <cmath>
@@ -191,6 +192,7 @@ template<class Device>
 void qualify_eigensystems(Device& device,const std::filesystem::path& shaders) {
     qualify_eigen<false>(device,shaders);
     qualify_eigen<true>(device,shaders);
+    qualify_generalized_eigen(device,shaders);
 }
 
 }
