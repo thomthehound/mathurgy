@@ -11,4 +11,10 @@ struct alignas(8) complex32 {
 };
 static_assert(sizeof(complex32) == 8 && offsetof(complex32, imag) == 4);
 
+struct alignas(16) complex64 {
+    double real, imag;
+    friend constexpr bool operator==(const complex64&, const complex64&) = default;
+};
+static_assert(sizeof(complex64) == 16 && offsetof(complex64, imag) == 8);
+
 }
