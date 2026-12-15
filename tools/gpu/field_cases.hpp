@@ -122,8 +122,17 @@ void qualify_field_cg(Device& device,const std::filesystem::path& shaders) {
             std::abs(std::sqrt(residual)-std::sqrt(double(observed_norm[0])))>2e-6*std::sqrt(rhs_sq))
             throw std::runtime_error("matrix-free CG true residual mismatch");
         if (test.limited) {
-            if (state.status!=iteration_status::running || state.iterations!=1 || !(error>1e-3))
+            // From x=0, the first CG iterate is (b^T b / b^T A b) b.
+            double curvature=0;
+            for (unsigned i=0;i<n;++i) curvature+=double(rhs[i])*apply(rhs,i);
+            const double alpha=rhs_sq/curvature;
+            double step_error=0;
+            for (unsigned i=0;i<n;++i)
+                step_error=(std::max)(step_error,std::abs(double(actual[i])-alpha*rhs[i]));
+            if (state.status!=iteration_status::running || state.iterations!=1 ||
+                !(error>1e-3) || !(step_error<=2e-6))
                 throw std::runtime_error("matrix-free CG budget mismatch");
+            std::cout << "Matrix-free CG one-step reference: maximum error " << step_error << '\n';
         } else {
             if (state.status!=iteration_status::residual_converged ||
                 !(state.residual_squared>=0 && state.residual_squared<=tolerance) ||
@@ -139,8 +148,12 @@ void qualify_field_cg(Device& device,const std::filesystem::path& shaders) {
                 after.residual_squared!=state.residual_squared)
                 throw std::runtime_error("matrix-free CG terminal state changed");
         }
-        std::cout << "Matrix-free CG: " << n << " cells, iterations " << state.iterations
-                  << ", true residual squared " << residual << ", maximum error " << error << '\n';
+        const auto kind=test.limited?"one-step budget":test.exact?"exact initial solution":
+                        test.modal?"three eigenmodes":"general manufactured solution";
+        std::cout << "Matrix-free CG (" << kind << "): " << n << " cells, iterations " << state.iterations
+                  << ", recursive relative residual " << std::sqrt(double(state.residual_squared)/rhs_sq)
+                  << ", true relative residual " << std::sqrt(residual/rhs_sq)
+                  << ", maximum solution error " << error << '\n';
     }
 }
 
@@ -193,7 +206,7 @@ void qualify_diffusion(Device& device,const std::filesystem::path& shaders) {
         gpu::copy(device,da.view(),ra.view()); gpu::copy(device,db.view(),rb.view());
         device.submit();
         auto observed=initial,other=seed; ra.read(observed); rb.read(other);
-        double observed_mass=0.,observed_energy=0.,error=0.;
+        double observed_mass=0.,observed_energy=0.,error=0.,euler_error=0.,temporal_error=0.;
         for (std::size_t z=0;z<nz;++z) for (std::size_t y=0;y<ny;++y)
             for (std::size_t x=0;x<nx;++x) {
                 const std::array<std::size_t,3> q{x,y,z};
@@ -211,6 +224,8 @@ void qualify_diffusion(Device& device,const std::filesystem::path& shaders) {
                     throw std::runtime_error("diffusion modal solution or range mismatch");
                 observed_mass+=value; observed_energy+=(value-2.)*(value-2.);
                 error+=(value-semidiscrete)*(value-semidiscrete);
+                euler_error+=(value-euler)*(value-euler);
+                temporal_error+=(euler-semidiscrete)*(euler-semidiscrete);
                 observed[i]=guard; other[j]=guard;
             }
         auto guards=initial;
@@ -220,7 +235,9 @@ void qualify_diffusion(Device& device,const std::filesystem::path& shaders) {
         if (observed!=guards || other!=seed || std::abs(observed_mass-mass)>2e-6*mass ||
             !(observed_energy<energy) || (previous && !(previous/rms>1.8 && previous/rms<2.3)))
             throw std::runtime_error("diffusion conservation, guards or temporal convergence mismatch");
-        std::cout << "Periodic diffusion: " << count << " steps, mass drift " << observed_mass-mass
+        std::cout << "Periodic diffusion: " << count << " steps, relative mass drift " << (observed_mass-mass)/mass
+                  << ", Euler-reference RMS error " << std::sqrt(euler_error/(nx*ny*nz))
+                  << ", temporal truncation RMS " << std::sqrt(temporal_error/(nx*ny*nz))
                   << ", semidiscrete RMS error " << rms << '\n';
         previous=rms;
     }
