@@ -1335,3 +1335,54 @@ Vulkan processes immediately followed two D3D12 spatial-regime
 processes, a precondition absent here. The next controlled
 comparison removes the initial intentional idle and varies
 that cross-API precondition explicitly.
+
+### Cross-API primed transition sequences
+
+Both D3D12-primed Vulkan sequences passed all six stages, with
+84 timed Vulkan submissions and 72 retained D3D12 prime samples
+each. Error logs are empty. Independent medians from the Vulkan
+raw samples match the aggregate summaries. Both Vulkan sequences
+begin near 256 us per conventional probe after two D3D12
+spatial-regime processes, with no initial intentional idle.
+
+Median conventional probe GPU intervals (us):
+
+| Phase | Conventional prelude | Tiled prelude |
+| --- | ---: | ---: |
+| Initial | 256.68 | 256.08 |
+| 1 dispatch | 256.24 | 256.04 |
+| 8 dispatches | 255.76 | 256.32 |
+| Phase 8, 32 dispatches | 260.24 | 275.12 |
+| Phase 9, 32 dispatches | 538.04 | 283.08 |
+| Final 32-dispatch batch | 574.84 | 279.12 |
+| Idle 1 s | 539.40 | 539.04 |
+| Idle 5 s | 538.64 | 539.04 |
+| Idle 15 s | 538.04 | 527.68 |
+
+The conventional-only sequence transitions at phase 8 sample 2
+after 603 prelude dispatches and 155.40 ms of cumulative timed
+prelude GPU intervals. The preceding probe is 260.12 us; the
+transition probe is 554.92 us (wall 1.0183 ms). Its preceding
+32-dispatch batch still takes 8.272 ms; the next batch takes
+19.06052 ms. Tiled dispatches are not necessary for the
+transition.
+
+The tiled-prelude sequence remains fast through all 987 prelude
+dispatches (104.36 ms of cumulative timed prelude GPU intervals).
+The 32-dispatch tiled batch intervals per dispatch range from
+102.51 to 109.75 us, versus 197.47 to 201.96 us in the earlier
+unprimed tiled sequence. After the first prescribed one-second
+idle, the conventional probe intervals are 802.16, 538.88 and
+539.04 us. A transition therefore does not require executing
+the conventional shader continuously, nor does the fast state
+survive the prescribed idle in this sequence.
+
+The archive contains the two primed sequences only. Matched
+immediate-start unprimed timings remain to be reviewed; the
+earlier unprimed sequences also differed in initial idle.
+Cross-API history is associated with the fast initial regime,
+but the necessary and sufficient conditions and physical cause
+are not established. Both distinct kernels exhibit substantial
+timing differences; shared clock, power or scheduling state
+warrants investigation before attributing the effect to
+static shader compilation. No clock measurements were recorded.
