@@ -1085,3 +1085,22 @@ submission, pipeline setup and single-dispatch controls narrow
 the required activity without modifying normal runtime paths.
 The runner queries the Windows power scheme but changes no
 system or platform settings.
+
+All six stages of the first minimal recovery campaign pass.
+Every intervention restores the fast Vulkan regime, including
+context creation without submission. GPU execution in D3D12
+is not required. See
+[measured results](../research/experiments/results/gpu-foundation.md#minimal-cross-api-intervention-results).
+
+The spatial-recovery-context suite further isolates initialization.
+It uses the same before/after probe protocol, with six separate
+child processes, in this order: process only (no explicit GPU
+API calls), DXGI factory, adapter selection, bare D3D12 device,
+device plus compute queue, and complete execution context.
+Each successive native initialization retains the preceding
+objects until teardown. No command lists are submitted.
+The process-only control still loads the linked executable
+and its dependencies. The complete context is the established
+positive control. All 36 probes and six intervention records
+are retained; initial slow baselines must be observed before
+inferring recovery.

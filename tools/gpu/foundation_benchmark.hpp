@@ -795,12 +795,14 @@ void benchmark_spatial(Device& device,const std::filesystem::path& shaders,std::
                     const auto pre_dst=gpu::field(preceding.view(),a);
                     auto readback=gpu::allocate<float>(device,a.span_size(),memory::readback);
                     std::vector<float> actual(expected.size());
-                    if (study=="spatial-recovery" || study=="spatial-recovery-minimal") {
+                    if (study=="spatial-recovery" || study=="spatial-recovery-minimal" || study=="spatial-recovery-context") {
                         if (!prime) throw std::invalid_argument("spatial recovery requires D3D12 intervention");
+                        const auto operation=study=="spatial-recovery"?"spatial_recovery_probe":
+                            study=="spatial-recovery-minimal"?"spatial_recovery_minimal_probe":"spatial_recovery_context_probe";
                         const auto probe=[&](unsigned phase) {
                             for (int sample=0;sample<3;++sample) {
                                 device.begin(); gpu::fill32(device,fill,out.view(),-12345.f); device.submit();
-                                foundation_sample(device,study=="spatial-recovery"?"spatial_recovery_probe":"spatial_recovery_minimal_probe",
+                                foundation_sample(device,operation,
                                     ny,nx,channels,phase,sample,[&] {
                                     gpu::spatial_contract(device,direct,src,wf.matrix(wl),dst,window);
                                 },[&] {
@@ -811,8 +813,8 @@ void benchmark_spatial(Device& device,const std::filesystem::path& shaders,std::
                                 });
                             }
                         };
-                        if (study=="spatial-recovery-minimal") {
-                            for (unsigned cycle=0;cycle<5;++cycle) {
+                        if (study!="spatial-recovery") {
+                            for (unsigned cycle=0;cycle<(study=="spatial-recovery-context"?6u:5u);++cycle) {
                                 std::this_thread::sleep_for(std::chrono::seconds(5));
                                 probe(2*cycle);
                                 prime(cycle);

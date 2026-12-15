@@ -1471,3 +1471,32 @@ to explain the observed effect. Dynamic clock selection,
 power policy and scheduling remain unmeasured. Do not
 change the reference profile or introduce cross-API priming
 into ordinary execution.
+
+### Minimal cross-API intervention results
+
+The minimal recovery campaign passed all six stages, 30
+Vulkan probes and 72 sustained D3D12 samples. All four
+short child processes completed with explicit success
+records. Median GPU intervals from the unchanged Vulkan
+pipeline, in microseconds:
+
+| Intervention | Before | After | Intervention wall (ms) |
+| --- | ---: | ---: | ---: |
+| Context creation and destruction | 537.28 | 252.44 | 110.810 |
+| Empty submission | 538.44 | 252.20 | 111.350 |
+| Pipeline and allocation setup | 537.04 | 252.24 | 106.664 |
+| Single verified fill | 539.68 | 251.72 | 113.178 |
+| Two spatial-regime processes | 543.24 | 252.20 | 1593.010 |
+
+The second and third probe after every intervention are
+250.96–252.44 us (including 250.96 us following context-only
+initialization). The first probe may be slower. Before each
+intervention, the second and third baseline probes are
+536.64–543.24 us. The context-only intervention constructs
+and destroys a D3D12 device, compute queue, allocator,
+command list, fence and dispatch signature, but submits no
+commands. Explicit D3D12 GPU computation is not necessary
+to induce recovery. The trigger may occur earlier than
+queue creation; isolate process startup, DXGI and native
+device initialization separately. No direct clock or power
+measurement establishes the mechanism.

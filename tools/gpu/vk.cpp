@@ -262,8 +262,11 @@ int main(int argc, char** argv) {
         }
 #ifdef _WIN32
         if (argc == 5 && (std::string_view(argv[1]) == "--bench-spatial-recovery" ||
-                          std::string_view(argv[1]) == "--bench-spatial-recovery-minimal")) {
-            const bool minimal=std::string_view(argv[1]) == "--bench-spatial-recovery-minimal";
+                          std::string_view(argv[1]) == "--bench-spatial-recovery-minimal" ||
+                          std::string_view(argv[1]) == "--bench-spatial-recovery-context")) {
+            const std::string_view study=std::string_view(argv[1]).substr(8);
+            const bool minimal=study=="spatial-recovery-minimal";
+            const bool context=study=="spatial-recovery-context";
             const std::filesystem::path shaders(argv[2]), evidence(argv[4]);
             const auto executable=std::filesystem::absolute(argv[0]).parent_path()/"mathurgy-qualify-d3d12.exe";
             // The CRT passes a quoted command line to the child.
@@ -276,12 +279,13 @@ int main(int argc, char** argv) {
             const auto prime=[&](unsigned cycle) {
                 const auto start=std::chrono::steady_clock::now();
                 constexpr std::array modes{L"context",L"empty",L"setup",L"dispatch"};
-                const bool short_prime=minimal && cycle<modes.size();
-                const unsigned first=minimal?cycle+1:cycle*2+1;
-                for (unsigned i=0;i<(short_prime?1u:2u);++i) {
+                constexpr std::array context_modes{L"process",L"factory",L"adapter",L"device",L"queue",L"context"};
+                const auto mode=context?context_modes[cycle]:minimal && cycle<modes.size()?modes[cycle]:nullptr;
+                const unsigned first=minimal || context?cycle+1:cycle*2+1;
+                for (unsigned i=0;i<(mode?1u:2u);++i) {
                     const auto log=quote(evidence/("d3d12-prime-"+std::to_string(first+i)+".stdout.log"));
                     const wchar_t* args[]{exe.c_str(),L"--bench-spatial-prime",shader_arg.c_str(),
-                                          adapter.c_str(),log.c_str(),short_prime?modes[cycle]:nullptr,nullptr};
+                                          adapter.c_str(),log.c_str(),mode,nullptr};
                     if (_wspawnv(_P_WAIT,executable.c_str(),args)!=0)
                         throw std::runtime_error("D3D12 spatial intervention failed");
                 }
@@ -292,7 +296,7 @@ int main(int argc, char** argv) {
             vk::device device(adapter_index(argv[3]));
             std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
                       << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
-            benchmark_spatial(device,shaders,minimal?"spatial-recovery-minimal":"spatial-recovery",prime);
+            benchmark_spatial(device,shaders,study,prime);
             return 0;
         }
 #endif

@@ -480,3 +480,7 @@ if recovery_cases != {("spatial_recovery_probe",192,256,16,phase) for phase in r
 minimal_recovery_cases = foundation_cases("spatial-recovery-minimal")
 if minimal_recovery_cases != {("spatial_recovery_minimal_probe",192,256,16,phase) for phase in range(10)}:
     raise AssertionError("minimal spatial recovery benchmark matrix mismatch")
+
+context_recovery_cases = foundation_cases("spatial-recovery-context")
+if context_recovery_cases != {("spatial_recovery_context_probe",192,256,16,phase) for phase in range(12)}:
+    raise AssertionError("context spatial recovery benchmark matrix mismatch")
