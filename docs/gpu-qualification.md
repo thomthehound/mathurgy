@@ -959,4 +959,8 @@ invalidating the entire collection. All numerical-stage error
 logs are empty. The trace cadence is too coarse to attribute
 individual GPU intervals to particular device states. The
 [repeated timing evidence](../research/experiments/results/gpu-foundation.md#isolated-spatial-timing-regimes)
-does not recover the earlier fast Vulkan regime.
+shows the slower regime in measured processes. The first warm-up
+process in each of three campaigns transitions from the fast to
+the slow regime near the first tiled prelude, including after a
+system reboot. The recorded warm-up timings are diagnostic data,
+not part of the measured aggregate.

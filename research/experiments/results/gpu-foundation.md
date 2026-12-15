@@ -1219,8 +1219,8 @@ per target dispatch (32-dispatch batch interval divided by 32).
 Measured process-median ranges across all conditions are
 274.84–296.00 us on D3D12 and 522.76–577.16 us on Vulkan.
 Neither the tested immediate predecessor nor 32 repeated
-dispatches recovers the earlier approximately 255 us Vulkan
-regime. The persistent difference in device intervals is not
+dispatches recovers the approximately 255 us Vulkan regime
+in measured processes. The persistent difference in device intervals is not
 explained by per-submission host overhead. The earlier regime
 remains unexplained; no device-clock or driver-state correlation
 is available from this run.
@@ -1253,9 +1253,52 @@ Repeated median GPU microseconds per target dispatch:
 Measured process-median ranges across conditions are
 274.72–294.68 us and 529.04–575.28 us respectively. The
 Vulkan median remains 1.82–1.98 times the matched D3D12
-median across conditions. Neither campaign recovers the
-earlier fast regime. Retain the measured slower regime
-and its uncertainty; further native instruction, resource
-usage, timestamp and device-state investigation is separate
-from numerical acceptance. No backend-wide cost ratio or
+median across conditions. Neither campaign recovers the earlier fast regime in measured
+processes. Warm-up process evidence below establishes a separate
+within-process transition. No backend-wide cost ratio or
 causal explanation follows from these measurements.
+
+A post-reboot repetition passed all 12 stages, with 144 measured
+and 144 warm-up samples. Native capability reports are unchanged
+from the corrective traced run. The counter collector retains
+1080 valid GPU samples and 16 invalid samples, reporting two
+CounterApiError diagnostics; all numerical-stage error logs
+are empty. Across the 24 matched measured cases, GPU medians
+change by -1.36% to +2.87% on D3D12 and -0.97% to +3.69%
+on Vulkan. Post-reboot measured process-median intervals are
+275.32–299.84 us and 523.49–579.10 us per dispatch respectively.
+
+Chronological raw warm-up samples from all three campaigns
+reveal a fast-to-slow transition within the first Vulkan process.
+The conventional target pipeline, input and destination remain
+unchanged. First Vulkan warm-up process medians, microseconds
+per dispatch, in actual execution order:
+
+| Prelude / target batch | Initial | Corrective trace | Post-reboot trace |
+| --- | ---: | ---: | ---: |
+| None / 1 | 254.84 | 255.32 | 256.60 |
+| None / 32 | 256.40 | 256.99 | 257.21 |
+| Conventional / 1 | 259.08 | 259.76 | 256.92 |
+| Conventional / 32 | 259.51 | 259.13 | 256.53 |
+| Tiled / 1 | 536.04 | 276.52 | 264.24 |
+| Tiled / 32 | 535.48 | 556.10 | 537.45 |
+| Tiled / 1 (reverse) | 536.76 | 536.72 | 526.56 |
+| Tiled / 32 (reverse) | 535.86 | 535.62 | 537.66 |
+| Conventional / 1 (reverse) | 537.00 | 536.12 | 538.64 |
+| Conventional / 32 (reverse) | 547.51 | 540.25 | 538.18 |
+| None / 1 (reverse) | 538.16 | 537.96 | 539.20 |
+| None / 32 (reverse) | 536.37 | 536.09 | 538.12 |
+
+In the corrective trace, individual samples of the first
+tiled-prelude single-dispatch case are 271.00, 276.52 and
+586.92 us; the transition is visible within the configuration.
+After reboot, the none/32 case completes in a median 8.370 ms
+wall time in the first warm-up and 17.706 ms in measured
+processes. Thus the timing regimes are also present in CPU
+completion measurements. The association with tiled preludes
+is confounded by cumulative execution and elapsed time.
+A conventional-only sequence and early/repeated tiled preludes
+with the same target pipeline are needed to isolate the trigger.
+Pipeline recreation or static shader compilation alone cannot
+account for the observed within-process transition. Coarse
+telemetry does not establish its cause.
