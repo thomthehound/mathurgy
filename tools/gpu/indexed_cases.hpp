@@ -8,6 +8,7 @@
 #include <mathurgy/gpu/storage.hpp>
 #include "fp32_reduction_cases.hpp"
 #include "periodic_trajectory_cases.hpp"
+#include "overlap_add_cases.hpp"
 #include <array>
 #include <numeric>
 #include <bit>
@@ -711,6 +712,7 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
         }
     }
     qualify_periodic_trajectory(device,shaders);
+    qualify_overlap_add(device,shaders,fill);
 
     // One long list plus singleton destinations crosses the native X-grid
     // limit. A repeated source index contributes once per incidence entry.

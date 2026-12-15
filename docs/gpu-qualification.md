@@ -477,3 +477,46 @@ destinations share a workgroup; each lane walks a strided subset of
 each adjacent cell's incidence. A fixed local reduction tree combines
 the ten components. The topology and global storage contract is
 unchanged; no pair population or incidence workspace is required.
+
+## Parallel periodic traversal and resident integration
+
+Both APIs passed the parallel traversal edge cases and 256-step
+velocity-Verlet trajectories with unequal masses, eight boundary
+crossings and interaction populations varying between zero and eight
+pairs. Parallel traversal maximum absolute errors:
+
+| Particles | Distribution | API | Force | Energy | Virial | Net force norm |
+| ---: | --- | --- | ---: | ---: | ---: | ---: |
+| 257 | Clustered | D3D12 | 7.37607e-6 | 7.74179e-6 | 1.82493e-6 | 9.68076e-5 |
+| 257 | Clustered | Vulkan | 7.88271e-6 | 7.74179e-6 | 2.15950e-6 | 1.26131e-4 |
+| 257 | Dispersed | D3D12 | 1.17719e-6 | 6.59452e-7 | 3.11513e-7 | 6.92218e-6 |
+| 257 | Dispersed | Vulkan | 1.17719e-6 | 6.59452e-7 | 3.11513e-7 | 2.64697e-6 |
+| 1025 | Clustered | D3D12 | 1.87755e-5 | 9.79086e-6 | 2.46626e-6 | 1.01971e-3 |
+| 1025 | Clustered | Vulkan | 1.87755e-5 | 9.79086e-6 | 2.46626e-6 | 1.11083e-3 |
+| 1025 | Dispersed | D3D12 | 1.16974e-6 | 6.48663e-7 | 3.31085e-7 | 1.66043e-5 |
+| 1025 | Dispersed | Vulkan | 1.16974e-6 | 6.48663e-7 | 4.26313e-7 | 1.81854e-5 |
+
+The clustered 1025-particle force error improves 25.3x/26.9x
+relative to scalar traversal, with no pair-proportional storage.
+All four error metrics improve relative to scalar traversal in these
+eight cases. Incidence reduction has a smaller net force residual
+in the clustered 1025-particle contemporaneous samples; no general
+accuracy ordering follows.
+
+Trajectory maxima at 16-step checkpoints (both traversal schedules
+have the same printed maxima within each API):
+
+| Metric | D3D12 | Vulkan |
+| --- | ---: | ---: |
+| Cartesian position error | 2.27627e-5 | 2.27627e-5 |
+| Velocity error | 1.42108e-5 | 1.41512e-5 |
+| Force error | 2.34243e-5 | 2.33752e-5 |
+| Absolute energy drift | 4.84271e-5 | 4.84069e-5 |
+| Independent FP64 energy drift | 4.35425e-5 | 4.35425e-5 |
+| Momentum drift norm | 8.64277e-6 | 8.70232e-6 |
+
+The reference uses the same time step, a separate FP64 all-pairs
+force evaluation and independent integration. The maximum reference
+energy drift includes finite-step integration error. Equal printed
+maxima do not establish bitwise equality. This small, sparse trajectory
+does not characterize dense or long-horizon conservation.

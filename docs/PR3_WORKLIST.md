@@ -104,7 +104,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Qualify half-pair evaluation with resident endpoint incidence and destination-owned FP32 reduction, including capacity rejection and momentum residual.
 - [x] Measure matched full, atomic and incidence schedules with retained and rebuilt resident topology; compare provisioned storage and distribution sensitivity.
 - [x] Measure parallel destination-owned traversal against scalar traversal, retaining the same resident bins without pair storage; all timed numerical checks pass.
-- [ ] Qualify the parallel traversal's edge cases and resident periodic velocity-Verlet trajectory with changing topology, independent FP64 reference and conservation checks.
+- [x] Qualify the parallel traversal's edge cases and resident periodic velocity-Verlet trajectory with changing topology, independent FP64 reference and conservation checks.
+- [ ] Qualify bounded weighted overlap-add with circular state, varying coefficients, coverage, explicit tail retirement and independent interleaved streams.
 
 - [ ] Extend prepared incidence and indexed reductions to required real/vector value and value+arg contracts, with explicit tie, NaN/domain, identity, ordering and collision semantics. Separate immutable topology, mutable coefficients and changing topology.
 - [ ] Implement periodic spatial binning and neighbor-based pair interactions as a composition. Compare half-list accumulation, incidence gather and full-list computation including topology preparation and storage; check force symmetry, momentum, virial and energy drift.
