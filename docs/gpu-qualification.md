@@ -665,3 +665,26 @@ Compact partial storage is 4*queries*ceil(keys/256)*(value_width+2)
 bytes; it can exceed the score matrix for small key populations or
 large value widths. Allocation and validation timing boundaries
 remain unchanged.
+
+## RMS normalization, positional rotations and gated contractions
+
+Row RMS normalization computes x*gamma/sqrt(mean(x*x)+epsilon)
+with positive normal epsilon, using peak scaling by the maximum of
+sqrt(epsilon) and the row magnitude. This avoids overflow from
+squaring large normal inputs. Underflow of negligible scaled terms
+is allowed. Adjacent-pair rotation consumes explicit per-row
+cosine/sine coefficients without implicit phase generation; the
+coefficient producer determines the position and frequency policy.
+The gated operation computes SiLU(gate)*value using the existing
+stable activation. All three accept pitched matrices, positive
+widths and empty row populations; rotations require even widths.
+Read-only operands may share storage; writable views are disjoint.
+Inputs are finite normal or zero, with finite arithmetic intermediates
+except permitted underflow. The composition uses RMS normalization,
+rotation, two independent projections, gating and output projection,
+recorded without intermediate host access. Qualification checks each
+intermediate and output against FP64, including zero rows, large
+(1e20) and small (1e-20) input scales, independent pitches and guards.
+Normalization and rotation errors are bounded relative to the row
+reference magnitude, including the small-scale rows; zero input rows
+must remain exactly zero through the composition.

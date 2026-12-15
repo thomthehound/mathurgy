@@ -1092,3 +1092,48 @@ Retain mask density, realized interval lengths, output-channel
 partitioning, partial state and available query parallelism as
 independent scheduling inputs. No universal crossover threshold
 is established.
+
+### Split-key attention
+
+All 23 stages passed in the matched three-schedule campaign, with
+1620 measured and 1620 warm-up samples across 54 configurations per
+API. Error logs are empty; independently recomputed GPU and wall
+medians agree with the summaries. Median max/min process-median GPU
+ratios are 1.0075/1.0126, maxima 1.160/1.047 (D3D12/Vulkan).
+GPU microseconds, materialized / tiled / split:
+
+| Queries x keys | Mask | D3D12 | Vulkan |
+| --- | --- | ---: | ---: |
+| 1 x 4096 | Full | 155.08 / 841.40 / 5.60 | 174.24 / 742.48 / 52.04 |
+| 1 x 4096 | Causal | 155.68 / 840.76 / 5.60 | 174.04 / 742.40 / 52.04 |
+| 1 x 4096 | Window | 148.28 / 14.40 / 2.08 | 168.16 / 12.84 / 13.80 |
+| 64 x 1024 | Full | 45.96 / 210.52 / 57.20 | 53.20 / 193.48 / 57.40 |
+| 64 x 1024 | Causal | 46.04 / 210.56 / 57.16 | 53.32 / 193.36 / 57.08 |
+| 64 x 1024 | Window | 44.16 / 12.68 / 14.08 | 51.76 / 11.60 / 12.64 |
+| 256 x 1024 | Full | 56.00 / 213.00 / 116.24 | 68.68 / 216.16 / 189.12 |
+| 256 x 1024 | Causal | 55.96 / 211.96 / 115.92 | 68.64 / 212.00 / 164.40 |
+| 256 x 1024 | Window | 54.32 / 12.88 / 14.48 | 66.16 / 13.76 / 15.08 |
+| 257 x 513 | Full | 31.84 / 101.52 / 93.72 | 41.56 / 153.60 / 148.24 |
+| 257 x 513 | Causal | 31.36 / 100.28 / 82.28 | 40.92 / 129.64 / 113.08 |
+| 257 x 513 | Window | 30.20 / 13.08 / 14.68 | 39.56 / 18.24 / 20.44 |
+| 512 x 512 | Full | 36.24 / 114.32 / 105.64 | 47.24 / 184.68 / 170.44 |
+| 512 x 512 | Causal | 35.56 / 107.84 / 65.96 | 46.40 / 111.72 / 101.08 |
+| 512 x 512 | Window | 34.76 / 21.68 / 23.60 | 45.44 / 25.20 / 27.72 |
+| 1024 x 1024 | Full | 115.72 / 393.48 / 321.80 | 145.00 / 700.96 / 502.96 |
+| 1024 x 1024 | Causal | 101.12 / 238.24 / 196.16 | 134.28 / 322.28 / 258.20 |
+| 1024 x 1024 | Window | 96.16 / 35.80 / 38.12 | 130.84 / 44.44 / 48.40 |
+
+Single-query full wall medians are 225.1/921.6/120.4 us (D3D12)
+and 231.2/817.0/112.0 us (Vulkan). Split improves complete
+submission 1.87x/2.06x versus materialization, using 4224 rather
+than 16384 scratch bytes. The 5.60 us D3D12 GPU interval differs
+substantially from Vulkan and does not imply a corresponding
+wall advantage; timestamp boundaries and execution regimes warrant
+independent investigation. For all other full/causal populations
+materialization wins GPU time. Tiling wins all window GPU comparisons
+except D3D12 single-query, where tiled/split wall medians are
+73.8/74.3 us. Retain all three schedules for distinct measured
+workloads, not universal thresholds. Split partial storage and
+additional dispatch are justified by key-axis parallelism in the
+low-query case. The timed output checks passed; the separate
+pitched partial/empty-domain guard suite requires its own evidence.
