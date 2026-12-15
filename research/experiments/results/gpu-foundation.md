@@ -2152,3 +2152,106 @@ cost model. Earlier Vulkan costs remain historical observations
 rather than calibration of the corrected default. Repeat the
 retained foundation and numerical expansion campaigns before
 revising broader schedule selection.
+
+### Dedicated compute queue performance baseline — retained foundation
+
+The 2026-12-15 Release repeat passes all 152 stages and 26880
+measured samples: 896 configurations per API across the six
+final PR2 campaign families. Each configuration has five
+independent measured processes, three submissions per process,
+and matching warm-up processes. All 60 Vulkan measured and
+warm-up processes report queue family 1, flags 14, 64-bit
+timestamps. All error logs are empty; the only reported
+worktree changes are two untracked evidence archives.
+The hardware TDP setting is not recorded in the manifests.
+
+| Campaign | Configurations per API | Samples across both APIs |
+| --- | ---: | ---: |
+| Foundation | 250 | 7500 |
+| Prepared sparse | 120 | 3600 |
+| Batched solvers | 18 | 540 |
+| Indexed reductions | 360 | 10800 |
+| Solver closeout | 46 | 1380 |
+| Sparse lifecycle | 102 | 3060 |
+
+Recomputed GPU medians from the raw measured submissions agree
+with the supplied summaries. Completed iteration ranges match
+across APIs for all 794 non-lifecycle configurations.
+D3D12/Vulkan median GPU-time ratios by campaign are 0.906,
+0.877, 1.163, 0.888 and 0.864 respectively (lifecycle excluded);
+corresponding recording-through-completion median ratios are
+1.111, 1.244, 1.346, 1.236 and 1.068. These are unweighted
+medians of matched case ratios, not aggregate workload speedups.
+
+Vulkan paired GEMM timings for tile 32/64 are 51.24/50.40 us
+at 512 cubed and 394.64/279.32 us at 1024 cubed, versus
+historical 104.88/68.08 and 756.84/477.96 us. The larger tile
+still wins at 1024 cubed; at 512 cubed its advantage is small.
+Split transposed GEMV at 4096 by 256 takes 7.88 us versus
+78.24 us direct. Packed FP32 segmented sum at width 32 takes
+10.00 us versus 32.04 us ordinary; the ordinary schedule wins
+at widths 256 and 4096. At 65535 irregular CSR rows, adaptive
+versus fastest fixed-width Vulkan schedules take 37.32/39.12,
+73.56/29.04 and 197.40/92.16 us for isolated, clustered and
+alternating long rows respectively. Sliced SpMV wins four of
+12 shapes per API, all uniform populations of 32768 or 65535
+rows. At 65535 uniform 17-entry rows Vulkan scalar/tiled
+coefficient packing takes 86.64/17.92 us; tiled pack plus
+contraction takes 36.44 us, versus 20.60 us best direct CSR.
+
+Full solver completion wins all 18 matched budgets per API,
+with ordinary/full GPU ratios of 1.017–1.304 on Vulkan and
+1.036–1.308 on D3D12. The previously unfavorable largest
+Vulkan PCG fixture now favors full completion at every
+budget:
+
+| PCG rows 65535, slots | Vulkan ordinary/full (us) | D3D12 ordinary/full (us) |
+| ---: | ---: | ---: |
+| 16 | 164.72/158.40 | 152.24/146.92 |
+| 32 | 215.88/193.92 | 194.56/175.32 |
+| 64 | 318.04/264.88 | 279.84/231.68 |
+
+All six Vulkan process-median ranges for this comparison
+span less than 1 us within each configuration and do not
+overlap between schedules at matched budgets. The budget
+remains caller-owned. Batched CG at order 256 and population
+256 takes 16.08/19.40 us GPU and 62.8/74.3 us wall on
+Vulkan/D3D12, with eight iterations per system.
+
+Indexed uint sum, 1048576 contributions and 4096 destinations,
+Vulkan GPU medians in us:
+
+| Distribution | Direct + fill | Gather | Tiled | Local + fill |
+| --- | ---: | ---: | ---: | ---: |
+| Concentrated | 369.40 | 2543.56 | 22.36 | 40.76 |
+| Dispersed | 55.32 | 99.84 | 105.12 | 59.88 |
+| Skewed | 328.88 | 2251.92 | 37.48 | 39.88 |
+
+The historical Vulkan local-aggregation disadvantage on large
+destination domains is much smaller; direct atomics still win
+the dispersed case, while prepared tiling narrowly beats
+local aggregation for skewed keys. For concentrated keys,
+Vulkan setup (keys/incidence/tiled) costs 0.7722/2.1590/2.6977
+ms; D3D12 costs 0.9759/2.6884/3.5233 ms. Setup is the median
+of process medians of sample-wise sums, excluding GPU copy
+time already included in completion. Comparing tiled versus
+local-plus-fill on Vulkan implies approximately 105 resident
+executions to amortize extra concentrated-topology setup
+and 2279 for skewed keys (GPU intervals only; separate
+campaigns, unchanged topology, common resident values).
+The latter estimate is sensitive to the small timing difference.
+
+Process-median maximum/minimum ratios exceed 1.10 in 70
+Vulkan and 87 D3D12 non-lifecycle configurations out of
+794 each. All 18 batched solver configurations per API are
+within 1.04; all 46 Vulkan solver-closeout cases within 1.06.
+Vulkan 65536-key 16-bit radix sort retains distinct modes:
+13 samples at 32.76–33.44 us and two at 148.20–149.32 us.
+D3D12 samples span 29.88–31.04 us. The queue correction
+does not resolve every timing anomaly.
+
+These results supersede historical costs for the measured
+foundation configurations on the corrected default. They
+support retention of the current explicit schedules, not
+universal backend or schedule thresholds. Numerical expansion
+and earlier representation experiments remain to be repeated.
