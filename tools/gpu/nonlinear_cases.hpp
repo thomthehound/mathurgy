@@ -2,6 +2,7 @@
 #include <mathurgy/gpu/nonlinear.hpp>
 #include "decay_fit_cases.hpp"
 #include "boys_cases.hpp"
+#include "burgers_cases.hpp"
 #include <mathurgy/gpu/gemm.hpp>
 #include <mathurgy/gpu/storage.hpp>
 #include <algorithm>
@@ -122,6 +123,7 @@ void qualify_nonlinear(Device& device,const std::filesystem::path& shaders) {
     }
     qualify_decay_fit(device,shaders);
     qualify_boys(device,shaders);
+    qualify_burgers(device,shaders);
 }
 
 }

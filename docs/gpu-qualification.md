@@ -784,3 +784,58 @@ of absolute contributions, not the small residual. This is an
 integral accumulation proxy, not a complete Gaussian integral
 engine or a relative guarantee for arbitrarily ill-conditioned sums.
 Empty sample populations publish zero accumulated moments.
+
+Both APIs passed the Boys ladder and signed accumulation fixtures.
+
+| Arguments | Order | API | Maximum relative error | Accumulation absolute error | Error / sum of magnitudes |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 65 | 0 | D3D12 | 2.04072e-7 | 2.30061e-6 | 4.53489e-8 |
+| 65 | 0 | Vulkan | 2.19918e-7 | 8.35744e-8 | 1.64739e-9 |
+| 65 | 1 | D3D12 | 1.35721e-7 | 2.77745e-6 | 5.47481e-8 |
+| 65 | 1 | Vulkan | 3.15034e-7 | 2.77745e-6 | 5.47481e-8 |
+| 65 | 8 | D3D12 | 5.60130e-7 | 3.73112e-6 | 7.35466e-8 |
+| 65 | 8 | Vulkan | 5.60130e-7 | 3.25429e-6 | 6.65814e-8 |
+| 257 | 16 | D3D12 | 1.58014e-6 | 1.93754e-6 | 8.83396e-8 |
+| 257 | 16 | Vulkan | 1.35470e-6 | 7.22395e-7 | 7.03361e-8 |
+
+Empty and singleton cases are exact. Maximum FP64 finite difference
+relative error is 5.10334e-7. The maximum residual/magnitude ratios
+for the four nontrivial populations are 3.73919e-5, 4.30336e-5,
+4.51737e-5 and 4.53375e-5. The error/magnitude metric does not
+constitute a relative error bound on the small accumulated residual.
+
+## Periodic nonlinear conservation law
+
+The one-dimensional inviscid Burgers equation uses flux f(u)=u^2/2.
+A first-order finite-volume Euler step uses the Rusanov flux
+G(a,b)=(a^2+b^2)/4-A*(b-a)/2 with a caller-supplied global speed
+bound A >= max(abs(u)). The caller supplies lambda=dt/dx with
+0 < lambda*A <= 1. This is a monotone conservative discretization
+in exact arithmetic; no clipping or mass correction is applied.
+Inputs and arithmetic intermediates must be finite normal or zero.
+Periodic indexing gives one interface per cell, including singleton
+and two-cell domains. The endpoints are distinct allocations.
+
+The materialized schedule publishes each interface flux once and
+uses it in both adjacent cell updates. The fused schedule evaluates
+both oriented interface fluxes at each destination from the same
+input state, using identical arithmetic, without global flux scratch.
+Both read the previous time level exclusively; the caller alternates
+the two field allocations. The materialized flux allocation has
+one FP32 value per cell and is reusable. Empty populations record
+no work. The speed bound and time step are physical/numerical
+inputs, not automatically selected by the execution primitive.
+
+Qualification compares both schedules at checkpoints to independent
+FP64 finite-volume evolution, checks constant fields, periodic
+small domains, non-power-of-two extents, odd and even step counts,
+interface fluxes, storage guards, mass drift, the initial range and
+non-increasing quadratic entropy at checkpoints. For smooth initial cell
+averages of 0.25+0.5*sin(2*pi*x) on the unit periodic interval, a
+pre-shock solution is evaluated by solving the characteristic
+equation x=y+t*u0(y) and integrating over each cell by FP64 Simpson
+quadrature. The final time is 1/16; the spatial refinement sequence
+64,128,256 uses proportional time steps. Grid convergence and
+discrete arithmetic error are separate checks. This is a bounded
+first-order scalar conservation-law experiment, not a general
+shock-capturing or multidimensional fluid solver.
