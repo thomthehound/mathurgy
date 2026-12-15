@@ -2087,9 +2087,14 @@ The compute runtime now prefers timestamp-capable compute
 families, then graphics-free compute within that class,
 retaining native enumeration order for ties. Explicit family
 selection remains available. No external intervention is
-required by the runtime. Existing numerical, asynchronous,
-indirect and host-visible contracts require requalification
-on the newly selected default. Independent workload
-performance and the underlying shared device policy remain
-open. Earlier results using the original first compute
-family are not measurements of the new default.
+required by the runtime. The Release build and host numerical
+test pass. All three native qualification invocations select
+family 1 (flags 14, 64-bit timestamps). The ordinary numerical
+suite passes, including indirect dispatch; asynchronous
+qualification passes 12 dependency/context-reuse batches and
+16 completion-aware workspace batches. Both host-visible
+GEMM/reduction fixtures pass three CPU/GPU access cycles
+with exact guards. Independent workload performance and the
+underlying shared device policy remain open. Earlier results
+using the original first compute family are not measurements
+of the new default.
