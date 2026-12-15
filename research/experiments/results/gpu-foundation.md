@@ -1623,3 +1623,43 @@ both compute queue lifetime boundaries, not their underlying
 physical mechanism. Repeated queue transitions on a retained
 device are a candidate diagnostic stimulus; their ability to
 sustain the fast regime and their costs remain unmeasured.
+
+### Periodic compute queue transitions
+
+The first external queue-pulse campaign contains an unprimed
+control and a pulse-on run, each with all three stages passed
+and 84 numerical samples (48 probes and 36 prelude samples).
+Both manifests identify the same clean source revision, Release
+configuration, Windows build 26300 and adapter index 0; the
+Vulkan capability reports are byte-identical. The native
+queue-pulse executable builds successfully. The intervention
+is the separately launched utility with the prescribed 100 ms
+idle interval; its console output is not included in the
+evidence and actual transition cadence and cost are unverified.
+
+Pooled sample medians, in microseconds:
+
+| Sample group | Count per run | Off GPU | On GPU | Off wall | On wall |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All single probes | 48 | 536.12 | 255.60 | 661.10 | 361.25 |
+| Probes before idle phases | 39 | 535.84 | 255.44 | 660.70 | 361.60 |
+| Probes following idle | 9 | 537.80 | 256.00 | 661.90 | 360.50 |
+| 32-dispatch preludes | 30 | 17126.04 | 8162.72 | 17198.40 | 8294.45 |
+
+All 39 pre-idle probes with pulse enabled lie between 254.08
+and 279.92 us; none of the 48 control probes falls below
+522.92 us. Six of nine post-idle probes are below 300 us,
+with slower first probes (379.60, 565.36, 631.08 us) after
+the 1, 5 and 15 second idle intervals. Every 32-dispatch
+pulse-on sample (8151.84–8708.72 us GPU) is faster than every
+control sample (16728.56–19102.20 us). Wall intervals
+corroborate the improvement. The complete process durations
+are 21.983 and 21.653 s, including explicit idle and setup;
+they do not represent dispatch throughput.
+
+Periodic queue transitions are sufficient to recover the
+fast regime across the tested active sequence. They do not
+eliminate all post-idle latency. Repeat the off control after
+stopping the utility, record transition costs and compare
+intervals and independent workloads. Power cost, tail latency,
+physical mechanism and generality across devices are unverified.
