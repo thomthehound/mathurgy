@@ -733,3 +733,54 @@ the nonsingular fixture Jacobians have 2-norm condition numbers
 14.78 and 15.06. Normal equations are a controlled choice for this
 fixture, not a universal least-squares algorithm; QR and other
 solver policies remain explicit alternatives.
+
+Both APIs passed the decay derivative and resident fit fixtures.
+Maximum residual/Jacobian errors are 1.04522e-7/1.49139e-7.
+Maximum direct action errors are 9.07188e-8 (D3D12) and 1.03083e-7
+(Vulkan); the materialized action maximum is 9.07188e-8 on both.
+The independent FP64 centered finite difference differs from the
+analytic action by at most 3.38320e-9.
+
+| Samples | API | Maximum parameter error over four steps | Initial residual norm | Final residual norm |
+| ---: | --- | ---: | ---: | ---: |
+| 65 | D3D12 | 8.92917e-7 | 1.60595 | 3.37175e-7 |
+| 65 | Vulkan | 5.21844e-7 | 1.60595 | 3.78149e-7 |
+| 257 | D3D12 | 1.77862e-6 | 3.11630 | 6.30092e-7 |
+| 257 | Vulkan | 1.77862e-6 | 3.11630 | 6.13667e-7 |
+
+Both APIs reject the rank-deficient fixture at pivot 1, preserving
+the entire parameter allocation. The empty-domain and singular
+derivative fixtures are exact.
+
+## Boys functions and screened Gaussian moments
+
+F_m(T) = integral from 0 to 1 of u^(2m)*exp(-T*u*u) du.
+The FP32 ladder publishes consecutive orders 0 through M, with
+0 <= M <= 16 and finite resident arguments 0 <= T <= 256
+(normal or zero). The argument producer owns the domain.
+For T < 32, the highest requested order is seeded with the positive
+series exp(-T)/(2M+1) times the sum of terms whose successive ratio
+is 2T/(2M+2k+1), k = 1,2,... . The series stops when the new term
+is no greater than 2^-25 of the sum, with at most 80 terms including
+the constant term; downward recurrence produces lower orders.
+For T >= 32, F_0 is seeded with sqrt(pi)/(2*sqrt(T)); the omitted
+relative complementary-error-function tail is below 1.3e-15.
+Upward recurrence then uses the retained exp(-T) correction.
+Exponential and negligible term underflow are permitted.
+No subtraction of nearly equal numbers is required in the
+small-argument seed. No correctly rounded result is claimed.
+
+Qualification uses independent composite Simpson FP64 quadrature
+rather than either recurrence. It requires 4e-6 relative error
+for every ladder value, including the two adjacent binary32
+values around 32, zero, tiny arguments, and the highest order
+at T=256. The identity dF_m/dT = -F_(m+1) is checked against
+centered FP64 quadrature differences. The resident ladder feeds
+an existing transposed GEMV to accumulate signed Gaussian moments
+S_m = sum_i c_i F_m(T_i). The next moment supplies the negative
+derivative under a common argument shift. Nearly cancelling
+equal-argument pairs exercise error bounds relative to the sum
+of absolute contributions, not the small residual. This is an
+integral accumulation proxy, not a complete Gaussian integral
+engine or a relative guarantee for arbitrarily ill-conditioned sums.
+Empty sample populations publish zero accumulated moments.

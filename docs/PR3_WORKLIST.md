@@ -122,7 +122,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Measure split-key attention with bounded partial state and stable cross-partition normalization, against both retained controls; timed output verification passed.
 - [x] Confirm split-key edge-case qualification, including inactive partials and guards.
 - [x] Qualify pitched RMS normalization, pairwise positional rotations and gated contraction composition against independent FP64.
-- [ ] Qualify analytic decay residual/Jacobian, direct and materialized Jacobian actions, and resident Gauss–Newton step including failed-factor publication.
+- [x] Qualify analytic decay residual/Jacobian, direct and materialized Jacobian actions, and resident Gauss–Newton step including failed-factor publication.
+- [ ] Qualify a bounded Boys-function ladder and signed screened Gaussian moment accumulation, including derivative identity, recurrence boundary and cancellation.
 
 - [x] Stable masked attention, positional rotations, normalization and gated contractions with explicit accumulation, empty-row and mask semantics. Compare tiled/fused execution against a separately materialized reference; avoid compulsory quadratic intermediate storage.
 - [ ] Analytic derivative and Jacobian-action composition, resident nonlinear least-squares/optimization step and representative special-function recurrence with specified range and accuracy. Keep solver policies above primitive arithmetic; general automatic differentiation lowering belongs to later compiler work.
