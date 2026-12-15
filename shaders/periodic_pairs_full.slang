@@ -28,18 +28,46 @@ float3 position(uint i)
 
 #include "periodic_pair_math.slangh"
 
+#ifdef MATHURGY_PAIR_PARALLEL
+groupshared float4 partial_force_energy[128];
+groupshared float3 partial_diagonal[128], partial_off_diagonal[128];
+#endif
+
 [shader("compute")]
+#ifdef MATHURGY_PAIR_PARALLEL
+[numthreads(128, 1, 1)]
+void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    uint slot=(group.x+group.y*256)*4+lane/32;
+    uint lane_in_row=lane%32;
+    uint stride=32;
+    uint i=0;
+#else
 [numthreads(256, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-    if (id.x>=count) return;
+    uint slot=id.x;
+    if (slot>=count) return;
+    uint lane_in_row=0, stride=1;
+    uint i=incidence[slot];
+#endif
 #ifdef MATHURGY_PAIR_EMIT
     if (total[0]>output_pitch) return;
-    uint cursor=prefixes[id.x];
+    uint cursor=prefixes[slot];
 #elif defined(MATHURGY_PAIR_COUNT)
     uint cursor=0;
 #endif
-    uint i=incidence[id.x], cell=keys[id.x];
+#if !defined(MATHURGY_PAIR_COUNT) && !defined(MATHURGY_PAIR_EMIT)
+    float3 force=float3(0.0f);
+    float energy=0.0f;
+    float3 diagonal=float3(0.0f), off_diagonal=float3(0.0f);
+#endif
+#ifdef MATHURGY_PAIR_PARALLEL
+    if (slot<count)
+    {
+        i=incidence[slot];
+#endif
+    uint cell=keys[slot];
     uint3 dims=uint3(nx,ny,nz);
     uint3 center=uint3(cell%nx,(cell/nx)%ny,cell/(nx*ny));
     uint3 first=(center+dims-1u)%dims;
@@ -47,18 +75,13 @@ void main(uint3 id : SV_DispatchThreadID)
     // Do not visit wrapped aliases of the same cell.
     uint3 extent=min(dims,uint3(3u));
     float3 a=position(i);
-#if !defined(MATHURGY_PAIR_COUNT) && !defined(MATHURGY_PAIR_EMIT)
-    float3 force=float3(0.0f);
-    float energy=0.0f;
-    float3 diagonal=float3(0.0f), off_diagonal=float3(0.0f);
-#endif
     for (uint iz=0; iz<extent.z; ++iz)
     for (uint iy=0; iy<extent.y; ++iy)
     for (uint ix=0; ix<extent.x; ++ix)
     {
         uint3 c=(first+uint3(ix,iy,iz))%dims;
         uint neighbor=c.x+nx*(c.y+ny*c.z);
-        for (uint j=offsets[neighbor]; j<offsets[neighbor+1]; ++j)
+        for (uint j=offsets[neighbor]+lane_in_row; j<offsets[neighbor+1]; j+=stride)
         {
             uint other=incidence[j];
 #if defined(MATHURGY_PAIR_COUNT) || defined(MATHURGY_PAIR_EMIT)
@@ -87,8 +110,30 @@ void main(uint3 id : SV_DispatchThreadID)
 #endif
         }
     }
+#ifdef MATHURGY_PAIR_PARALLEL
+    }
+    partial_force_energy[lane]=float4(force,energy);
+    partial_diagonal[lane]=diagonal;
+    partial_off_diagonal[lane]=off_diagonal;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint step=16;step>0;step>>=1)
+    {
+        if (lane_in_row<step)
+        {
+            partial_force_energy[lane]+=partial_force_energy[lane+step];
+            partial_diagonal[lane]+=partial_diagonal[lane+step];
+            partial_off_diagonal[lane]+=partial_off_diagonal[lane+step];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (slot>=count || lane_in_row!=0) return;
+    force=partial_force_energy[lane].xyz;
+    energy=partial_force_energy[lane].w;
+    diagonal=partial_diagonal[lane];
+    off_diagonal=partial_off_diagonal[lane];
+#endif
 #ifdef MATHURGY_PAIR_COUNT
-    counts[id.x]=cursor;
+    counts[slot]=cursor;
 #elif !defined(MATHURGY_PAIR_EMIT)
     uint base=i*output_pitch;
     output_values[base]=force.x;

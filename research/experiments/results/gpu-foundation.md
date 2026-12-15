@@ -879,3 +879,62 @@ Five paired warm-up and measured processes on Radeon 8060S passed all 23 stages,
 QR shapes are four times taller than their order, with five RHS columns. Reusing factors reduces the 256-matrix resident interval by 4.32–9.93x. Preparation copies and numerical verification are outside timed intervals. Generalized eigen timings include factorization, congruence, Jacobi and backsolve.
 
 Median max/min process-median spread was 2.47% on D3D12 and 0.95% on Vulkan. Outliers include the order-32, 256-matrix QR solve (D3D12 1.95x, Vulkan 1.98x) and the order-16, 256-matrix symmetric eigensolver (Vulkan 3.63x). The timing-state investigation remains open. Apparent inversions between symmetric, complex and generalized solver timings at large populations must not be interpreted as intrinsic arithmetic costs.
+
+### Periodic pair schedules
+
+Five paired warm-up and measured processes on Radeon 8060S passed all
+23 stages, with 1080 measured and 1080 warm-up process timing samples
+across 36 configurations per API. Recomputed medians agree with the
+summaries; error logs are empty. See the
+[qualification contract](../../../docs/gpu-qualification.md#periodic-incidence-reduction).
+GPU intervals in microseconds, full / atomic / incidence:
+
+| Particles | Distribution | Lifecycle | D3D12 | Vulkan |
+| ---: | --- | --- | ---: | ---: |
+| 64 | Clustered | Retained | 15.00 / 223.36 / 2.16 | 20.84 / 218.08 / 3.36 |
+| 64 | Clustered | Rebuilt | 21.16 / 257.48 / 42.04 | 25.76 / 261.68 / 52.16 |
+| 64 | Dispersed | Retained | 21.92 / 20.20 / 2.16 | 31.40 / 20.48 / 2.80 |
+| 64 | Dispersed | Rebuilt | 28.20 / 68.52 / 53.32 | 36.40 / 85.40 / 69.76 |
+| 257 | Clustered | Retained | 47.56 / 1618.84 / 7.72 | 67.20 / 2805.56 / 16.88 |
+| 257 | Clustered | Rebuilt | 55.84 / 1746.00 / 158.12 | 74.56 / 2957.96 / 188.16 |
+| 257 | Dispersed | Retained | 48.72 / 78.44 / 3.32 | 71.08 / 82.20 / 5.08 |
+| 257 | Dispersed | Rebuilt | 57.00 / 179.28 / 113.08 | 78.72 / 230.40 / 157.40 |
+| 1025 | Clustered | Retained | 177.04 / 25519.68 / 250.24 | 254.04 / 46423.80 / 214.08 |
+| 1025 | Clustered | Rebuilt | 185.20 / 26057.16 / 1214.32 | 262.56 / 47046.08 / 1272.52 |
+| 1025 | Dispersed | Retained | 157.80 / 1368.60 / 18.20 | 236.00 / 2467.68 / 29.92 |
+| 1025 | Dispersed | Rebuilt | 166.20 / 1686.96 / 338.40 | 243.44 / 2888.36 / 486.20 |
+
+The independent reference gives 2016/180, 32896/3200 and
+524800/52267 clustered/dispersed pairs. These benchmark positions
+differ slightly from the boundary-injected qualification fixtures.
+Full traversal wins all rebuilt cases on GPU and complete submission.
+Retained incidence wins five of six D3D12 and all six Vulkan GPU
+comparisons; the 1025 clustered Vulkan full/incidence complete
+submission medians are 311.5/342.6 microseconds, reversing the GPU
+ordering. For 1025 dispersed, retained incidence wins over full by
+8.67x/7.89x GPU and 2.97x/3.03x complete submission. Approximate
+additional rebuild cost divided by retained GPU saving suggests
+break-even at 2.23/2.18 total evaluations per topology
+for that dispersed case; the estimate subtracts separate medians,
+not separately measured preparation times.
+
+At capacity 524800, endpoints occupy 4.004 MiB (8 bytes/pair);
+incidence adds 4.004 MiB and ten-component pair values add 20.020 MiB
+(56 bytes/pair including endpoints, 28.027 MiB total). These logical
+sizes exclude row offsets, scans, bin and sort scratch and native
+allocation overhead. Full traversal needs no pair-proportional
+storage. All benchmark schedules share the same provisioned fixture
+allocations; this is an accounting comparison of required buffers,
+not a measured peak-memory experiment. Pair-parallel dispatch uses
+capacity rather than realized count.
+
+The portable CAS accumulation is particularly unfavorable for
+clustered interactions. The measurements do not establish the
+cost of native FP32 atomics or isolate contention from shader
+execution and memory traffic. Median max/min process-median
+spread is 0.97%/0.84% across the configurations; the largest spread
+is 1.168x for Vulkan clustered retained incidence at 1025 particles.
+Retain the measured controls and compare parallel destination-owned
+traversal, avoiding pair-proportional storage and shortening
+accumulation chains. No trajectory-level conservation conclusion
+follows from this campaign.

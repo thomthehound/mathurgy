@@ -38,7 +38,9 @@ inline std::uint32_t validate_periodic_pairs(periodic_pair_parameters parameters
 // Cutoff is strictly less than half each period and each cell width.
 // Intermediate arithmetic is finite normal or zero. Output is disjoint
 // from inputs; no pair storage, allocation, initialization or host wait.
-template<class Device, class Pipeline, class Buffer>
+// The parallel schedule uses 32 lanes per destination and a local reduction
+// tree. Select the matching pipeline explicitly; no additional storage.
+template<unsigned Lanes=1, class Device, class Pipeline, class Buffer>
 void periodic_pairs_full(Device& device, Pipeline& pipeline, periodic_pair_parameters parameters,
                          matrix_view<float,Buffer> positions,
                          buffer_view<std::uint32_t,Buffer> sorted_keys,
@@ -58,7 +60,10 @@ void periodic_pairs_full(Device& device, Pipeline& pipeline, periodic_pair_param
     const auto n=static_cast<std::uint32_t>(p.rows);
     const buffer_range<Buffer> reads[]{positions.bytes(),sorted_keys.bytes(),incidence.bytes(),offsets.bytes()},
         writes[]{output.bytes()};
-    device.dispatch(pipeline,{scan_tiles(n)},reads,writes,
+    static_assert(Lanes==1 || Lanes==32);
+    const auto tiles=Lanes==1?scan_tiles(n):(n+3)/4;
+    const groups launch=tiles<=65535u?groups{tiles}:groups{256,(tiles+255)/256};
+    device.dispatch(pipeline,launch,reads,writes,
         {n,static_cast<std::uint32_t>(p.row_stride),static_cast<std::uint32_t>(o.row_stride),g.x,
          g.y,g.z,std::bit_cast<std::uint32_t>(l[0]),std::bit_cast<std::uint32_t>(l[1]),
          std::bit_cast<std::uint32_t>(l[2]),std::bit_cast<std::uint32_t>(r2),

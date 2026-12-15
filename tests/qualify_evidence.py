@@ -381,3 +381,7 @@ if len(bandwidth) != 28 or bandwidth & foundation_cases("campaign"):
 periodic_pair_cases = foundation_cases("periodic-pairs")
 if len(periodic_pair_cases) != 36 or periodic_pair_cases & foundation_cases("campaign"):
     raise AssertionError("periodic pair benchmark matrix mismatch")
+
+periodic_full_cases = foundation_cases("periodic-full-schedules")
+if len(periodic_full_cases) != 24 or len(periodic_full_cases & periodic_pair_cases) != 12:
+    raise AssertionError("periodic full schedule matrix mismatch")

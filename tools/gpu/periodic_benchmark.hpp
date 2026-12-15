@@ -6,7 +6,7 @@
 namespace mathurgy::qualification {
 
 template<class Device>
-void benchmark_periodic_pairs(Device& device,const std::filesystem::path& shaders) {
+void benchmark_periodic_pairs(Device& device,const std::filesystem::path& shaders,bool full_schedules=false) {
     using gpu::memory;
     auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
     auto bin=device.create_pipeline(gpu::kernel::periodic_bin_keys,shaders);
@@ -17,6 +17,7 @@ void benchmark_periodic_pairs(Device& device,const std::filesystem::path& shader
     auto scatter=device.create_pipeline(gpu::kernel::radix_scatter_uint,shaders);
     auto csr=device.create_pipeline(gpu::kernel::csr_offsets,shaders);
     auto full=device.create_pipeline(gpu::kernel::periodic_pairs_full,shaders);
+    auto parallel=device.create_pipeline(gpu::kernel::periodic_pairs_parallel,shaders);
     auto pair_count=device.create_pipeline(gpu::kernel::periodic_pairs_count,shaders);
     auto pair_emit=device.create_pipeline(gpu::kernel::periodic_pairs_emit,shaders);
     auto atomic=device.create_pipeline(gpu::kernel::periodic_pairs_atomic,shaders);
@@ -97,17 +98,19 @@ void benchmark_periodic_pairs(Device& device,const std::filesystem::path& shader
                     endpoints.view(),total.view(),cursors.native(),offsets.native(),
                     incidence_total.native(),incidence.view());
             };
-            for (unsigned schedule=0;schedule<3;++schedule) {
+            for (unsigned schedule=0;schedule<(full_schedules?2u:3u);++schedule) {
+                const bool parallel_full=full_schedules && schedule==1;
+                const bool half=!full_schedules && schedule!=0;
                 const auto prepare_topology=[&] {
                     build_bins();
-                    if (schedule) build_pairs();
+                    if (half) build_pairs();
                     if (schedule==2) build_incidence();
                 };
                 for (unsigned rebuild=0;rebuild<2;++rebuild) {
                     if (!rebuild) {
                         device.begin(); prepare_topology(); device.submit();
                     }
-                    foundation_samples(device,schedule==0?"periodic_full":
+                    foundation_samples(device,parallel_full?"periodic_full_parallel":schedule==0?"periodic_full":
                         schedule==1?"periodic_atomic":"periodic_incidence",n,10,capacity,
                         2*distribution+rebuild,[&] {
                             device.begin(); gpu::copy(device,initial.view(),output.view()); device.submit();
@@ -115,6 +118,9 @@ void benchmark_periodic_pairs(Device& device,const std::filesystem::path& shader
                             if (rebuild) prepare_topology();
                             if (!schedule) gpu::periodic_pairs_full(device,full,params,positions.matrix(pl),
                                 keys.view(),indices.view(),bins.view(),output.matrix(ol));
+                            else if (parallel_full)
+                                gpu::periodic_pairs_full<32>(device,parallel,params,positions.matrix(pl),
+                                    keys.view(),indices.view(),bins.view(),output.matrix(ol));
                             else if (schedule==1) {
                                 gpu::fill32(device,fill,output.matrix(ol),0.f);
                                 gpu::periodic_pairs_atomic(device,atomic,params,positions.matrix(pl),
@@ -125,10 +131,10 @@ void benchmark_periodic_pairs(Device& device,const std::filesystem::path& shader
                         },[&] {
                             device.begin();
                             gpu::copy(device,output.view(),read.view());
-                            if (schedule) gpu::copy(device,total.view(),total_read.view());
+                            if (half) gpu::copy(device,total.view(),total_read.view());
                             device.submit();
                             std::vector<float> actual(seed.size()); read.read(actual);
-                            if (schedule) {
+                            if (half) {
                                 std::array<std::uint32_t,1> observed{};
                                 total_read.read(observed);
                                 if (observed[0]!=pair_count_ref)

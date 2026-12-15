@@ -469,3 +469,11 @@ separate cases, not a trajectory. The benchmark checks every output
 component and total momentum, energy and virial, output guards, and
 resident pair count for half-pair schedules. Pair-parallel dispatch
 currently covers capacity, not just realized pair count.
+
+The periodic-full-schedules suite compares the scalar and 32-lane
+destination-owned schedules using the same position populations,
+timing boundaries and independent reference as periodic-pairs. Four
+destinations share a workgroup; each lane walks a strided subset of
+each adjacent cell's incidence. A fixed local reduction tree combines
+the ten components. The topology and global storage contract is
+unchanged; no pair population or incidence workspace is required.

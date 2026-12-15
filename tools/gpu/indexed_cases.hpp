@@ -457,6 +457,7 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
         // Destination-owned full neighbor evaluation uses the freshly rebuilt
         // bins. A quadratic host oracle is independent of cell traversal.
         auto pairs=device.create_pipeline(gpu::kernel::periodic_pairs_full,shaders);
+        auto parallel_pairs=device.create_pipeline(gpu::kernel::periodic_pairs_parallel,shaders);
         auto pair_count=device.create_pipeline(gpu::kernel::periodic_pairs_count,shaders);
         auto pair_emit=device.create_pipeline(gpu::kernel::periodic_pairs_emit,shaders);
         auto pair_atomic=device.create_pipeline(gpu::kernel::periodic_pairs_atomic,shaders);
@@ -634,6 +635,13 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
                 gpu::copy(device,output.view(),read.view());
                 device.submit(); read.read(actual);
                 verify("atomic");
+                device.begin();
+                gpu::copy(device,initial.view(),output.view());
+                gpu::periodic_pairs_full<32>(device,parallel_pairs,params,positions.matrix(pl,start),
+                    keys.view(),indices.view(),offsets.view(),output.matrix(ol,start));
+                gpu::copy(device,output.view(),read.view());
+                device.submit(); read.read(actual);
+                verify("parallel");
                 device.begin();
                 gpu::copy(device,initial.view(),output.view());
                 prepare_incidence(capacity);
