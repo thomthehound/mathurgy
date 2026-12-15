@@ -175,6 +175,39 @@ recovery duration: characterize sustained demand and
 short-burst restart separately rather than assign a
 universal wake-up penalty.
 
+## Sustained useful-work delivery
+
+The idle-entry and clock-policy reversal experiments establish
+a substantial cost of intermittent delivery on the measured
+platform. Deliberate gaps and synchronous benchmark validation
+do not establish starvation in an application with resident
+dependencies and bounded asynchronous admission.
+
+Treat work availability and delivery as planning constraints
+independent of kernel throughput. Distinguish ready work,
+dependency-limited work, resource-limited admission and
+exhausted work. Preserve the dependency graph and resource
+lifetimes; keep independent ready work available to native
+execution without unnecessary host completion or readback.
+Device-produced counts and decisions should remain resident
+when native mechanisms can express their consumers.
+
+Compare batching, reuse of prepared state, independent
+in-flight work and host/device overlap using equivalent
+numerical work. Measure completed useful work per elapsed
+wall interval, latency, submission and recording costs,
+admission stalls and peak live storage. Attribute queue gaps
+only with timing evidence that establishes the relevant
+execution boundaries; command interval sums are not physical
+engine occupancy. More queued work or higher utilization
+alone does not establish a better schedule.
+
+Optimize delivery under normal platform policy. Do not fill
+genuine idle periods with artificial work, hold peak clocks
+as a prerequisite, or treat a platform-specific idle threshold
+as a scheduling invariant. A target may be legitimately idle
+while another target executes the critical path.
+
 ## Platform survey and empirical calibration
 
 A platform survey and benchmark tool supplies a persistent local
