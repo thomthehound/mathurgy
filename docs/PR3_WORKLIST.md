@@ -63,13 +63,14 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Qualify grouped and depthwise spatial cross-correlation with explicit window geometry and pitched channels.
 - [x] Qualify packed signed INT8 spatial contraction and exact fixed-point requantization with rounding and saturation.
 - [x] Qualify local-halo FP32 spatial contraction and fused INT8 contraction/requantization.
-- [ ] Measure direct, local halo, explicit global halo and separate/fused integer epilogues with exact results.
+- [x] Measure direct, local halo, explicit global halo and separate/fused integer epilogues with exact results.
 
-- [ ] Establish only the multidimensional view, pitch, indexing, boundary and halo contracts required by field and transform workloads. Represent logical extents separately from allocation and storage layout.
-- [ ] Resident local stencils, periodic and explicit nonperiodic boundary conditions, separable basis actions, grouped/depthwise spatial contractions and quantized spatial contraction with stated accumulator, rounding and saturation behavior.
-- [ ] Block-sparse contraction with reusable topology and independently refreshed coefficients; compare directly against dense and scalar sparse representations including setup and memory costs.
-- [ ] Matrix-free elliptic operator and conservative field evolution; qualify manufactured solutions, assembled/reference operator agreement, grid/time refinement and conservation. Compare the periodic finite-difference elliptic solve against the continuous spectral solve under grid refinement. Exercise a quantized spatial block against an exact integer reference.
-- [ ] Measure direct indexing, local tiles, fused epilogues, halo materialization and intermediate lifetimes on both GPU APIs.
+- [x] Establish only the multidimensional view, pitch, indexing, boundary and halo contracts required by field and transform workloads. Represent logical extents separately from allocation and storage layout.
+- [x] Resident local stencils, periodic and explicit nonperiodic boundary conditions, separable basis actions, grouped/depthwise spatial contractions and quantized spatial contraction with stated accumulator, rounding and saturation behavior.
+- [x] Block-sparse contraction with reusable topology and independently refreshed coefficients; compare directly against dense and scalar sparse representations including setup and memory costs.
+- [x] Matrix-free elliptic operator and conservative field evolution; qualify manufactured solutions, assembled/reference operator agreement, grid/time refinement and conservation. Compare the periodic finite-difference elliptic solve against the continuous spectral solve under grid refinement. Exercise a quantized spatial block against an exact integer reference.
+- [x] Measure direct indexing, local tiles, fused epilogues, halo materialization and intermediate lifetimes on both GPU APIs.
+- [ ] Complete installed structured-field and spatial consumer qualification and close T3.
 
 ## T4 — Dense numerical algebra and precision
 

@@ -13,6 +13,8 @@
 #include <mathurgy/gpu/direct_solve.hpp>
 #include <mathurgy/gpu/reduction.hpp>
 #include <mathurgy/gpu/sliced_csr.hpp>
+#include <mathurgy/gpu/block_csr.hpp>
+#include <mathurgy/gpu/spatial.hpp>
 #include <mathurgy/gpu/indexed.hpp>
 #include <array>
 #include <charconv>
@@ -185,6 +187,70 @@ int main(int argc, char** argv) {
                 if (!std::isfinite(actual[i]) || std::abs(actual[i]-solution[i])>2e-5f)
                     throw std::runtime_error("installed periodic Poisson mismatch");
             std::cout << "Installed GPU consumer: resident periodic Poisson passed\n";
+        }
+
+        {
+            using enum field_boundary;
+            const field_layout image{{4,2,1},4,8}, padded{{6,4,1},6,24};
+            const gpu::spatial_window interior{{3,3},{1,1},{1,1},{0,0},{zero,zero},1};
+            const gpu::spatial_window periodic_window{{3,3},{1,1},{1,1},{1,1},{periodic,periodic},1};
+            const std::array<float,8> pixels{1,2,3,4,5,6,7,8};
+            const std::array<float,9> taps{1,1,1,1,1,1,1,1,1};
+            const std::array<float,4> coefficients{1,2,-1,1};
+            const std::array<std::uint32_t,2> offsets{0,1};
+            const std::array<std::uint32_t,1> indices{0};
+            gpu::validate_csr(1,1,offsets,indices);
+            auto hp=upload(pixels), ht=upload(taps), hc=upload(coefficients);
+            auto ho=upload(offsets), hi=upload(indices);
+            auto p=gpu::allocate<float>(device,pixels.size(),memory::device);
+            auto t=gpu::allocate<float>(device,taps.size(),memory::device);
+            auto c=gpu::allocate<float>(device,coefficients.size(),memory::device);
+            auto o=gpu::allocate<std::uint32_t>(device,offsets.size(),memory::device);
+            auto i=gpu::allocate<std::uint32_t>(device,indices.size(),memory::device);
+            auto h=gpu::allocate<float>(device,padded.span_size(),memory::device);
+            auto field=gpu::allocate<float>(device,image.span_size(),memory::device);
+            auto result=gpu::allocate<float>(device,image.span_size(),memory::device);
+            auto read_result=gpu::allocate<float>(device,image.span_size(),memory::readback);
+            auto halo=device.create_pipeline(gpu::kernel::materialize_halo,argv[1]);
+            auto spatial=device.create_pipeline(gpu::kernel::spatial_contract,argv[1]);
+            auto blocks=device.create_pipeline(gpu::kernel::block_spmm,argv[1]);
+            const gpu::block_csr_topology topology(1,2,2,o.view(),i.view());
+            device.begin();
+            gpu::copy(device,hp.view(),p.view()); gpu::copy(device,ht.view(),t.view());
+            gpu::copy(device,hc.view(),c.view()); gpu::copy(device,ho.view(),o.view());
+            gpu::copy(device,hi.view(),i.view());
+            gpu::materialize_halo(device,halo,gpu::field(p.view(),image),
+                gpu::field(h.view(),padded),{1,1},{periodic,periodic});
+            gpu::spatial_contract(device,spatial,gpu::field(h.view(),padded),
+                t.matrix({1,9}),gpu::field(field.view(),image),interior);
+            gpu::block_spmm(device,blocks,fill,topology,c.view(),field.matrix({2,4}),result.matrix({2,4}));
+            gpu::copy(device,result.view(),read_result.view());
+            device.submit();
+            std::array<float,8> actual{};
+            read_result.read(actual);
+            if (actual!=std::array<float,8>{111,102,129,120,-12,-12,-12,-12})
+                throw std::runtime_error("installed spatial/block sparse composition mismatch");
+
+            const std::array<std::uint32_t,2> packed_pixels{0x04030201u,0x08070605u};
+            const std::array<std::uint32_t,3> packed_taps{0x01010101u,0x01010101u,1u};
+            const field_layout packed{{1,2,1},1,2};
+            auto hpi=upload(packed_pixels), hti=upload(packed_taps);
+            auto pi=gpu::allocate<std::uint32_t>(device,packed_pixels.size(),memory::device);
+            auto ti=gpu::allocate<std::uint32_t>(device,packed_taps.size(),memory::device);
+            auto qi=gpu::allocate<std::uint32_t>(device,packed.span_size(),memory::device);
+            auto rq=gpu::allocate<std::uint32_t>(device,packed.span_size(),memory::readback);
+            auto fused=device.create_pipeline(gpu::kernel::spatial_contract_requantize_i8,argv[1]);
+            device.begin();
+            gpu::copy(device,hpi.view(),pi.view()); gpu::copy(device,hti.view(),ti.view());
+            gpu::spatial_contract_requantize_i8(device,fused,pi.view(),image,ti.view(),{1,9},
+                gpu::field(qi.view(),packed),4,periodic_window,1,1,0);
+            gpu::copy(device,qi.view(),rq.view());
+            device.submit();
+            std::array<std::uint32_t,2> codes{};
+            rq.read(codes);
+            if (codes!=std::array<std::uint32_t,2>{0x181a1516u,0x12140f10u})
+                throw std::runtime_error("installed fused integer spatial mismatch");
+            std::cout << "Installed GPU consumer: spatial/block sparse composition and fused INT8 passed\n";
         }
 
         // Full-width signed significands and explicit resident exact results.
