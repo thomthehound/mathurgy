@@ -104,7 +104,8 @@ void qualify_attention(Device& device,const std::filesystem::path& shaders) {
             if (actual!=expected_guard) throw std::runtime_error("attention guard mismatch");
             return error;
         };
-        const double pe=verify(actual_p,p,pl,reference_p,2e-5),oe=verify(actual_o,o,ol,3e-5);
+        const double pe=verify(actual_p,p,pl,reference_p,2e-5);
+        const double oe=verify(actual_o,o,ol,reference_o,3e-5);
         for (unsigned i=0;i<rows;++i) {
             const unsigned first=mask[start+2*i],last=mask[start+2*i+1];
             double sum=0.;
