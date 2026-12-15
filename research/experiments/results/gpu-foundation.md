@@ -3093,7 +3093,12 @@ Historical Vulkan results use a top-of-pipe start and
 remain evidence under that convention. The campaign
 manifest identifies the boundary convention; automatic
 Vulkan baseline comparison rejects an incompatible
-convention. Wall measurement boundaries are unchanged.
+convention. Wall measurement boundaries are unchanged. Both host
+wall measurements end at submission completion before
+the CPU reads timestamps. D3D12's native query resolve
+is included in the completed command list; Vulkan query
+retrieval is performed after completion. Neither host
+wall metric is an isolated kernel cost.
 
 The established idle-entry transition does not establish
 the recovery duration. Short preparation and numerical
@@ -3120,3 +3125,27 @@ controlled-peak composition separately. The latter may
 use a non-submitting Vulkan holder for both backends.
 Neither the composition nor the recovery results are
 yet qualified.
+
+#### Single-query attention isolation
+
+The `attention-single` suite retains the three original
+1-query, 4096-key, 64-channel FP32 attention schedules
+and full, causal and window masks. It also records eight
+independent split-key invocations per submission using
+separate seeded partial and output workspaces and exact
+guard checks against the same binary64 reference and
+original error bound. The `attention_split_batch` CSV
+uses `inner` for invocation count (width remains 64).
+This separates single-delivery overhead from amortized
+resident execution without changing the numerical kernel
+or introducing dependencies between jobs.
+
+The existing partials shader processes at most 256 keys
+per group in 32-key tiles with 17 workgroup synchronization
+points per full tile. The single-query full fixture launches
+16 partial groups and one merge group. Backend lowering,
+workgroup synchronization, occupancy and the dependent
+merge are candidate costs, not established causes of the
+measured discrepancy. Compare the unchanged schedules
+under the completion-stage timestamp convention and
+matched clock policy before specializing the shader.

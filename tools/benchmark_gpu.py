@@ -241,6 +241,10 @@ ATTENTION_CASES = {
 }
 
 
+ATTENTION_SINGLE_CASES = {case for case in ATTENTION_CASES if case[1] == 1} | {
+    ("attention_split_batch", 1, 4096, 8, 256+mask) for mask in range(3)
+}
+
 PERIODIC_FULL_CASES = {
     ("periodic_full_parallel", n, 10, n*(n-1)//2, variant)
     for n in (64, 257, 1025) for variant in range(4)
@@ -465,6 +469,7 @@ FOUNDATION_SUITES = {
     "periodic-pairs": {case[0] for case in PERIODIC_PAIR_CASES},
     "periodic-full-schedules": {"periodic_full", "periodic_full_parallel"},
     "attention": {case[0] for case in ATTENTION_CASES},
+    "attention-single": {case[0] for case in ATTENTION_SINGLE_CASES},
     "nonlinear": {case[0] for case in NONLINEAR_CASES},
     "spatial-regime": {"spatial_regime"},
     "spatial-recovery": {"spatial_recovery_probe"},
@@ -505,6 +510,8 @@ def foundation_cases(suite):
         return PROBE_CLOCK_CASES
     if suite == "probe-composition":
         return PROBE_COMPOSITION_CASES
+    if suite == "attention-single":
+        return ATTENTION_SINGLE_CASES
     if suite in SPATIAL_TRANSITION_CASES:
         return SPATIAL_TRANSITION_CASES[suite]
     if suite in COMPLETION_CASES:

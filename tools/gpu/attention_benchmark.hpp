@@ -4,7 +4,7 @@
 namespace mathurgy::qualification {
 
 template<class Device>
-void benchmark_attention(Device& device,const std::filesystem::path& shaders) {
+void benchmark_attention(Device& device,const std::filesystem::path& shaders,bool single_only=false) {
     using gpu::memory;
     constexpr float guard=-12345.f;
     auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
@@ -17,6 +17,7 @@ void benchmark_attention(Device& device,const std::filesystem::path& shaders) {
             std::array{1u,4096u,64u,64u},std::array{64u,1024u,64u,64u},
             std::array{256u,1024u,64u,64u},std::array{512u,512u,64u,64u},
             std::array{1024u,1024u,64u,64u},std::array{257u,513u,33u,131u}}) {
+        if (single_only && rows!=1) continue;
         const row_major_layout ql{rows,width},kl{cols,width},vl{cols,channels},
             pl{rows,cols},ol{rows,channels};
         const float scale=1.f/std::sqrt(float(width));
@@ -65,6 +66,13 @@ void benchmark_attention(Device& device,const std::filesystem::path& shaders) {
             }
             auto dm=foundation_upload(device,intervals);
             const auto partial_layout=gpu::attention_partial_layout(rows,cols,channels);
+            const auto verify_output=[&] {
+                for (std::size_t i=0;i<expected.size();++i)
+                    if (!(std::abs(double(actual[i])-expected[i])<=3e-5))
+                        throw std::runtime_error("attention benchmark reference mismatch");
+                for (std::size_t i=expected.size();i<actual.size();++i)
+                    if (actual[i]!=guard) throw std::runtime_error("attention benchmark guard mismatch");
+            };
             for (unsigned schedule=0;schedule<3;++schedule) {
                 auto probabilities=gpu::allocate<float>(device,schedule==0?pl.span_size():0,memory::device);
                 auto partials=gpu::allocate<float>(device,schedule==2?partial_layout.span_size():0,memory::device);
@@ -85,13 +93,39 @@ void benchmark_attention(Device& device,const std::filesystem::path& shaders) {
                     },[&] {
                         device.begin(); gpu::copy(device,output.view(),read.view()); device.submit();
                         read.read(actual);
-                        for (std::size_t i=0;i<expected.size();++i)
-                            if (!(std::abs(double(actual[i])-expected[i])<=3e-5))
-                                throw std::runtime_error("attention benchmark reference mismatch");
-                        for (std::size_t i=expected.size();i<actual.size();++i)
-                            if (actual[i]!=guard) throw std::runtime_error("attention benchmark guard mismatch");
+                        verify_output();
                         return 0u;
                     });
+            }
+            if (single_only) {
+                constexpr unsigned jobs=8;
+                std::vector<decltype(output)> outputs,workspaces,readbacks;
+                for (unsigned i=0;i<jobs;++i) {
+                    outputs.push_back(gpu::allocate<float>(device,output.size(),memory::device));
+                    workspaces.push_back(gpu::allocate<float>(device,partial_layout.span_size(),memory::device));
+                    readbacks.push_back(gpu::allocate<float>(device,output.size(),memory::readback));
+                }
+                foundation_samples(device,"attention_split_batch",rows,cols,jobs,4*channels+mask,[&] {
+                    device.begin();
+                    for (unsigned i=0;i<jobs;++i) {
+                        gpu::fill32(device,fill,outputs[i].view(),guard);
+                        gpu::fill32(device,fill,workspaces[i].view(),guard);
+                    }
+                    device.submit();
+                },[&] {
+                    for (unsigned i=0;i<jobs;++i)
+                        gpu::attention_split(device,evaluate,merge,fill,scale,dq.matrix(ql),dk.matrix(kl),
+                            dv.matrix(vl),dm.view(),workspaces[i].matrix(partial_layout),outputs[i].matrix(ol));
+                },[&] {
+                    device.begin();
+                    for (unsigned i=0;i<jobs;++i) gpu::copy(device,outputs[i].view(),readbacks[i].view());
+                    device.submit();
+                    for (unsigned i=0;i<jobs;++i) {
+                        readbacks[i].read(actual);
+                        verify_output();
+                    }
+                    return 0u;
+                });
             }
         }
     }

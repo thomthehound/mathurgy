@@ -2731,7 +2731,7 @@ void benchmark_probe_composition(Device& device,const std::filesystem::path& sha
 
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,44> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "nonlinear",
+    constexpr std::array<std::string_view,45> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "attention-single", "nonlinear",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
         "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "radix-trace", "radix-probe", "probe-gap", "probe-gap-fine", "probe-clock", "probe-clock-profiling", "probe-clock-peak", "probe-composition", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
@@ -2760,8 +2760,8 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         benchmark_spatial(device,shaders,suite);
     } else if (suite == "periodic-pairs" || suite == "periodic-full-schedules") {
         benchmark_periodic_pairs(device,shaders,suite == "periodic-full-schedules");
-    } else if (suite == "attention") {
-        benchmark_attention(device,shaders);
+    } else if (suite == "attention" || suite == "attention-single") {
+        benchmark_attention(device,shaders,suite == "attention-single");
     } else if (suite == "nonlinear") {
         benchmark_nonlinear(device,shaders);
     } else if (suite == "dense-solvers") {
