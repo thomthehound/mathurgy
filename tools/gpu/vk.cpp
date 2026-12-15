@@ -93,7 +93,7 @@ int main(int argc, char** argv) {
         }
         if (argc == 4 && std::string_view(argv[1]) == "--eigen") {
             vk::device device(adapter_index(argv[3]));
-            qualify_symmetric_eigen(device, argv[2]);
+            qualify_eigensystems(device, argv[2]);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--qr") {
@@ -362,7 +362,7 @@ int main(int argc, char** argv) {
         qualify_csr_cg_batch(device,shaders);
         qualify_direct_solve(device, shaders, fill);
         qualify_qr(device, shaders);
-        qualify_symmetric_eigen(device, shaders);
+        qualify_eigensystems(device, shaders);
         qualify_indexed(device,shaders,fill);
         qualify_graph(device, contraction, affine, activation, residual, mean);
         auto rms = device.create_pipeline(gpu::kernel::masked_rms, shaders);

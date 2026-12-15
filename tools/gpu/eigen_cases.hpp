@@ -3,27 +3,54 @@
 #include <mathurgy/gpu/storage.hpp>
 #include <algorithm>
 #include <cmath>
+#include <complex>
+#include <type_traits>
 #include <filesystem>
 #include <iostream>
 #include <vector>
 
 namespace mathurgy::qualification {
 
-template<class Device>
-void qualify_symmetric_eigen(Device& device,const std::filesystem::path& shaders) {
+template<bool Complex,class Device>
+void qualify_eigen(Device& device,const std::filesystem::path& shaders) {
     using gpu::memory;
-    auto pipeline=device.create_pipeline(gpu::kernel::symmetric_eigen,shaders);
+    using T=std::conditional_t<Complex,complex32,float>;
+    using W=std::conditional_t<Complex,std::complex<double>,double>;
+    auto pipeline=device.create_pipeline(Complex?gpu::kernel::hermitian_eigen:gpu::kernel::symmetric_eigen,shaders);
     constexpr float guard=-12345.f,tolerance=2e-6f;
-    const auto start=device.storage_alignment()/sizeof(float);
+    constexpr T element_guard=[] {
+        if constexpr (Complex) return complex32{-12345.f,98765.f};
+        else return -12345.f;
+    }();
+    const auto alignment=device.storage_alignment();
+    const auto start=std::max<std::size_t>(1,alignment/sizeof(T));
+    const auto value_start=std::max<std::size_t>(1,alignment/sizeof(float));
+    const auto wide=[](T x)->W {
+        if constexpr (Complex) return {x.real,x.imag};
+        else return double(x);
+    };
+    const auto narrow=[](W x)->T {
+        if constexpr (Complex) return {static_cast<float>(x.real()),static_cast<float>(x.imag())};
+        else return static_cast<float>(x);
+    };
+    const auto conj=[](W x)->W {
+        if constexpr (Complex) return std::conj(x);
+        else return x;
+    };
+    const auto squared=[](W x) {
+        if constexpr (Complex) return std::norm(x);
+        else return x*x;
+    };
     constexpr unsigned batches=4;
     for (unsigned n:{1u,2u,7u,16u,32u}) {
         const row_major_layout a{n*batches,n,n+3},d{batches,n,n+5},v{n*batches,n,n+7};
         const auto at=[&](row_major_layout l,unsigned b,unsigned r,unsigned c) {
             return start+(std::size_t(b)*n+r)*l.row_stride+c;
         };
-        std::vector<float> input(start+a.span_size()+3,guard),
-                           values(start+d.span_size()+3,guard),vectors(start+v.span_size()+3,guard);
-        std::vector<double> lambda(batches*n),basis(std::size_t(batches)*n*n);
+        std::vector<T> input(start+a.span_size()+3,element_guard),vectors(start+v.span_size()+3,element_guard);
+        std::vector<float> values(value_start+d.span_size()+3,guard);
+        std::vector<double> lambda(batches*n);
+        std::vector<W> basis(std::size_t(batches)*n*n);
         for (unsigned b=0;b<batches;++b) {
             auto* q=basis.data()+std::size_t(b)*n*n;
             auto* eig=lambda.data()+b*n;
@@ -37,10 +64,16 @@ void qualify_symmetric_eigen(Device& device,const std::filesystem::path& shaders
                 for (unsigned pass=0;pass<3;++pass)
                     for (unsigned i=0;i<n;++i) for (unsigned j=i+1;j<n;++j) {
                         const double angle=double((i*7+j*13+pass*11)%31-15.0)*.037;
-                        const double c=std::cos(angle),s=std::sin(angle);
+                        const double c=std::cos(angle);
+                        W s=std::sin(angle);
+                        if constexpr (Complex) {
+                            const double phase=n==2?1.5707963267948966:
+                                double((i*11+j*5+pass*17)%37)*.17;
+                            s*=W(std::cos(phase),std::sin(phase));
+                        }
                         for (unsigned r=0;r<n;++r) {
-                            const double x=q[r*n+i],y=q[r*n+j];
-                            q[r*n+i]=c*x-s*y; q[r*n+j]=s*x+c*y;
+                            const W x=q[r*n+i],y=q[r*n+j];
+                            q[r*n+i]=c*x-conj(s)*y; q[r*n+j]=s*x+c*y;
                         }
                     }
             // Diagonal input is deliberately reversed relative to sorted output.
@@ -50,30 +83,38 @@ void qualify_symmetric_eigen(Device& device,const std::filesystem::path& shaders
                     q[r*n+(n-1-r)]=1.;
                 }
             for (unsigned r=0;r<n;++r) for (unsigned c=0;c<=r;++c) {
-                double sum=0.;
-                for (unsigned k=0;k<n;++k) sum+=q[r*n+k]*eig[k]*q[c*n+k];
-                input[at(a,b,r,c)]=static_cast<float>(sum);
+                W sum=0.;
+                for (unsigned k=0;k<n;++k) sum+=q[r*n+k]*eig[k]*conj(q[c*n+k]);
+                auto x=narrow(sum);
+                if constexpr (Complex) if (r==c) x.imag=element_guard.imag;
+                input[at(a,b,r,c)]=x;
             }
         }
-        const auto upload=[&](const std::vector<float>& data) {
-            auto h=gpu::allocate<float>(device,data.size(),memory::upload);
+        const auto upload=[&](const auto& data) {
+            using U=typename std::decay_t<decltype(data)>::value_type;
+            auto h=gpu::allocate<U>(device,data.size(),memory::upload);
             h.write(data); return h;
         };
-        auto ha=upload(input),hd=upload(values),hv=upload(vectors);
-        auto da=gpu::allocate<float>(device,input.size(),memory::device);
+        auto ha=upload(input),hv=upload(vectors);
+        auto hd=upload(values);
+        auto da=gpu::allocate<T>(device,input.size(),memory::device);
         auto dd=gpu::allocate<float>(device,values.size(),memory::device);
-        auto dv=gpu::allocate<float>(device,vectors.size(),memory::device);
-        auto ra=gpu::allocate<float>(device,input.size(),memory::readback);
+        auto dv=gpu::allocate<T>(device,vectors.size(),memory::device);
+        auto ra=gpu::allocate<T>(device,input.size(),memory::readback);
         auto rd=gpu::allocate<float>(device,values.size(),memory::readback);
-        auto rv=gpu::allocate<float>(device,vectors.size(),memory::readback);
+        auto rv=gpu::allocate<T>(device,vectors.size(),memory::readback);
         auto ds=gpu::allocate<gpu::eigen_status>(device,batches,memory::device);
         auto rs=gpu::allocate<gpu::eigen_status>(device,batches,memory::readback);
         for (unsigned budget:{0u,32u}) {
             device.begin();
             gpu::copy(device,ha.view(),da.view()); gpu::copy(device,hd.view(),dd.view());
             gpu::copy(device,hv.view(),dv.view());
-            gpu::symmetric_eigen(device,pipeline,da.matrix(a,start),dd.matrix(d,start),
-                dv.matrix(v,start),ds.view(),tolerance,budget);
+            if constexpr (Complex)
+                gpu::hermitian_eigen(device,pipeline,da.matrix(a,start),dd.matrix(d,value_start),
+                    dv.matrix(v,start),ds.view(),tolerance,budget);
+            else
+                gpu::symmetric_eigen(device,pipeline,da.matrix(a,start),dd.matrix(d,value_start),
+                    dv.matrix(v,start),ds.view(),tolerance,budget);
             gpu::copy(device,da.view(),ra.view()); gpu::copy(device,dd.view(),rd.view());
             gpu::copy(device,dv.view(),rv.view()); gpu::copy(device,ds.view(),rs.view());
             device.submit();
@@ -81,32 +122,36 @@ void qualify_symmetric_eigen(Device& device,const std::filesystem::path& shaders
             std::vector<gpu::eigen_status> status(batches);
             ra.read(original); rd.read(values); rv.read(vectors); rs.read(status);
             if (original!=input) throw std::runtime_error("eigen input changed");
-            const auto guards=[&](const auto& data,row_major_layout l) {
+            const auto guards=[](const auto& data,row_major_layout l,std::size_t offset,auto sentinel) {
                 for (std::size_t i=0;i<data.size();++i)
-                    if ((i<start || i-start>=l.span_size() || (i-start)%l.row_stride>=l.cols) &&
-                        data[i]!=guard) throw std::runtime_error("eigen output guard changed");
+                    if ((i<offset || i-offset>=l.span_size() || (i-offset)%l.row_stride>=l.cols) &&
+                        data[i]!=sentinel) throw std::runtime_error("eigen output guard changed");
             };
-            guards(values,d); guards(vectors,v);
+            guards(values,d,value_start,guard); guards(vectors,v,start,element_guard);
             for (unsigned b=0;b<batches;++b) {
                 const auto state=status[b];
-                const auto eig=[&](unsigned k) { return double(values[start+b*d.row_stride+k]); };
-                const auto vec=[&](unsigned r,unsigned k) { return double(vectors[at(v,b,r,k)]); };
-                const auto mat=[&](unsigned r,unsigned c) { return double(input[at(a,b,std::max(r,c),std::min(r,c))]); };
+                const auto eig=[&](unsigned k) { return double(values[value_start+b*d.row_stride+k]); };
+                const auto vec=[&](unsigned r,unsigned k) { return wide(vectors[at(v,b,r,k)]); };
+                const auto mat=[&](unsigned r,unsigned c)->W {
+                    const auto x=input[at(a,b,std::max(r,c),std::min(r,c))];
+                    if constexpr (Complex) if (r==c) return W(x.real,0.);
+                    return r<c?conj(wide(x)):wide(x);
+                };
                 double norm=0.,residual=0.,orthogonality=0.,spectrum=0.,projector=0.,offdiag=0.;
                 for (unsigned r=0;r<n;++r) for (unsigned c=0;c<n;++c) {
-                    const double x=mat(r,c); norm+=x*x;
-                    if (r!=c) offdiag+=x*x;
-                    double av=0.,vv=0.;
+                    const W x=mat(r,c); norm+=squared(x);
+                    if (r!=c) offdiag+=squared(x);
+                    W av=0.,vv=0.;
                     for (unsigned k=0;k<n;++k) {
-                        av+=mat(r,k)*vec(k,c); vv+=vec(k,r)*vec(k,c);
+                        av+=mat(r,k)*vec(k,c); vv+=conj(vec(k,r))*vec(k,c);
                     }
-                    const double e=av-eig(c)*vec(r,c),o=vv-(r==c?1.:0.);
-                    residual+=e*e; orthogonality+=o*o;
+                    residual+=squared(av-eig(c)*vec(r,c));
+                    orthogonality+=squared(vv-(r==c?1.:0.));
                     if (b==2 && n>=3) {
                         const auto* q=basis.data()+std::size_t(b)*n*n;
-                        const double p=vec(r,0)*vec(c,0)+vec(r,1)*vec(c,1)-
-                                       q[r*n]*q[c*n]-q[r*n+1]*q[c*n+1];
-                        projector+=p*p;
+                        const W p=vec(r,0)*conj(vec(c,0))+vec(r,1)*conj(vec(c,1))-
+                                  q[r*n]*conj(q[c*n])-q[r*n+1]*conj(q[c*n+1]);
+                        projector+=squared(p);
                     }
                 }
                 const double scale=norm>0.?std::sqrt(norm):1.;
@@ -132,7 +177,7 @@ void qualify_symmetric_eigen(Device& device,const std::filesystem::path& shaders
                     if (!state.converged || !(rel<=1e-5 && spectrum<=5e-6 &&
                         std::sqrt(projector)<=5e-5))
                         throw std::runtime_error("eigensystem residual, spectrum or cluster mismatch");
-                    std::cout << "Symmetric eigen: " << n << ", batch " << b
+                    std::cout << (Complex?"Hermitian eigen: ":"Symmetric eigen: ") << n << ", batch " << b
                               << ", sweeps " << state.sweeps << ", relative residual " << rel
                               << ", orthogonality RMS " << orth << ", scaled eigenvalue error " << spectrum
                               << ", cluster projector error " << std::sqrt(projector) << '\n';
@@ -140,6 +185,12 @@ void qualify_symmetric_eigen(Device& device,const std::filesystem::path& shaders
             }
         }
     }
+}
+
+template<class Device>
+void qualify_eigensystems(Device& device,const std::filesystem::path& shaders) {
+    qualify_eigen<false>(device,shaders);
+    qualify_eigen<true>(device,shaders);
 }
 
 }
