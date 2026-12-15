@@ -1778,3 +1778,56 @@ longest effective interval in the tested short sequences.
 The actual 750 ms cadence is not independently recorded.
 Continuous timestamped measurement is needed to resolve
 transition timing and recurrence.
+
+### Continuous queue-transition correlation
+
+Five 30-second traces of eight-dispatch spatial batches use
+a common 10 MHz Windows performance counter. Batch sequences
+are contiguous and host timestamps ordered. Every pulse trace
+starts before and ends after its corresponding Vulkan trace.
+
+| Pulse idle (ms) | Batches | GPU median per dispatch (us) | Fast batches (<300 us/dispatch) | Verified dispatches/s |
+| --- | ---: | ---: | ---: | ---: |
+| Off | 5866 | 537.75 | 0 | 1564.18 |
+| 500 | 9110 | 257.22 | 7283 | 2429.32 |
+| 625 | 8491 | 262.86 | 5955 | 2264.17 |
+| 750 | 8069 | 263.12 | 4988 | 2151.66 |
+| 1000 | 7403 | 267.14 | 3728 | 1973.99 |
+
+Throughput includes preparation, submission, readback and
+reference verification over the recorded interval. The four
+pulse traces contain 59, 47, 39 and 30 transitions overlapping
+their respective measurement windows. Mean start-to-start
+intervals over the utility traces are 507.08, 637.46, 754.10
+and 1005.75 ms, including any final cleanup transition.
+The 500 ms run improves complete throughput by 55.3%, but
+only 79.9% of batches are fast. Even the 1000 ms run gains
+26.2% over 30 seconds, unlike the short sequence.
+
+Assign batches to the most recent completed queue operation
+at submission, excluding batches whose submission/completion
+interval intersects the next operation. Pool the four runs
+by elapsed time since operation completion:
+
+| Age (ms) | Create: fast/total | Release: fast/total |
+| --- | ---: | ---: |
+| 0–150 | 4519/4519 | 4605/4605 |
+| 150–200 | approximately 95.9% of 1469 | 1545/1545 |
+| 200–500 | 0/5100 | 9221/9221 |
+| 500–550 | 0/596 | approximately 60.3% of 824 |
+| 550–1050 | 0/2486 | 0/2422 |
+
+Recovery expires near 200 ms after creation and near 550 ms
+after release, across all tested cadences. These are observed
+host-time windows, not exact GPU event timestamps or measured
+clock states. The asymmetric windows explain why equal
+intervals produce recurring slow batches even at 500 ms.
+A shorter retained-queue interval than released-queue interval
+is a possible diagnostic refinement, not a production remedy.
+
+No further pulse tuning is required for numerical expansion
+or compiler readiness. Keep measurements made with external
+intervention separate from unprimed qualification and cost
+calibration. Independent workloads, devices, stopped-utility
+repetition, power and the underlying physical mechanism remain
+unverified; they are separate platform research.
