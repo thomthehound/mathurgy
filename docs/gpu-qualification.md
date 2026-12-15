@@ -616,3 +616,35 @@ recomputing the row normalization and scores for each. The schedule
 does not expose probabilities to downstream consumers. It is an
 explicit alternative to materialization, not a substitution when
 probabilities have independent consumers.
+
+Both APIs passed tiled attention qualification. The larger cross-tile
+fixture includes a late increase in the maximum logit, positive and
+negative queries, and a 131-channel output. Maximum absolute errors
+against the FP64 reference (identical printed maxima on both APIs):
+
+| Queries | Keys | Width | Value width | Materialized probability | Materialized output | Tiled output |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 17 | 31 | 7 | 13 | 6.82154e-8 | 2.17846e-7 | 2.17846e-7 |
+| 33 | 129 | 33 | 17 | 8.91065e-8 | 3.94828e-7 | 2.80198e-7 |
+| 65 | 257 | 64 | 65 | 2.58507e-8 | 9.48749e-8 | 9.48749e-8 |
+| 10 | 513 | 33 | 131 | 6.39451e-8 | 1.67902e-7 | 1.67902e-7 |
+
+Empty populations and singleton cases are exact for both schedules.
+The measured errors do not imply bitwise equivalence or a universal
+accuracy ordering.
+
+The attention benchmark compares the complete resident contraction,
+normalization and value accumulation, using compact operands and
+identical inputs and masks for each schedule. CSV rows, cols and inner
+are query count, key count and query/key width; variant is four times
+the value width plus mask kind (0 full, 1 right-aligned causal, 2
+right-aligned causal window of at most 64 keys). The query population
+does not exceed the key population. The reference is independent FP64,
+using bounded dyadic operands and scale 1/sqrt(width) rounded to FP32.
+Every timed output is checked against the reference, with a 3e-5
+absolute tolerance and exact guards. Allocation, input upload, output
+seeding, readback and reference construction are outside the timed
+interval. Materialized execution requires 4*rows*cols additional
+logical bytes; tiled execution allocates no such workspace. Probabilities
+are not independently consumed in this experiment. No peak native
+allocation or physical transfer-volume measurement is implied.

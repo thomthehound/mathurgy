@@ -430,3 +430,7 @@ with TemporaryDirectory() as tmp:
         pass
     else:
         raise AssertionError("accepted incorrect overlap stream transfer volume")
+
+attention_cases = foundation_cases("attention")
+if len(attention_cases) != 36 or attention_cases & foundation_cases("campaign"):
+    raise AssertionError("attention benchmark matrix mismatch")

@@ -1,0 +1,94 @@
+#pragma once
+#include <mathurgy/gpu/attention.hpp>
+
+namespace mathurgy::qualification {
+
+template<class Device>
+void benchmark_attention(Device& device,const std::filesystem::path& shaders) {
+    using gpu::memory;
+    constexpr float guard=-12345.f;
+    auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
+    auto softmax=device.create_pipeline(gpu::kernel::masked_softmax_fp32,shaders);
+    auto tiled=device.create_pipeline(gpu::kernel::attention_tiled,shaders);
+    auto gemm=gpu::make_gemm_pipelines(device,shaders,fill);
+    for (auto [rows,cols,width,channels]:{
+            std::array{1u,4096u,64u,64u},std::array{64u,1024u,64u,64u},
+            std::array{256u,1024u,64u,64u},std::array{512u,512u,64u,64u},
+            std::array{1024u,1024u,64u,64u},std::array{257u,513u,33u,131u}}) {
+        const row_major_layout ql{rows,width},kl{cols,width},vl{cols,channels},
+            pl{rows,cols},ol{rows,channels};
+        const float scale=1.f/std::sqrt(float(width));
+        const auto fixture=[](std::size_t count,unsigned salt) {
+            std::vector<float> data(count);
+            for (std::size_t i=0;i<count;++i) {
+                std::uint32_t bits=static_cast<std::uint32_t>(i)*0x9e3779b9u+salt;
+                bits^=bits>>16;
+                bits*=0x85ebca6bu;
+                bits^=bits>>13;
+                data[i]=float(int(bits%257)-128)/64.f;
+            }
+            return data;
+        };
+        const auto q=fixture(ql.span_size(),11),k=fixture(kl.span_size(),23),
+            v=fixture(vl.span_size(),47);
+        auto dq=foundation_upload(device,q),dk=foundation_upload(device,k),
+            dv=foundation_upload(device,v);
+        auto output=gpu::allocate<float>(device,ol.span_size()+3,memory::device);
+        auto read=gpu::allocate<float>(device,output.size(),memory::readback);
+        std::vector<float> actual(output.size());
+        for (unsigned mask=0;mask<3;++mask) {
+            std::vector<std::uint32_t> intervals(2*rows);
+            std::vector<double> expected(ol.span_size()), scores(cols);
+            for (unsigned row=0;row<rows;++row) {
+                const unsigned last=mask==0?cols:cols-rows+row+1;
+                const unsigned first=mask==2 && last>64?last-64:0;
+                intervals[2*row]=first; intervals[2*row+1]=last;
+                double peak=-std::numeric_limits<double>::infinity();
+                for (unsigned key=first;key<last;++key) {
+                    double dot=0.;
+                    for (unsigned i=0;i<width;++i)
+                        dot+=double(q[row*width+i])*k[key*width+i];
+                    scores[key]=dot*scale;
+                    peak=std::max(peak,scores[key]);
+                }
+                double total=0.;
+                for (unsigned key=first;key<last;++key) {
+                    scores[key]=std::exp(scores[key]-peak); total+=scores[key];
+                }
+                for (unsigned key=first;key<last;++key) {
+                    const double weight=scores[key]/total;
+                    for (unsigned c=0;c<channels;++c)
+                        expected[row*channels+c]+=weight*v[key*channels+c];
+                }
+            }
+            auto dm=foundation_upload(device,intervals);
+            for (bool fused:{false,true}) {
+                auto probabilities=gpu::allocate<float>(device,fused?0:pl.span_size(),memory::device);
+                foundation_samples(device,fused?"attention_tiled":"attention_materialized",
+                    rows,cols,width,4*channels+mask,[&] {
+                        device.begin();
+                        gpu::fill32(device,fill,output.view(),guard);
+                        device.submit();
+                    },[&] {
+                        if (fused)
+                            gpu::attention_tiled(device,tiled,fill,scale,dq.matrix(ql),dk.matrix(kl),
+                                dv.matrix(vl),dm.view(),output.matrix(ol));
+                        else
+                            gpu::attention_materialized(device,gemm,softmax,scale,dq.matrix(ql),dk.matrix(kl),
+                                dv.matrix(vl),dm.view(),probabilities.matrix(pl),output.matrix(ol));
+                    },[&] {
+                        device.begin(); gpu::copy(device,output.view(),read.view()); device.submit();
+                        read.read(actual);
+                        for (std::size_t i=0;i<expected.size();++i)
+                            if (!(std::abs(double(actual[i])-expected[i])<=3e-5))
+                                throw std::runtime_error("attention benchmark reference mismatch");
+                        for (std::size_t i=expected.size();i<actual.size();++i)
+                            if (actual[i]!=guard) throw std::runtime_error("attention benchmark guard mismatch");
+                        return 0u;
+                    });
+            }
+        }
+    }
+}
+
+}
