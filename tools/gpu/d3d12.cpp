@@ -76,13 +76,23 @@ void spatial_context_prime(std::string_view mode,unsigned index,const char* hold
     ComPtr<ID3D12Device> device;
     check(D3D12CreateDevice(adapter.Get(),D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(&device)),"D3D12CreateDevice");
     ComPtr<ID3D12CommandQueue> queue;
-    if (mode!="device") {
+    if (mode!="device" && mode!="device-split") {
         D3D12_COMMAND_QUEUE_DESC queue_desc{};
         queue_desc.Type=mode=="queue-direct"?D3D12_COMMAND_LIST_TYPE_DIRECT:
                         mode=="queue-copy"?D3D12_COMMAND_LIST_TYPE_COPY:D3D12_COMMAND_LIST_TYPE_COMPUTE;
         check(device->CreateCommandQueue(&queue_desc,IID_PPV_ARGS(&queue)),"CreateCommandQueue");
     }
-    if (hold) mathurgy::qualification::wait_spatial_release(hold);
+    if (hold) {
+        mathurgy::qualification::wait_spatial_release(hold);
+        if (mode=="queue-split" || mode=="device-split") {
+            queue.Reset();
+            std::cout << "spatial split,queue,PASS\n";
+            mathurgy::qualification::wait_spatial_release(hold);
+            device.Reset();
+            std::cout << "spatial split,device,PASS\n";
+            mathurgy::qualification::wait_spatial_release(hold);
+        }
+    }
 }
 }
 
@@ -262,10 +272,12 @@ int main(int argc, char** argv) {
             if (freopen_s(&output,argv[4],"w",stdout)!=0)
                 throw std::runtime_error("cannot open spatial prime output");
             const std::string_view mode=argc>=6?argv[5]:"sustained";
-            if (argc==7 && mode!="device" && mode!="queue")
+            const bool split=mode=="device-split" || mode=="queue-split";
+            if ((argc==7 && !split && mode!="device" && mode!="queue") ||
+                (split && argc!=7))
                 throw std::invalid_argument("invalid retained intervention");
             if (mode=="process" || mode=="factory" || mode=="adapter" || mode=="device" || mode=="queue" ||
-                mode=="queue-direct" || mode=="queue-copy") {
+                mode=="queue-direct" || mode=="queue-copy" || split) {
                 spatial_context_prime(mode,adapter_index(argv[3]),argc==7?argv[6]:nullptr);
             } else {
                 d3d12::device device(adapter_index(argv[3]));

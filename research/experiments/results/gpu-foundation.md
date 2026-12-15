@@ -1561,3 +1561,32 @@ alone does not explain recovery. The physical engine mapping,
 clock behavior and driver scheduling policy remain unmeasured.
 Retain an idle compute queue across idle intervals and compare
 with a retained bare device to distinguish lifetime from creation.
+
+### Retained compute queue lifetime
+
+All six stages passed on Radeon 8060S under Windows 11 build
+26300, High performance scheme, with 72 numerical probes and
+four successful child processes. Median GPU intervals in
+microseconds:
+
+| Phase | Device 1 | Compute 1 | Compute 2 | Device 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | 537.48 | 538.44 | 538.24 | 537.68 |
+| Child ready | 535.76 | 261.48 | 261.76 | 536.76 |
+| Held, 1 s idle | 535.76 | 536.20 | 536.00 | 539.28 |
+| Held, further 5 s idle | 539.00 | 538.48 | 537.76 | 538.56 |
+| Child exited | 524.40 | 251.76 | 252.40 | 525.12 |
+| Post-exit, 1 s idle | 539.52 | 538.56 | 537.56 | 745.60 |
+
+The compute readiness wall intervals are 315.6 and 317.9 us;
+the post-exit wall intervals are 325.0 and 302.8 us. An idle
+retained compute queue does not sustain the fast regime.
+Both creation and subsequent child teardown restore it
+transiently; after either event one second of idle restores
+the slow regime. The second event includes queue and device
+release and process exit, so it does not isolate queue
+destruction. The final bare-device control contains elevated
+first and second post-idle probes (1271.59 and 745.60 us),
+followed by 537.12 us. Bare-device controls never enter the
+fast regime. Separate the release boundaries while retaining
+the device and process. No physical mechanism is established.

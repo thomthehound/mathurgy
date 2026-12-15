@@ -206,6 +206,9 @@ SPATIAL_QUEUE_RECOVERY_CASES = {("spatial_recovery_queues_probe",192,256,16,phas
 SPATIAL_LIFETIME_MODES = ("device", "queue", "queue", "device")
 SPATIAL_LIFETIME_RECOVERY_CASES = {("spatial_recovery_lifetime_probe",192,256,16,phase)
                                    for phase in range(6*len(SPATIAL_LIFETIME_MODES))}
+SPATIAL_RELEASE_MODES = ("device-split", "queue-split", "queue-split", "device-split")
+SPATIAL_RELEASE_RECOVERY_CASES = {("spatial_recovery_release_probe",192,256,16,phase)
+                                  for phase in range(9*len(SPATIAL_RELEASE_MODES))}
 SPATIAL_TRANSITION_DEPTHS = (0, 1, 8, *(32 for _ in range(10)), 0, 0, 0)
 SPATIAL_TRANSITION_CASES = {
     "spatial-transition-" + kind: {
@@ -421,6 +424,7 @@ FOUNDATION_SUITES = {
     "spatial-recovery-context": {"spatial_recovery_context_probe"},
     "spatial-recovery-queues": {"spatial_recovery_queues_probe"},
     "spatial-recovery-lifetime": {"spatial_recovery_lifetime_probe"},
+    "spatial-recovery-release": {"spatial_recovery_release_probe"},
     "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
@@ -445,7 +449,7 @@ def foundation_cases(suite):
         return SPATIAL_TRANSITION_CASES[suite]
     if suite in COMPLETION_CASES:
         return COMPLETION_CASES[suite]
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES | ND_FOURIER_CASES | POISSON_CASES | FIELD_POISSON_CASES | BLOCK_SPARSE_CASES | SPATIAL_CASES | PRECISION_CASES | DENSE_SOLVER_CASES | PERIODIC_PAIR_CASES | PERIODIC_FULL_CASES | ATTENTION_CASES | NONLINEAR_CASES | SPATIAL_REGIME_CASES | SPATIAL_RECOVERY_CASES | SPATIAL_MINIMAL_RECOVERY_CASES | SPATIAL_CONTEXT_RECOVERY_CASES | SPATIAL_QUEUE_RECOVERY_CASES | SPATIAL_LIFETIME_RECOVERY_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES | ND_FOURIER_CASES | POISSON_CASES | FIELD_POISSON_CASES | BLOCK_SPARSE_CASES | SPATIAL_CASES | PRECISION_CASES | DENSE_SOLVER_CASES | PERIODIC_PAIR_CASES | PERIODIC_FULL_CASES | ATTENTION_CASES | NONLINEAR_CASES | SPATIAL_REGIME_CASES | SPATIAL_RECOVERY_CASES | SPATIAL_MINIMAL_RECOVERY_CASES | SPATIAL_CONTEXT_RECOVERY_CASES | SPATIAL_QUEUE_RECOVERY_CASES | SPATIAL_LIFETIME_RECOVERY_CASES | SPATIAL_RELEASE_RECOVERY_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 
@@ -963,12 +967,14 @@ def main():
                              args.backend != "vk" or not args.no_run_warmup or args.baseline):
         parser.error("--prime-d3d12 requires a Vulkan spatial transition suite, --no-run-warmup and no baseline")
     recovery = foundation and args.suite in ("spatial-recovery", "spatial-recovery-minimal",
-                                             "spatial-recovery-context", "spatial-recovery-queues", "spatial-recovery-lifetime")
+                                             "spatial-recovery-context", "spatial-recovery-queues", "spatial-recovery-lifetime",
+                                             "spatial-recovery-release")
     recovery_modes = {
         "spatial-recovery-minimal": ("context", "empty", "setup", "dispatch"),
         "spatial-recovery-context": ("process", "factory", "adapter", "device", "queue", "context"),
         "spatial-recovery-queues": SPATIAL_QUEUE_MODES,
         "spatial-recovery-lifetime": SPATIAL_LIFETIME_MODES,
+        "spatial-recovery-release": SPATIAL_RELEASE_MODES,
     }.get(args.suite, ())
     sustained_primes = {"spatial-recovery": 4, "spatial-recovery-minimal": 2}.get(args.suite, 0)
     if recovery and (os.name != "nt" or args.backend != "vk" or not args.no_run_warmup or args.baseline):
@@ -1108,7 +1114,10 @@ def main():
                         try:
                             for i, mode in enumerate(recovery_modes, 1):
                                 log = intervention_dir / f"d3d12-prime-{i}.stdout.log"
-                                if log.read_text(encoding="utf-8").splitlines()[-1:] != [f"spatial prime,{mode},PASS"]:
+                                expected = [f"spatial prime,{mode},PASS"]
+                                if mode in SPATIAL_RELEASE_MODES:
+                                    expected[:0] = ["spatial split,queue,PASS", "spatial split,device,PASS"]
+                                if log.read_text(encoding="utf-8").splitlines()[-len(expected):] != expected:
                                     raise ValueError("missing successful spatial intervention: " + mode)
                             for i in range(len(recovery_modes)+1, len(recovery_modes)+sustained_primes+1):
                                 prime_name = f"d3d12-prime-{i}"

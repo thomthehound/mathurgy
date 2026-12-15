@@ -1127,3 +1127,15 @@ only after native initialization and waits without submitting work.
 The parent waits for successful child exit before post-release probes.
 The intervention timing measures startup through readiness. All 72
 probes and four child completion records are required.
+
+The spatial-recovery-release suite uses the same event handshake to
+separate queue reference release, device reference release and child
+exit. The four cycles use bare device, compute queue, compute queue,
+bare device. Nine groups of three probes per cycle measure the initial
+five-second idle baseline, then immediately after initialization and
+after one second of idle, after queue release (a no-op for the control)
+and one second of idle, after device release and one second of idle,
+and after child exit and one second of idle. The adapter and factory
+remain live until child exit. Each release is acknowledged before
+probing; all 108 numerical probes and four ordered child completion
+records are required. No commands are submitted in the child.

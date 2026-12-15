@@ -267,12 +267,14 @@ int main(int argc, char** argv) {
                           std::string_view(argv[1]) == "--bench-spatial-recovery-minimal" ||
                           std::string_view(argv[1]) == "--bench-spatial-recovery-context" ||
                           std::string_view(argv[1]) == "--bench-spatial-recovery-queues" ||
-                          std::string_view(argv[1]) == "--bench-spatial-recovery-lifetime")) {
+                          std::string_view(argv[1]) == "--bench-spatial-recovery-lifetime" ||
+                          std::string_view(argv[1]) == "--bench-spatial-recovery-release")) {
             const std::string_view study=std::string_view(argv[1]).substr(8);
             const bool minimal=study=="spatial-recovery-minimal";
             const bool context=study=="spatial-recovery-context";
             const bool queues=study=="spatial-recovery-queues";
-            const bool lifetime=study=="spatial-recovery-lifetime";
+            const bool split=study=="spatial-recovery-release";
+            const bool lifetime=study=="spatial-recovery-lifetime" || split;
             const std::filesystem::path shaders(argv[2]), evidence(argv[4]);
             const auto executable=std::filesystem::absolute(argv[0]).parent_path()/"mathurgy-qualify-d3d12.exe";
             // The CRT passes a quoted command line to the child.
@@ -287,7 +289,8 @@ int main(int argc, char** argv) {
                 const auto start=std::chrono::steady_clock::now();
                 constexpr std::array modes{L"context",L"empty",L"setup",L"dispatch"};
                 constexpr std::array context_modes{L"process",L"factory",L"adapter",L"device",L"queue",L"context"};
-                const auto mode=lifetime?spatial_lifetime_modes[cycle]:queues?spatial_queue_modes[cycle]:context?context_modes[cycle]:
+                const auto mode=split?spatial_release_modes[cycle]:lifetime?spatial_lifetime_modes[cycle]:
+                    queues?spatial_queue_modes[cycle]:context?context_modes[cycle]:
                     minimal && cycle<modes.size()?modes[cycle]:nullptr;
                 const unsigned first=minimal || context || queues || lifetime?cycle+1:cycle*2+1;
                 for (unsigned i=0;i<(mode?1u:2u);++i) {
@@ -314,7 +317,7 @@ int main(int argc, char** argv) {
             benchmark_spatial(device,shaders,study,prime,[&] {
                 hold->finish();
                 hold.reset();
-            });
+            },[&] { hold->advance(); });
             return 0;
         }
 #endif

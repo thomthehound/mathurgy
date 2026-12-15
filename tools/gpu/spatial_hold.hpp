@@ -47,6 +47,14 @@ struct spatial_hold {
         const auto process=_wspawnv(_P_NOWAIT,executable.c_str(),args);
         if (process==-1) throw std::runtime_error("spatial hold process creation failed");
         child.reset(reinterpret_cast<HANDLE>(process));
+        wait_ready();
+    }
+    void advance() {
+        if (!SetEvent(release.get()))
+            throw std::runtime_error("spatial hold advance failed");
+        wait_ready();
+    }
+    void wait_ready() {
         const HANDLE handles[]{ready.get(),child.get()};
         if (WaitForMultipleObjects(2,handles,FALSE,spatial_hold_timeout)!=WAIT_OBJECT_0)
             throw std::runtime_error("spatial hold child readiness failed");
