@@ -135,6 +135,17 @@ when comparing short device-resident workloads; distinguish
 idle-to-active latency from sustained execution cost.
 The physical mechanism and transition threshold remain open.
 
+The [fine host gap sweep](gpu-foundation.md#fine-host-gap-results)
+reproduces the slow regime on both APIs with active CPU
+busy waiting, with a sharp transition between 2 and 3 ms
+of deliberate GPU inactivity on the measured platform.
+CPU blocking is not necessary. Calibration should separate
+continuous execution, idle restart, and host-mediated
+dependency gaps; compare complete schedules without
+assuming the measured threshold is a portable invariant.
+Clock-policy controls are diagnostic, not normal runtime
+requirements.
+
 ## Initial lowering scope
 
 Select a bounded, already qualified composition with multiple legitimate
