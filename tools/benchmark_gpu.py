@@ -793,6 +793,13 @@ INFLIGHT_FUSION_CASES = {
 }
 
 
+OVERLAP_STREAM_CASES = {
+    (op, length, length//4, 128, capacity)
+    for length in (256, 4096, 65536) for capacity in (1, 2, 4)
+    for op in ("overlap_stream", "overlap_stream_direct")
+}
+
+
 def read_inflight(stdout, cases=INFLIGHT_CASES):
     lines = stdout.read_text(encoding="utf-8").splitlines()
     header = ",".join(INFLIGHT_FIELDS)
@@ -815,11 +822,20 @@ def read_inflight(stdout, cases=INFLIGHT_CASES):
         elif placement != ("d3d12:write_back" if direct else "d3d12:readback"):
             raise ValueError("invalid host result placement")
         times = tuple(float(row[f]) for f in INFLIGHT_FIELDS[10:])
-        size = key[1]*key[2]*4
+        if key[0] in ("overlap_stream", "overlap_stream_direct"):
+            length, hop, frames, capacity = key[1:]
+            frame_bytes, result_bytes = 8*length, 8*hop
+            expected_sizes = (2*frame_bytes + capacity*(frame_bytes + (0 if direct else result_bytes)),
+                              capacity*result_bytes,
+                              2*frames*frame_bytes + (0 if direct else 2*(frames+3)*result_bytes))
+        else:
+            size = key[1]*key[2]*4
+            expected_sizes = ((3+slots*key[4])*size, 8*size, 0 if direct else 8*size)
         if (key not in cases or not 0 <= sample < SAMPLES
-                or sizes != ((3+slots*key[4])*size, 8*size, 0 if direct else 8*size)
+                or sizes != expected_sizes
                 or not all(math.isfinite(v) and v >= 0 for v in times)
-                or times[3] <= 0 or sum(times[:3]) > times[3]+1e-8):
+                or times[3] <= 0 or sum(times[:3]) > times[3]+1e-8
+                or (key[0].startswith("overlap_stream") and sum(times[:3])+times[4] > times[3]+1e-8)):
             raise ValueError("invalid in-flight sample")
         samples = groups.setdefault(key, {})
         if sample in samples:
@@ -843,7 +859,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-gpu")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "provisioned-execution", "inflight-execution", "inflight-placement", "inflight-fusion", "dot", "wide-matrix", "wide-matrix-cooperative",
+    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "provisioned-execution", "inflight-execution", "inflight-placement", "inflight-fusion", "overlap-stream", "dot", "wide-matrix", "wide-matrix-cooperative",
                                                 "significand-matrix", "significand-matrix-cooperative",
                                                 "significand-matrix-native", "significand-matrix-native-cooperative",
                                                 "significand53-matrix", "significand53-matrix-cooperative",
@@ -870,7 +886,8 @@ def main():
     provisioned = args.experiment == "provisioned-execution"
     inflight_studies = {"inflight-execution": INFLIGHT_CASES,
                         "inflight-placement": INFLIGHT_PLACEMENT_CASES,
-                        "inflight-fusion": INFLIGHT_FUSION_CASES}
+                        "inflight-fusion": INFLIGHT_FUSION_CASES,
+                        "overlap-stream": OVERLAP_STREAM_CASES}
     inflight = args.experiment in inflight_studies
     inflight_cases = inflight_studies.get(args.experiment)
     matrix = not (foundation or lifecycle or provisioned or inflight or args.experiment == "dot")

@@ -520,3 +520,48 @@ force evaluation and independent integration. The maximum reference
 energy drift includes finite-step integration error. Equal printed
 maxima do not establish bitwise equality. This small, sparse trajectory
 does not characterize dense or long-horizon conservation.
+
+## Weighted overlap-add
+
+Both APIs passed the circular accumulator qualification, including
+exact coverage, independently interleaved stream state, non-divisible
+hops, output and state guards, and split tail retirement.
+
+| Frame length | Hop | Frames per stream | Uncovered samples (two streams) | Maximum absolute error (both APIs) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 17 | 7 | 2.38419e-7 |
+| 17 | 5 | 129 | 121 | 2.38419e-7 |
+| 31 | 31 | 17 | 210 | 2.38419e-7 |
+| 257 | 64 | 129 | 1558 | 2.38419e-7 |
+
+The logical state contains two FP32 values per frame sample, independent
+of stream duration. Coverage zero publishes zero sample and zero
+coverage, not an implicitly valid measurement. Retirement clears only
+completed slots; the head and logical tail extent belong to the caller.
+The qualification uses dyadic inputs and an independent FP64 numerator
+and coverage reference. Equal printed errors do not establish bitwise
+agreement or a general error bound.
+
+The overlap-stream experiment uses two streams, each with 128 frames
+and three tail hops, frame lengths 256, 4096 and 65536, hop length one
+quarter of the frame, and one, two or four reusable delivery slots.
+Each frame uploads samples and weights, accumulates and retires one
+hop; tail operations only retire. One ordered queue preserves each
+stream's dependency chain. A delivery slot is reused only after GPU
+completion and CPU consumption. The timed interval includes upload
+staging, recording, submission, waits and copying results into the
+host sink; independent reference construction and verification are
+outside the interval. Input source and host sink arrays are benchmark
+fixtures, not resident stream working storage.
+
+CSV rows, cols, inner and variant denote frame length, hop, frames
+per stream and slot capacity. Device bytes count two accumulators
+plus each slot's resident input and, for staged delivery, output.
+Host result bytes count slot result storage, excluding the CPU sink;
+host upload allocation is an additional eight bytes per frame sample
+per slot. Copy bytes count logical GPU copies of both inputs and,
+for staged delivery, every output hop including the tail. Native
+allocation overhead is not included. Direct output uses native
+host-visible storage and explicit host publication, with the chosen
+memory type recorded. The benchmark checks every delivered sample
+and coverage, and the zeroed final accumulator.

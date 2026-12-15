@@ -385,3 +385,29 @@ if len(periodic_pair_cases) != 36 or periodic_pair_cases & foundation_cases("cam
 periodic_full_cases = foundation_cases("periodic-full-schedules")
 if len(periodic_full_cases) != 24 or len(periodic_full_cases & periodic_pair_cases) != 12:
     raise AssertionError("periodic full schedule matrix mismatch")
+
+from benchmark_gpu import OVERLAP_STREAM_CASES
+with TemporaryDirectory() as tmp:
+    raw = Path(tmp) / "overlap-stream.csv"
+    with raw.open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow(INFLIGHT_FIELDS)
+        for key in sorted(OVERLAP_STREAM_CASES):
+            operation, length, hop, frames, capacity = key
+            direct = operation.endswith("_direct")
+            fb, rb = 8*length, 8*hop
+            sizes = (2*fb+capacity*(fb+(0 if direct else rb)), capacity*rb,
+                     2*frames*fb+(0 if direct else 2*(frames+3)*rb))
+            for sample in range(3):
+                writer.writerow((*key, sample, *sizes, "vk:0", .01, .02, .03, .1, .01))
+    read_inflight(raw, OVERLAP_STREAM_CASES)
+    lines = raw.read_text(encoding="utf-8").splitlines()
+    row = lines[-1].split(",")
+    row[8] = str(int(row[8])+4)
+    raw.write_text("\n".join(lines[:-1]+[",".join(row)])+"\n", encoding="utf-8")
+    try:
+        read_inflight(raw, OVERLAP_STREAM_CASES)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("accepted incorrect overlap stream transfer volume")
