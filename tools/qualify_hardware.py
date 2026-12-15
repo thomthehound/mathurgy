@@ -23,7 +23,8 @@ def run_stage(name,command,directory,timeout,environment,report=None):
     stdout = directory/(name+".stdout.log")
     stderr = directory/(name+".stderr.log")
     start = perf_counter()
-    status = {"name":name,"command":command,"stdout":stdout.name,"stderr":stderr.name}
+    status = {"name":name,"command":command,"stdout":stdout.name,"stderr":stderr.name,
+              "started_utc":datetime.now(timezone.utc).isoformat()}
     with stdout.open("wb") as out,stderr.open("wb") as err:
         try:
             process = subprocess.run(command,cwd=ROOT,env=environment,
@@ -32,6 +33,7 @@ def run_stage(name,command,directory,timeout,environment,report=None):
         except (OSError,subprocess.TimeoutExpired) as exc:
             status["error"] = str(exc)
     status["wall_s"] = perf_counter()-start
+    status["ended_utc"] = datetime.now(timezone.utc).isoformat()
     status["passed"] = status.get("returncode") == 0
     if report:
         status["report"] = report.name

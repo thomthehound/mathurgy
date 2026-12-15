@@ -8,6 +8,7 @@ import os
 import platform
 import statistics
 import subprocess
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -527,6 +528,53 @@ def summarize_foundation_runs(directory, name, runs):
                              min(v[4] for v in all_samples), max(v[4] for v in all_samples)))
 
 
+def write_foundation_run_order(directory, manifest, results):
+    with (directory / "foundation-run-order.csv").open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow(("stage_order", "backend", "run", "started_utc", "process_wall_s",
+                         "case_order", *FOUNDATION_FIELDS[:5],
+                         "gpu_median_ms", "record_median_ms", "submit_wait_median_ms",
+                         "wall_median_ms", "gpu_sample_min_ms", "gpu_sample_max_ms"))
+        for ordinal, stage in enumerate(manifest["stages"], 1):
+            backend, marker, run = stage["name"].partition("-run-")
+            if not marker or not stage["passed"]:
+                continue
+            groups = results[backend][int(run)-1]
+            for case_order, (key, samples) in enumerate(groups.items(), 1):
+                timings = list(samples.values())
+                writer.writerow((ordinal, backend, int(run), stage["started_utc"], stage["wall_s"],
+                                 case_order, *key,
+                                 *(statistics.median(v[i] for v in timings) for i in range(4)),
+                                 min(v[0] for v in timings), max(v[0] for v in timings)))
+
+
+@contextmanager
+def performance_trace(directory, enabled):
+    if not enabled:
+        yield
+        return
+    stop = directory / "performance-counters.stop"
+    trace = directory / "performance-counters.jsonl"
+    command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+               str(ROOT / "tools/trace_gpu.ps1"), "-StopFile", str(stop)]
+    with trace.open("wb") as out, (directory / "performance-counters.stderr.log").open("wb") as err:
+        process = subprocess.Popen(command, stdout=out, stderr=err)
+        try:
+            yield
+        finally:
+            stop.touch()
+            try:
+                process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+                raise RuntimeError("performance counter collection failed to stop")
+            finally:
+                stop.unlink()
+    if process.returncode != 0 or not trace.stat().st_size:
+        raise RuntimeError("performance counter collection failed; see trace logs")
+
+
 def compare_foundation(directory, baseline, backend, manifest, runs):
     previous = json.loads((baseline / "manifest.json").read_text(encoding="utf-8"))
     if not previous["complete"] or not previous["passed"] or previous["experiment"] != "foundation":
@@ -767,12 +815,15 @@ def main():
     parser.add_argument("--backend", choices=("d3d12", "vk", "both"))
     parser.add_argument("--adapter", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=1800)
-    parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--runs", type=int, default=9)
+    parser.add_argument("--trace", action="store_true", help="diagnostic Windows GPU engine and CPU counter sampling")
     parser.add_argument("--suite", choices=FOUNDATION_SUITES, default="all", help="foundation workload group")
     parser.add_argument("--baseline", type=Path, help="successful foundation evidence directory to compare")
     args = parser.parse_args()
     if args.adapter < 0 or args.timeout < 1 or args.runs < 1:
         parser.error("adapter must be nonnegative; timeout and runs must be positive")
+    if args.trace and os.name != "nt":
+        parser.error("--trace requires Windows performance counters")
     foundation = args.experiment == "foundation"
     if not foundation and (args.suite != "all" or args.baseline):
         parser.error("--suite and --baseline require the foundation experiment")
@@ -805,7 +856,7 @@ def main():
                 "host": platform.platform(), "build_directory": str(build), "configuration": "Release",
                 "adapter": args.adapter, "backend": args.backend, "experiment": args.experiment, "runs": args.runs,
                 "warmup_submissions_per_case": 1, "measured_submissions_per_case": SAMPLES,
-                "stages": [], "complete": False}
+                "stages": [], "complete": False, "performance_trace": args.trace}
     if foundation:
         manifest["suite"] = args.suite
         manifest["cases"] = sorted(selected_cases)
@@ -868,16 +919,19 @@ def main():
                 manifest.update(complete=True, passed=False)
                 write_json(manifest_path, manifest)
                 raise SystemExit("Physical qualification failed; see " + str(manifest_path))
-        for run in range(args.runs):
-            order = backends if run % 2 == 0 else backends[::-1]
-            for backend in order:
-                cases = SIGNIFICAND53_CASES.union(SIGNIFICAND53_NATIVE_CASES if native else ()) if wide else SIGNIFICAND_CASES.union(NATIVE_CASES if native else ()) if full else MATRIX_CASES.union(
-                    FUSED_CASES if cooperative else DOT4_CASES if matrix and backend == "d3d12" else ())
-                passed, groups = stage(f"{backend}-run-{run + 1}",
-                    [executables[backend], "--bench-" + (completion_benchmark or args.experiment),
-                     str(build / "shaders"), str(args.adapter), *([args.suite] if foundation and not completion else [])], True, cases)
-                if passed:
-                    results[backend].append(groups)
+        with performance_trace(directory, args.trace):
+            for run in range(args.runs):
+                order = backends if run % 2 == 0 else backends[::-1]
+                for backend in order:
+                    cases = SIGNIFICAND53_CASES.union(SIGNIFICAND53_NATIVE_CASES if native else ()) if wide else SIGNIFICAND_CASES.union(NATIVE_CASES if native else ()) if full else MATRIX_CASES.union(
+                        FUSED_CASES if cooperative else DOT4_CASES if matrix and backend == "d3d12" else ())
+                    passed, groups = stage(f"{backend}-run-{run + 1}",
+                        [executables[backend], "--bench-" + (completion_benchmark or args.experiment),
+                         str(build / "shaders"), str(args.adapter), *([args.suite] if foundation and not completion else [])], True, cases)
+                    if passed:
+                        results[backend].append(groups)
+        if foundation and all(len(runs) == args.runs for runs in results.values()):
+            write_foundation_run_order(directory, manifest, results)
         for backend, runs in results.items():
             if len(runs) == args.runs:
                 if foundation:

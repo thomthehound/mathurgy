@@ -7,6 +7,7 @@ import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
 from qualify_hardware import run_stage
+from benchmark_gpu import write_foundation_run_order
 from benchmark_gpu import FOUNDATION_FIELDS, CAMPAIGN_SUITES, RETIRED_FACTOR_CASES, RETIRED_SUBGROUP_CASES, SEGMENTED_SCHEDULE_CASES, foundation_cases, read_foundation, compare_foundation
 from benchmark_gpu import LIFECYCLE_FIELDS, LIFECYCLE_CASES, read_lifecycle, summarize_lifecycle_runs
 from benchmark_gpu import PROVISION_FIELDS, PROVISION_CASES, read_provisioned, summarize_phase_runs
@@ -59,6 +60,13 @@ with TemporaryDirectory() as tmp:
     raw = current / "vk-run-1.csv"
     groups, lines = read_foundation(raw, cases)
     compare_foundation(current, baseline, "vk", manifest, [groups])
+    ordered = dict(manifest, stages=[{"name":"vk-run-1", "passed":True,
+        "started_utc":"2026-01-01T00:00:00+00:00", "wall_s":1.0}])
+    write_foundation_run_order(current, ordered, {"vk":[groups]})
+    with (current / "foundation-run-order.csv").open(newline="", encoding="utf-8") as source:
+        records = list(csv.DictReader(source))
+    if len(records) != len(cases) or [int(r["case_order"]) for r in records] != list(range(1,len(cases)+1)) or any(float(r["gpu_median_ms"]) != .01 for r in records):
+        raise AssertionError("incorrect chronological benchmark evidence")
     with (current / "vk.comparison.csv").open(newline="", encoding="utf-8") as source:
         rows = list(csv.DictReader(source))
     if len(rows) != len(cases) or any(float(row["gpu_speedup"]) != 2 or
