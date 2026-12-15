@@ -334,6 +334,13 @@ PROBE_GAP_CASES = {
     for position in (0, 1)
 }
 
+PROBE_GAP_FINE_CASES = {
+    (op, 65536, gap, method, position)
+    for op in ("probe_gap", "probe_gap_trace")
+    for gap in (100, 500, 1000, 2000, 3000, 4000, 6000, 8000, 12000, 16000, 32000)
+    for method in (1, 2) for position in (0, 1)
+}
+
 CONTRACTION_SCHEDULE_CASES = {
     ("gemm_schedule", m, n, k, tile) for op, m, n, k, _ in FOUNDATION_CASES
     if op == "gemm" for tile in (32, 64)
@@ -426,6 +433,7 @@ FOUNDATION_SUITES = {
     "radix-trace": {case[0] for case in RADIX_TRACE_CASES},
     "radix-probe": {case[0] for case in RADIX_PROBE_CASES},
     "probe-gap": {case[0] for case in PROBE_GAP_CASES},
+    "probe-gap-fine": {case[0] for case in PROBE_GAP_FINE_CASES},
     "bandwidth": {case[0] for case in BANDWIDTH_CASES},
     "complex": {case[0] for case in COMPLEX_CASES},
     "fourier": {case[0] for case in FOURIER_CASES},
@@ -474,6 +482,8 @@ def foundation_cases(suite):
         return RADIX_PROBE_CASES
     if suite == "probe-gap":
         return PROBE_GAP_CASES
+    if suite == "probe-gap-fine":
+        return PROBE_GAP_FINE_CASES
     if suite in SPATIAL_TRANSITION_CASES:
         return SPATIAL_TRANSITION_CASES[suite]
     if suite in COMPLETION_CASES:
@@ -671,8 +681,8 @@ def validate_radix_trace(stderr, groups, suite):
         raise ValueError("incomplete radix timestamp trace")
 
 
-def validate_probe_gap(stderr, groups):
-    expected = {(case, sample) for case in PROBE_GAP_CASES for sample in range(-1, SAMPLES)}
+def validate_probe_gap(stderr, groups, cases):
+    expected = {(case, sample) for case in cases for sample in range(-1, SAMPLES)}
     for line in stderr.read_text(encoding="utf-8").splitlines():
         if not line.startswith("probe_gap_intervals,"):
             continue
@@ -1117,8 +1127,8 @@ def main():
                           summarize(directory / result["stdout"], directory, name, matrix, matrix_cases))
                 if foundation and args.suite in ("radix-trace", "radix-probe"):
                     validate_radix_trace(directory / result["stderr"], groups, args.suite)
-                if foundation and args.suite == "probe-gap":
-                    validate_probe_gap(directory / result["stderr"], groups)
+                if foundation and args.suite in ("probe-gap", "probe-gap-fine"):
+                    validate_probe_gap(directory / result["stderr"], groups, selected_cases)
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"
             except (OSError, ValueError, KeyError) as exc:

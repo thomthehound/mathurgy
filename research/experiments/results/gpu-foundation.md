@@ -2792,3 +2792,71 @@ Traces contain the same eight probe-only intervals as
 the preceding experiment. The driver validates complete
 coverage, including in-process warm-ups, and agreement with
 batch endpoint timing. No system settings are changed.
+
+#### Host gap results
+
+The 2026-12-15 Release probe-gap campaign passes all 123
+stages, with 6480 measured submissions, 6480 matching
+warm-up process submissions and 17280 host timing rows
+including in-process warm-ups. All 60 Vulkan processes
+select family 1, flags 14, 64-bit timestamps. Recomputed
+per-process GPU, recording, submission and wall medians
+agree with the summaries. Every intermediate trace has
+eight intervals whose sum agrees with the batch endpoint.
+
+Classifying GPU intervals above 40 us (Vulkan) or 30 us
+(D3D12) as slow for this probe composition:
+
+| Intervention | Vulkan slow / samples | D3D12 slow / samples |
+| --- | ---: | ---: |
+| No deliberate gap | 0/360 | 0/360 |
+| Host reference sorting | 1/1080 | 0/1080 |
+| Host sleep | 1773/1800 | 1784/1800 |
+
+The single CPU-sort outlier follows an 8-bit reference
+taking 1.811 ms; its GPU/wall intervals are 86.56/305.7 us.
+No 16-bit reference-sort sample is slow. Median host sort
+times for 8/16/32-bit inputs are 0.992/1.788/0.873 ms
+on Vulkan and 0.918/1.726/0.847 ms on D3D12.
+
+| Requested sleep (ms) | Actual median Vulkan / D3D12 (ms) |
+| --- | ---: |
+| 0.1 | 14.623/14.745 |
+| 1 | 14.633/14.760 |
+| 4 | 14.637/14.760 |
+| 16 | 30.598/30.745 |
+| 64 | 77.109/77.302 |
+
+The short sleep requests do not isolate a sub-15-ms
+transition threshold. Measured sleep durations, host
+activity and OS scheduling remain distinct variables.
+Slow probe incidence remains high when a preparation
+submission follows the sleep (891/900 Vulkan, 893/900
+D3D12), as well as when sleep follows preparation
+(892/900 and 891/900). This is not a first-dispatch-only
+delay. Across traced submissions, median final timestamp
+intervals remain 0.24/1.20 us for the fast/slow populations
+on both APIs; those populations are disjoint. Vulkan
+endpoint-only fast/slow median GPU intervals are
+20.44/88.72 us and wall intervals 89.85/370.00 us.
+D3D12 values are 10.04/42.88 and 83.00/329.90 us.
+
+The experiment reproduces the broader condition without
+any GPU radix pipelines or dispatches. Host sleeping is
+a highly reproducible intervention; neither a particular
+clock domain nor an idle-duration threshold is established.
+
+#### Fine host gap sweep
+
+The Windows `probe-gap-fine` suite retains the same
+verified probe workload and preparation sequence. It
+compares busy waiting (method 1) against a per-process
+high-resolution native waitable timer (method 2), with
+requested durations from 100 us through 32 ms, before
+and after preparation. Actual durations are retained.
+The timer is allocated once and does not change global
+timer resolution or the power plan. The foundation CSV
+uses `inner` for method rather than reference width in
+this suite; raw gap rows use the same field layout.
+Compare measured durations, not requested durations,
+and inspect both endpoint and adjacent timestamp timing.

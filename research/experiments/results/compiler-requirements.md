@@ -124,6 +124,17 @@ must distinguish command composition from host preparation,
 predecessor work and idle duration. A workload label is
 not evidence of a workload-specific execution cost.
 
+The [host gap control](gpu-foundation.md#host-gap-results)
+reproduces the slow execution population after host sleep
+in roughly 99% of submissions on both APIs, without GPU
+radix work. A subsequent output preparation submission
+does not reliably restore fast execution. Requested sleep
+durations differ substantially from actual elapsed gaps.
+Record elapsed host inactivity and predecessor execution
+when comparing short device-resident workloads; distinguish
+idle-to-active latency from sustained execution cost.
+The physical mechanism and transition threshold remain open.
+
 ## Initial lowering scope
 
 Select a bounded, already qualified composition with multiple legitimate

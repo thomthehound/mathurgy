@@ -2484,10 +2484,18 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
         benchmark_solvers(device,shaders,fill,spmv,gemv,suite);
 }
 template<class Device>
-void benchmark_probe_gap(Device& device, const std::filesystem::path& shaders) {
+void benchmark_probe_gap(Device& device, const std::filesystem::path& shaders, bool fine) {
     using clock=std::chrono::steady_clock;
     const auto ms=[](auto t) {return std::chrono::duration<double,std::milli>(t).count();};
     constexpr unsigned n=65536,side=128,matrix_count=side*side,copy_count=262144;
+#ifdef _WIN32
+    std::unique_ptr<void, decltype(&CloseHandle)> timer(
+        fine ? CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                     TIMER_MODIFY_STATE | SYNCHRONIZE) : nullptr, CloseHandle);
+    if (fine && !timer) throw std::runtime_error("CreateWaitableTimerExW failed");
+#else
+    if (fine) throw std::runtime_error("high-resolution wait control requires Windows");
+#endif
     const row_major_layout layout{side,side};
     auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
     auto gemm=gpu::make_gemm_pipelines(device,shaders,fill);
@@ -2515,10 +2523,14 @@ void benchmark_probe_gap(Device& device, const std::filesystem::path& shaders) {
         std::vector<double> intervals;
     };
     std::vector<row> results;
-    constexpr std::array interventions{
-        std::pair{0u,0u},std::pair{100u,0u},std::pair{1000u,0u},
-        std::pair{4000u,0u},std::pair{16000u,0u},std::pair{64000u,0u},
-        std::pair{0u,8u},std::pair{0u,16u},std::pair{0u,32u}};
+    std::vector<std::pair<unsigned,unsigned>> interventions;
+    if (fine) {
+        for (unsigned gap : {100u,500u,1000u,2000u,3000u,4000u,6000u,8000u,12000u,16000u,32000u})
+            for (unsigned method : {1u,2u}) interventions.emplace_back(gap,method);
+    } else {
+        interventions={{0u,0u},{100u,0u},{1000u,0u},{4000u,0u},{16000u,0u},{64000u,0u},
+                       {0u,8u},{0u,16u},{0u,32u}};
+    }
     results.reserve(interventions.size()*16);
     auto last_completion=clock::now();
     for (unsigned j=0;j<interventions.size();++j) {
@@ -2531,7 +2543,22 @@ void benchmark_probe_gap(Device& device, const std::filesystem::path& shaders) {
                     double gap_ms=0.,prepare_ms=0.;
                     const auto gap=[&] {
                         const auto start=clock::now();
-                        if (bits) {
+                        if (fine) {
+                            if (bits==1) {
+                                const auto deadline=start+std::chrono::microseconds(gap_us);
+                                while (clock::now()<deadline) {}
+                            }
+#ifdef _WIN32
+                            else {
+                                LARGE_INTEGER due{};
+                                due.QuadPart=-10LL*gap_us;
+                                if (!SetWaitableTimer(timer.get(),&due,0,nullptr,nullptr,FALSE))
+                                    throw std::runtime_error("SetWaitableTimer failed");
+                                if (WaitForSingleObject(timer.get(),INFINITE)!=WAIT_OBJECT_0)
+                                    throw std::runtime_error("WaitForSingleObject failed");
+                            }
+#endif
+                        } else if (bits) {
                             const auto maximum=UINT32_MAX>>(32-bits);
                             for (unsigned i=0;i<n;++i) values[i]=(0x9e3779b9u*(i+1u)^(i>>7))&maximum;
                             std::iota(order.begin(),order.end(),0u);
@@ -2576,7 +2603,7 @@ void benchmark_probe_gap(Device& device, const std::filesystem::path& shaders) {
                             if (matrix_actual!=expected || copy_actual!=copy_values)
                                 throw std::runtime_error("independent gap probe mismatch");
                         }
-                        if (bits && !std::is_sorted(order.begin(),order.end(),
+                        if (!fine && bits && !std::is_sorted(order.begin(),order.end(),
                             [&](auto x,auto y){return values[x]<values[y];}))
                             throw std::runtime_error("host reference order mismatch");
                         results.push_back({gap_us,bits,position,traced,sample,preceding_ms,
@@ -2599,15 +2626,15 @@ void benchmark_probe_gap(Device& device, const std::filesystem::path& shaders) {
 
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,39> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "nonlinear",
+    constexpr std::array<std::string_view,40> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "nonlinear",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
-        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "radix-trace", "radix-probe", "probe-gap", "bandwidth", "campaign"};
+        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "radix-trace", "radix-probe", "probe-gap", "probe-gap-fine", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
               << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
-    if (suite == "probe-gap") {
-        benchmark_probe_gap(device,shaders);
+    if (suite == "probe-gap" || suite == "probe-gap-fine") {
+        benchmark_probe_gap(device,shaders,suite == "probe-gap-fine");
     } else if (suite == "fourier") {
         benchmark_fourier(device,shaders);
     } else if (suite == "real-fourier") {
