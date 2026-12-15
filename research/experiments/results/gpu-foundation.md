@@ -2555,3 +2555,19 @@ queue selection in mirrored order. Keep input digit
 distribution and state explicit. Establish whether the slow
 interval arises inside a pass or between passes before
 changing algorithms, synchronization or runtime policy.
+
+The `radix-trace` diagnostic compares ordinary endpoint timing
+and opt-in intermediate native timestamps on the same sort,
+resident buffers, grouped scratch and dispatch sequence.
+It rotates 8-, 16- and 32-bit widths and alternates which
+timing mode runs first by rotation. Each case verifies stable
+keys and payloads. Raw stderr records
+`radix_trace_intervals,rotation,bits,sample,total_ms,...`:
+three successive intervals (rank/count, prefix, scatter)
+per digit, followed by the interval to batch end. Sample
+-1 is the in-process warm-up. Trace rows are emitted after
+the measured sequence; the driver validates complete coverage
+and agreement with ordinary batch timestamps. These are
+intervals between native command boundaries, not isolated
+shader execution times. Compare traced and endpoint-only
+populations before interpreting the stage distribution.

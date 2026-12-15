@@ -271,7 +271,9 @@ struct device::implementation {
         VkFence fence{};
         VkQueryPool timestamps{};
         std::uint64_t submission = 0;
-        bool timed = false;
+        unsigned timestamp_capacity = 0;
+        unsigned timestamp_count = 0;
+        unsigned next_timestamp = 2;
 
         explicit context(VkDevice d) : device(d) {}
         ~context() {
@@ -797,18 +799,25 @@ pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& sh
 }
 
 bool device::try_begin(bool timed) {
+    return try_begin_timestamps(timed ? 2u : 0u);
+}
+
+bool device::try_begin_timestamps(unsigned count) {
     if (impl->recording) throw std::logic_error("recording already active");
     // Submission order assigns contexts cyclically; the next context is the oldest.
     auto& ctx = *impl->contexts[impl->submitted % impl->contexts.size()];
     if (ctx.submission && !ready(ctx.submission)) return false;
     impl->active = &ctx;
-    if (timed && !impl->active->timestamps) {
+    if (count > ctx.timestamp_capacity) {
         if (!impl->timestamp_bits || !(impl->timestamp_period > 0))
             throw std::runtime_error("queue timestamps unavailable");
         VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         info.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        info.queryCount = 2;
-        check(vkCreateQueryPool(impl->device, &info, nullptr, &impl->active->timestamps), "vkCreateQueryPool");
+        info.queryCount = count;
+        if (ctx.timestamps) vkDestroyQueryPool(impl->device, ctx.timestamps, nullptr);
+        ctx.timestamps = VK_NULL_HANDLE;
+        check(vkCreateQueryPool(impl->device, &info, nullptr, &ctx.timestamps), "vkCreateQueryPool");
+        ctx.timestamp_capacity = count;
     }
     check(vkResetCommandPool(impl->device, impl->active->command_pool, 0), "vkResetCommandPool");
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -817,10 +826,11 @@ bool device::try_begin(bool timed) {
     impl->bound_pipeline = VK_NULL_HANDLE;
     impl->bound_layout = VK_NULL_HANDLE;
     impl->recording = true;
-    impl->active->timed = timed;
-    if (timed) {
-        vkCmdResetQueryPool(impl->active->commands, impl->active->timestamps, 0, 2);
-        vkCmdWriteTimestamp(impl->active->commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, impl->active->timestamps, 0);
+    ctx.timestamp_count = count;
+    ctx.next_timestamp = 2;
+    if (count) {
+        vkCmdResetQueryPool(ctx.commands, ctx.timestamps, 0, count);
+        vkCmdWriteTimestamp(ctx.commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx.timestamps, 0);
     }
     return true;
 }
@@ -830,7 +840,7 @@ void device::begin(bool timed) {
 }
 
 double device::elapsed_ms() const {
-    if (impl->recording || !impl->active || !impl->active->timed || !ready(impl->active->submission))
+    if (impl->recording || !impl->active || !impl->active->timestamp_count || !ready(impl->active->submission))
         throw std::logic_error("no completed timed batch");
     uint64_t values[2]{};
     check(vkGetQueryPoolResults(impl->device, impl->active->timestamps, 0, 2, sizeof(values), values,
@@ -839,6 +849,45 @@ double device::elapsed_ms() const {
     if (impl->timestamp_bits < 64)
         ticks &= (uint64_t{1} << impl->timestamp_bits) - 1;
     return double(ticks) * impl->timestamp_period / 1e6;
+}
+
+void device::begin_trace(unsigned checkpoints) {
+    if (!checkpoints || checkpoints > UINT32_MAX - 2u)
+        throw std::invalid_argument("invalid timestamp checkpoint count");
+    if (!try_begin_timestamps(checkpoints + 2u))
+        throw std::logic_error("all recording contexts are in flight");
+}
+
+void device::mark_timestamp() {
+    impl->require_recording();
+    auto& ctx = *impl->active;
+    if (ctx.next_timestamp >= ctx.timestamp_count)
+        throw std::logic_error("timestamp checkpoint capacity exhausted");
+    vkCmdWriteTimestamp(ctx.commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx.timestamps, ctx.next_timestamp++);
+}
+
+std::vector<double> device::trace_intervals_ms() const {
+    if (impl->recording || !impl->active || impl->active->timestamp_count <= 2 ||
+        !ready(impl->active->submission))
+        throw std::logic_error("no completed timestamp trace");
+    const auto& ctx = *impl->active;
+    std::vector<uint64_t> values(ctx.timestamp_count);
+    check(vkGetQueryPoolResults(impl->device, ctx.timestamps, 0, ctx.timestamp_count,
+                                values.size() * sizeof(uint64_t), values.data(), sizeof(uint64_t),
+                                VK_QUERY_RESULT_64_BIT), "vkGetQueryPoolResults trace");
+    // Slots zero and one retain the ordinary batch endpoints.
+    std::vector<double> intervals;
+    intervals.reserve(values.size() - 1);
+    auto previous = values[0];
+    for (std::size_t i = 2; i <= values.size(); ++i) {
+        const auto next = values[i == values.size() ? 1u : i];
+        auto ticks = next - previous;
+        if (impl->timestamp_bits < 64)
+            ticks &= (uint64_t{1} << impl->timestamp_bits) - 1;
+        intervals.push_back(double(ticks) * impl->timestamp_period / 1e6);
+        previous = next;
+    }
+    return intervals;
 }
 
 bool device::supports_subgroup_arithmetic() const noexcept { return impl->subgroup_arithmetic; }
@@ -1011,8 +1060,11 @@ void device::publish_host(buffer& storage) {
 
 std::uint64_t device::submit_async() {
     impl->require_recording();
-    if (impl->active->timed)
-        vkCmdWriteTimestamp(impl->active->commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, impl->active->timestamps, 1);
+    if (impl->active->timestamp_count) {
+        auto& ctx = *impl->active;
+        if (ctx.next_timestamp != ctx.timestamp_count) throw std::logic_error("missing timestamp marks");
+        vkCmdWriteTimestamp(ctx.commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx.timestamps, 1);
+    }
     check(vkEndCommandBuffer(impl->active->commands), "vkEndCommandBuffer");
     check(vkResetFences(impl->device, 1, &impl->active->fence), "vkResetFences");
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};

@@ -61,6 +61,7 @@ public:
 class device {
     struct implementation;
     std::unique_ptr<implementation> impl;
+    bool try_begin_timestamps(unsigned count);
     template<class Binding>
     void bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
                        std::span<const Binding> writes, gpu::constants constants, buffer* arguments = nullptr);
@@ -95,6 +96,11 @@ public:
     bool try_begin(bool timed = false);
     void begin(bool timed = false);
     double elapsed_ms() const;
+    // Opt-in intermediate queue timestamps. Record exactly checkpoints marks.
+    void begin_trace(unsigned checkpoints);
+    void mark_timestamp();
+    // Consecutive intervals from batch start through the marks to batch end.
+    std::vector<double> trace_intervals_ms() const;
     std::size_t storage_alignment() const noexcept;
     bool supports_subgroup_arithmetic() const noexcept;
     bool supports_subgroup_size(unsigned size) const noexcept;

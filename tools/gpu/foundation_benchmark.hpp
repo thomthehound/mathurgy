@@ -38,11 +38,12 @@ namespace mathurgy::qualification {
 template<class Device, class Record, class Verify>
 void foundation_sample(Device& device,std::string_view operation,
                        unsigned rows,unsigned cols,unsigned inner,unsigned variant,int sample,
-                       Record&& record,Verify&& verify) {
+                       Record&& record,Verify&& verify,unsigned checkpoints=0) {
     using clock = std::chrono::steady_clock;
     const auto ms = [](auto duration) { return std::chrono::duration<double,std::milli>(duration).count(); };
     const auto start=clock::now();
-    device.begin(true);
+    if (checkpoints) device.begin_trace(checkpoints);
+    else device.begin(true);
     record();
     const auto recorded=clock::now();
     device.submit();
@@ -1966,7 +1967,16 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
         }
     }
 
-    if (suite == "radix-diagnostic") {
+    if (suite == "radix-diagnostic" || suite == "radix-trace") {
+        const bool trace_suite = suite == "radix-trace";
+        struct trace_row {
+            unsigned rotation, bits;
+            int sample;
+            double total;
+            std::vector<double> intervals;
+        };
+        std::vector<trace_row> traces;
+        if (trace_suite) traces.reserve(36);
         constexpr unsigned n=65536, tiles=n/256;
         gpu::radix_sort_uint sorting(device,n);
         auto hk=gpu::allocate<std::uint32_t>(device,n,memory::upload);
@@ -1993,15 +2003,50 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
         };
         constexpr std::array widths{8u,16u,32u};
         for (unsigned rotation=0;rotation<3;++rotation)
-            for (unsigned j=0;j<3;++j) {
-                const auto bits=widths[(rotation+j)%3], maximum=UINT32_MAX>>(32-bits);
-                for (unsigned i=0;i<n;++i) values[i]=(0x9e3779b9u*(i+1u)^(i>>7))&maximum;
-                hk.write(values); order=indices;
-                std::stable_sort(order.begin(),order.end(),[&](auto x,auto y){return values[x]<values[y];});
-                foundation_samples(device,"radix_repeat",n,1,rotation,bits,prepare,[&] {
-                    sorting.record(rank,scan,add,scatter,keys.native(),payload.native(),maximum);
-                },[&] {return verify(keys,payload);});
+            for (unsigned mode=0;mode<(trace_suite?2u:1u);++mode)
+                for (unsigned j=0;j<3;++j) {
+                    const bool traced=trace_suite && ((rotation+mode)%2!=0);
+                    const auto bits=widths[(rotation+j)%3], maximum=UINT32_MAX>>(32-bits);
+                    for (unsigned i=0;i<n;++i) values[i]=(0x9e3779b9u*(i+1u)^(i>>7))&maximum;
+                    hk.write(values); order=indices;
+                    std::stable_sort(order.begin(),order.end(),[&](auto x,auto y){return values[x]<values[y];});
+                    if (!traced) {
+                        foundation_samples(device,"radix_repeat",n,1,rotation,bits,prepare,[&] {
+                            sorting.record(rank,scan,add,scatter,keys.native(),payload.native(),maximum);
+                        },[&] {return verify(keys,payload);});
+                        continue;
+                    }
+                    const unsigned checkpoints=3*(bits/4);
+                    for (int sample=-1;sample<3;++sample) {
+                        prepare();
+                        foundation_sample(device,"radix_trace",n,1,rotation,bits,sample,[&] {
+                            sorting.record(rank,scan,add,scatter,keys.native(),payload.native(),maximum,
+                                           [&] {device.mark_timestamp();});
+                        },[&] {
+                            const auto total=device.elapsed_ms();
+                            auto intervals=device.trace_intervals_ms();
+                            const auto sum=std::accumulate(intervals.begin(),intervals.end(),0.);
+                            if (intervals.size()!=checkpoints+1 ||
+                                !std::all_of(intervals.begin(),intervals.end(),[](double t) {
+                                    return std::isfinite(t) && t>=0.;
+                                }) || std::abs(sum-total)>1e-9*total+1e-9)
+                                throw std::runtime_error("radix timestamp trace mismatch");
+                            const auto iterations=verify(keys,payload);
+                            traces.push_back({rotation,bits,sample,total,std::move(intervals)});
+                            return iterations;
+                        },checkpoints);
+                    }
+                }
+        if (trace_suite) {
+            std::cerr << std::setprecision(std::numeric_limits<double>::max_digits10);
+            for (const auto& row:traces) {
+                std::cerr << "radix_trace_intervals," << row.rotation << ',' << row.bits << ','
+                          << row.sample << ',' << row.total;
+                for (const auto t:row.intervals) std::cerr << ',' << t;
+                std::cerr << '\n';
             }
+            return;
+        }
         // Isolate a digit with the actual stable order entering that pass.
         // Separate submissions deliberately change the execution boundary.
         auto next_keys=gpu::allocate<std::uint32_t>(device,n,memory::device);
@@ -2343,9 +2388,9 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
 }
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,36> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "nonlinear",
+    constexpr std::array<std::string_view,37> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "nonlinear",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
-        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "bandwidth", "campaign"};
+        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "radix-trace", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)

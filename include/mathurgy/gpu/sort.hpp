@@ -2,6 +2,8 @@
 #include <mathurgy/gpu/scan.hpp>
 #include <bit>
 #include <array>
+#include <cstddef>
+#include <type_traits>
 
 namespace mathurgy::gpu {
 
@@ -35,9 +37,10 @@ public:
     // maximum_key bounds the resident keys by construction. Round the
     // significant bit count up to a pair of radix passes so the result
     // always resides in the original allocations, without a final copy.
-    template<class Pipeline>
+    template<class Pipeline, class Trace = std::nullptr_t>
     void record(Pipeline& rank, Pipeline& scan, Pipeline& add, Pipeline& scatter,
-                buffer& keys, buffer& payloads, std::uint32_t maximum_key = UINT32_MAX) {
+                buffer& keys, buffer& payloads, std::uint32_t maximum_key = UINT32_MAX,
+                Trace trace = nullptr) {
         auto& alternate_keys = scratch[0];
         auto& alternate_payloads = scratch[1];
         auto& ranks = scratch[2];
@@ -57,11 +60,14 @@ public:
             buffer* rank_reads[]{source_keys};
             buffer* rank_writes[]{&ranks, &counts};
             device.dispatch(rank, {tiles}, rank_reads, rank_writes, {count, shift, tiles, 0});
+            if constexpr (!std::is_same_v<Trace, std::nullptr_t>) trace();
             // Digit-major, then tile-major order provides the stable global destination.
             prefix.record(scan, add, counts, offsets, total);
+            if constexpr (!std::is_same_v<Trace, std::nullptr_t>) trace();
             buffer* scatter_reads[]{source_keys, source_payloads, &ranks, &offsets};
             buffer* scatter_writes[]{destination_keys, destination_payloads};
             device.dispatch(scatter, {tiles}, scatter_reads, scatter_writes, {count, shift, tiles, 0});
+            if constexpr (!std::is_same_v<Trace, std::nullptr_t>) trace();
             std::swap(source_keys, destination_keys);
             std::swap(source_payloads, destination_payloads);
         }

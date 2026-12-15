@@ -180,7 +180,9 @@ struct device::implementation {
         ComPtr<ID3D12QueryHeap> timestamps;
         ComPtr<ID3D12Resource> timestamp_readback;
         UINT64 submission = 0;
-        bool timed = false;
+        unsigned timestamp_capacity = 0;
+        unsigned timestamp_count = 0;
+        unsigned next_timestamp = 2;
     };
     std::vector<context> contexts;
     context* active = nullptr;
@@ -451,30 +453,37 @@ pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& sh
 }
 
 bool device::try_begin(bool timed) {
+    return try_begin_timestamps(timed ? 2u : 0u);
+}
+
+bool device::try_begin_timestamps(unsigned count) {
     if (impl->recording) throw std::logic_error("recording already active");
     // Submission order assigns contexts cyclically; the next context is the oldest.
     auto& ctx = impl->contexts[impl->fence_value % impl->contexts.size()];
     if (ctx.submission && !ready(ctx.submission)) return false;
     impl->active = &ctx;
-    if (timed && !impl->active->timestamps) {
+    if (count > ctx.timestamp_capacity) {
         if (!impl->timestamp_frequency) {
             check(impl->queue->GetTimestampFrequency(&impl->timestamp_frequency), "GetTimestampFrequency");
             if (!impl->timestamp_frequency) throw std::runtime_error("queue timestamps unavailable");
         }
         D3D12_QUERY_HEAP_DESC desc{};
         desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
-        desc.Count = 2;
-        check(impl->device->CreateQueryHeap(&desc, IID_PPV_ARGS(&impl->active->timestamps)), "CreateQueryHeap");
-        impl->active->timestamp_readback = make_resource(impl->device.Get(), 2 * sizeof(UINT64),
-                                                D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+        desc.Count = count;
+        ctx.timestamps.Reset();
+        check(impl->device->CreateQueryHeap(&desc, IID_PPV_ARGS(&ctx.timestamps)), "CreateQueryHeap");
+        ctx.timestamp_readback = make_resource(impl->device.Get(), UINT64(count) * sizeof(UINT64),
+                                              D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+        ctx.timestamp_capacity = count;
     }
     check(impl->active->allocator->Reset(), "Reset command allocator");
     check(impl->active->commands->Reset(impl->active->allocator.Get(), nullptr), "Reset command list");
     impl->bound_pipeline = nullptr;
     impl->bound_root = nullptr;
     impl->recording = true;
-    impl->active->timed = timed;
-    if (timed) impl->active->commands->EndQuery(impl->active->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+    ctx.timestamp_count = count;
+    ctx.next_timestamp = 2;
+    if (count) ctx.commands->EndQuery(ctx.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
     return true;
 }
 
@@ -483,7 +492,7 @@ void device::begin(bool timed) {
 }
 
 double device::elapsed_ms() const {
-    if (impl->recording || !impl->active || !impl->active->timed || !ready(impl->active->submission))
+    if (impl->recording || !impl->active || !impl->active->timestamp_count || !ready(impl->active->submission))
         throw std::logic_error("no completed timed batch");
     const D3D12_RANGE range{0, 2 * sizeof(UINT64)}, empty{0, 0};
     void* mapped{};
@@ -492,6 +501,45 @@ double device::elapsed_ms() const {
     std::memcpy(values, mapped, sizeof(values));
     impl->active->timestamp_readback->Unmap(0, &empty);
     return double(values[1] - values[0]) * 1000.0 / double(impl->timestamp_frequency);
+}
+
+void device::begin_trace(unsigned checkpoints) {
+    if (!checkpoints || checkpoints > UINT32_MAX - 2u)
+        throw std::invalid_argument("invalid timestamp checkpoint count");
+    if (!try_begin_timestamps(checkpoints + 2u))
+        throw std::logic_error("all recording contexts are in flight");
+}
+
+void device::mark_timestamp() {
+    impl->require_recording();
+    auto& ctx = *impl->active;
+    if (ctx.next_timestamp >= ctx.timestamp_count)
+        throw std::logic_error("timestamp checkpoint capacity exhausted");
+    ctx.commands->EndQuery(ctx.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ctx.next_timestamp++);
+}
+
+std::vector<double> device::trace_intervals_ms() const {
+    if (impl->recording || !impl->active || impl->active->timestamp_count <= 2 ||
+        !ready(impl->active->submission))
+        throw std::logic_error("no completed timestamp trace");
+    const auto& ctx = *impl->active;
+    std::vector<UINT64> values(ctx.timestamp_count);
+    const D3D12_RANGE range{0, values.size() * sizeof(UINT64)}, empty{0, 0};
+    void* mapped{};
+    check(ctx.timestamp_readback->Map(0, &range, &mapped), "Map timestamp trace");
+    std::memcpy(values.data(), mapped, range.End);
+    ctx.timestamp_readback->Unmap(0, &empty);
+    // Slots zero and one retain the ordinary batch endpoints.
+    std::vector<double> intervals;
+    intervals.reserve(values.size() - 1);
+    auto previous = values[0];
+    for (std::size_t i = 2; i <= values.size(); ++i) {
+        const auto next = values[i == values.size() ? 1u : i];
+        auto ticks = next - previous;
+        intervals.push_back(double(ticks) * 1000.0 / double(impl->timestamp_frequency));
+        previous = next;
+    }
+    return intervals;
 }
 
 bool device::supports_subgroup_arithmetic() const noexcept { return impl->subgroup_arithmetic; }
@@ -655,10 +703,12 @@ void device::publish_host(buffer& storage) {
 
 std::uint64_t device::submit_async() {
     impl->require_recording();
-    if (impl->active->timed) {
-        impl->active->commands->EndQuery(impl->active->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
-        impl->active->commands->ResolveQueryData(impl->active->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
-                                         0, 2, impl->active->timestamp_readback.Get(), 0);
+    if (impl->active->timestamp_count) {
+        auto& ctx = *impl->active;
+        if (ctx.next_timestamp != ctx.timestamp_count) throw std::logic_error("missing timestamp marks");
+        ctx.commands->EndQuery(ctx.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+        ctx.commands->ResolveQueryData(ctx.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
+                                       0, ctx.timestamp_count, ctx.timestamp_readback.Get(), 0);
     }
     check(impl->active->commands->Close(), "Close command list");
     ID3D12CommandList* lists[]{impl->active->commands.Get()};
