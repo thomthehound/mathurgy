@@ -101,6 +101,19 @@ or assign a stable scalar cost to an unresolved multimodal
 distribution. No runtime intervention or compiler state
 predictor is established by these observations.
 
+The [in-submission radix stage trace](gpu-foundation.md#in-submission-radix-stage-timing)
+finds approximately four- to sixfold increases across all
+rank/count, prefix and scatter intervals on both APIs,
+including a roughly fivefold increase between adjacent
+final timestamps without an intervening numerical dispatch.
+Wall delivery corroborates the slow population. Costs of
+successive operations can be correlated by execution
+conditions, not independent samples of kernel performance.
+Distinguish native command-boundary intervals from isolated
+arithmetic costs; instrumentation and predecessor context
+can alter the observed distribution. No physical cause or
+runtime state-selection mechanism is yet qualified.
+
 ## Initial lowering scope
 
 Select a bounded, already qualified composition with multiple legitimate
