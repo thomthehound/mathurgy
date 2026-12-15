@@ -29,6 +29,9 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+#ifdef _WIN32
+#include "spatial_clock.hpp"
+#endif
 
 namespace mathurgy::qualification {
 
@@ -713,7 +716,8 @@ template<class Device>
 void benchmark_spatial(Device& device,const std::filesystem::path& shaders,std::string_view study,
                        const std::function<std::chrono::steady_clock::duration(unsigned)>& prime = {},
                        const std::function<void()>& release = {},
-                       const std::function<void()>& advance = {}) {
+                       const std::function<void()>& advance = {},
+                       std::ostream* timeline = nullptr) {
     const bool regime=study!="spatial";
     const bool transition=study=="spatial-transition-direct" || study=="spatial-transition-tiled";
     using gpu::memory;
@@ -803,6 +807,38 @@ void benchmark_spatial(Device& device,const std::filesystem::path& shaders,std::
                     const auto pre_dst=gpu::field(preceding.view(),a);
                     auto readback=gpu::allocate<float>(device,a.span_size(),memory::readback);
                     std::vector<float> actual(expected.size());
+#ifdef _WIN32
+                    if (timeline) {
+                        constexpr unsigned dispatches=8;
+                        const auto frequency=qpc_frequency();
+                        *timeline << std::setprecision(std::numeric_limits<double>::max_digits10)
+                                  << "qpc_hz,sequence,begin_qpc,submit_qpc,complete_qpc,verified_qpc,dispatches,gpu_ms\n";
+                        const auto deadline=qpc_now()+30*frequency;
+                        unsigned sequence=0;
+                        do {
+                            device.begin(); gpu::fill32(device,fill,out.view(),-12345.f); device.submit();
+                            const auto begin=qpc_now();
+                            device.begin(true);
+                            for (unsigned i=0;i<dispatches;++i)
+                                gpu::spatial_contract(device,direct,src,wf.matrix(wl),dst,window);
+                            const auto submit=qpc_now();
+                            device.submit();
+                            const auto complete=qpc_now();
+                            const double gpu_ms=device.elapsed_ms();
+                            if (!(gpu_ms>0) || !std::isfinite(gpu_ms))
+                                throw std::runtime_error("invalid spatial timeline timestamp");
+                            device.begin(); gpu::copy(device,out.view(),readback.view());
+                            device.submit(); readback.read(actual);
+                            if (actual!=expected)
+                                throw std::runtime_error("spatial timeline reference mismatch");
+                            const auto verified=qpc_now();
+                            *timeline << frequency << ',' << sequence++ << ',' << begin << ',' << submit
+                                      << ',' << complete << ',' << verified << ',' << dispatches << ',' << gpu_ms << '\n';
+                        } while (qpc_now()<deadline);
+                        timeline->flush();
+                        return;
+                    }
+#endif
                     if (study=="spatial-recovery" || study=="spatial-recovery-minimal" ||
                         study=="spatial-recovery-context" || study=="spatial-recovery-queues" ||
                         study=="spatial-recovery-lifetime" || study=="spatial-recovery-release") {

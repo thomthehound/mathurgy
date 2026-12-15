@@ -1760,3 +1760,21 @@ work across many transitions are needed to characterize
 recovery duration and recurrence. The 500 ms interval is
 the longest tested interval preserving active-sequence median
 throughput.
+
+The 750 ms run passes all three stages and all 84 samples at
+the same clean source revision, adapter index and configuration.
+The pooled single-probe medians are 256.06 us GPU and 391.55 us
+wall; the 32-dispatch medians are 8165.80 and 8302.50 us.
+Thirty of 48 single probes fall below 300 us. All 27 probes
+in phases 0–8 are fast; phase 9 contains one fast probe
+followed by 537.36 and 537.68 us. The first 19 of 30
+32-dispatch batches take 8147.84–8225.72 us GPU; the remaining
+11 take 17122.80–18402.16 us. Following the first idle
+interval, two of three probes recover; the six subsequent
+idle-phase probes remain slow. Median throughput conceals
+the bimodal distribution. A 750 ms pulse does not reliably
+preserve the fast regime. The 500 ms interval remains the
+longest effective interval in the tested short sequences.
+The actual 750 ms cadence is not independently recorded.
+Continuous timestamped measurement is needed to resolve
+transition timing and recurrence.

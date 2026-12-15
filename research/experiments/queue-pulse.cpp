@@ -14,6 +14,8 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <fstream>
+#include "../../tools/gpu/spatial_clock.hpp"
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -61,8 +63,8 @@ struct timings {
 
 int main(int argc,char** argv) {
     try {
-        if (argc!=3 && !(argc==2 && std::string_view(argv[1])=="--list"))
-            throw std::invalid_argument("usage: mathurgy-queue-pulse <adapter-index> <idle-ms> | --list");
+        if (argc!=3 && argc!=4 && !(argc==2 && std::string_view(argv[1])=="--list"))
+            throw std::invalid_argument("usage: mathurgy-queue-pulse <adapter-index> <idle-ms> [trace.csv] | --list");
         ComPtr<IDXGIFactory4> factory;
         check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)),"CreateDXGIFactory1");
         if (argc==2) {
@@ -98,27 +100,47 @@ int main(int argc,char** argv) {
                    << L"Compute queue transitions; idle interval " << interval
                    << L" ms. No submissions. Ctrl+C to stop.\n" << std::flush;
 
+        using mathurgy::qualification::qpc_now;
+        using mathurgy::qualification::qpc_frequency;
+        std::ofstream trace;
+        const auto frequency=argc==4?qpc_frequency():0;
+        if (argc==4) {
+            trace.exceptions(std::ios::failbit|std::ios::badbit);
+            trace.open(argv[3]);
+            trace << "qpc_hz,operation,begin_qpc,end_qpc\n";
+        }
         D3D12_COMMAND_QUEUE_DESC queue_desc{};
         queue_desc.Type=D3D12_COMMAND_LIST_TYPE_COMPUTE;
         ComPtr<ID3D12CommandQueue> queue;
         timings creation,release;
         const auto started=clock_type::now();
         for (;;) {
+            const bool creating=!queue;
+            const auto tick_begin=frequency?qpc_now():0;
             const auto begin=clock_type::now();
-            if (queue) {
-                queue.Reset();
-                release.add(clock_type::now()-begin);
-            } else {
+            if (creating)
                 check(device->CreateCommandQueue(&queue_desc,IID_PPV_ARGS(&queue)),"CreateCommandQueue");
-                creation.add(clock_type::now()-begin);
-            }
+            else
+                queue.Reset();
+            const auto end=clock_type::now();
+            const auto tick_end=frequency?qpc_now():0;
+            (creating?creation:release).add(end-begin);
+            if (frequency)
+                trace << frequency << ',' << (creating?"create":"release") << ','
+                      << tick_begin << ',' << tick_end << '\n';
             const auto result=WaitForSingleObject(stop_event,interval);
             if (result==WAIT_OBJECT_0) break;
             if (result!=WAIT_TIMEOUT)
                 throw std::runtime_error("console stop wait failed");
         }
         const auto elapsed=std::chrono::duration<double>(clock_type::now()-started).count();
-        queue.Reset();
+        if (queue) {
+            const auto tick_begin=frequency?qpc_now():0;
+            queue.Reset();
+            if (frequency)
+                trace << frequency << ",cleanup-release," << tick_begin << ',' << qpc_now() << '\n';
+        }
+        if (frequency) trace.close();
         creation.print(L"Create");
         release.print(L"Release");
         std::wcout << L"Elapsed " << elapsed << L" s\n" << std::flush;

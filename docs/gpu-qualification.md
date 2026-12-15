@@ -1150,3 +1150,27 @@ during and after the diagnostic measures the external effect,
 including sustained dispatches and idle periods. Keep the interval
 and platform profile explicit. Neither sustained recovery nor
 acceptable interference is a qualification assumption.
+
+For continuous correlation, invoke `mathurgy-queue-pulse <adapter-index>
+<idle-ms> [trace.csv]` with an optional trace path. Each transition
+records the shared Windows performance-counter frequency and native
+counter values bracketing the API call. Final cleanup release, if
+needed, is marked separately. The console statistics retain their
+existing meaning.
+
+Invoke `mathurgy-qualify-vk --bench-spatial-timeline <shader-directory>
+<adapter-index> <trace.csv>` for a 30-second sequence of eight-dispatch
+batches of the same direct spatial fixture. There are no deliberate
+idle intervals. Each batch is preceded by sentinel initialization and
+followed by exact-reference verification. The CSV records counter values
+before recording, before submission, after completion and after
+verification, and the measured GPU interval. Both executables use
+QueryPerformanceCounter and QueryPerformanceFrequency on the same host;
+correlate by raw counter values and verify matching frequencies.
+The CPU submission interval brackets execution but does not locate
+individual GPU events within that interval. The trace captures host
+preparation and verification gaps; it is not a saturated GPU-only
+throughput test. Capture a stopped-utility control and separate pulse
+traces for each interval, with the utility running before the Vulkan
+trace starts and stopped after it completes. Require successful exit
+from both executables.
