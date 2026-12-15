@@ -1,5 +1,7 @@
 #pragma once
 #include <mathurgy/gpu/precision.hpp>
+#include <mathurgy/gpu/refinement.hpp>
+#include <bit>
 #include <mathurgy/gpu/storage.hpp>
 #include <algorithm>
 #include <array>
@@ -200,10 +202,146 @@ void qualify_compensated_gemm(Device& device,const std::filesystem::path& shader
 }
 
 template<class Device>
+void qualify_spd_refinement(Device& device,const std::filesystem::path& shaders) {
+    using gpu::memory;
+    auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
+    auto chol=gpu::make_cholesky_pipelines(device,shaders,fill);
+    auto triangular=gpu::make_triangular_pipelines(device,shaders,fill);
+    auto residual=device.create_pipeline(gpu::kernel::spd_residual_fp64,shaders);
+    auto update=device.create_pipeline(gpu::kernel::refinement_update_fp64,shaders);
+    constexpr float guard=-12345.f;
+    const auto fs=std::max<std::size_t>(1,device.storage_alignment()/sizeof(float));
+    const auto ds=std::max<std::size_t>(1,device.storage_alignment()/sizeof(double));
+    constexpr unsigned cols=5;
+    const auto upload=[&](const auto& values) {
+        using T=typename std::decay_t<decltype(values)>::value_type;
+        auto h=gpu::allocate<T>(device,values.size(),memory::upload);
+        h.write(values); return h;
+    };
+    for (const auto shape:{std::array{32u,12u},std::array{64u,16u},std::array{128u,18u}}) {
+        const auto [n,bits]=shape;
+        const row_major_layout al{n,n,n+3},fl{n,n,n+5},bl{n,cols,cols+3},
+            xl{n,cols,cols+5},dl{n,cols,cols+7};
+        std::vector<float> a(fs+al.span_size()+3,guard),factor(fs+fl.span_size()+3,guard),
+                           delta(fs+dl.span_size()+3,guard);
+        std::vector<double> b(ds+bl.span_size()+3,guard),initial(ds+xl.span_size()+3,guard),
+                            exact(n*cols);
+        // A = H diag(2^-e) H^T/n, with H an unnormalized Walsh matrix.
+        // All stored coefficients are exact dyadics, and the condition
+        // number is prescribed independently of the factorization.
+        std::vector<std::int64_t> weights(n);
+        for (unsigned i=0;i<n;++i) {
+            const unsigned e=i==0?0:i==n-1?bits:(i*7+i*i*3)%(bits+1);
+            weights[i]=std::int64_t(1)<<(bits-e);
+        }
+        for (unsigned r=0;r<n;++r) for (unsigned c=0;c<=r;++c) {
+            std::int64_t sum=0;
+            for (unsigned k=0;k<n;++k)
+                sum+=(std::popcount((r^c)&k)&1)?-weights[k]:weights[k];
+            const double v=std::ldexp(double(sum)/n,-int(bits));
+            const float stored=static_cast<float>(v);
+            if (double(stored)!=v) throw std::runtime_error("inexact manufactured SPD matrix");
+            a[fs+r*al.row_stride+c]=factor[fs+r*fl.row_stride+c]=stored;
+        }
+        const auto mat=[&](unsigned r,unsigned c) {
+            return double(a[fs+std::max(r,c)*al.row_stride+std::min(r,c)]);
+        };
+        for (unsigned r=0;r<n;++r) for (unsigned j=0;j<cols;++j) {
+            exact[r*cols+j]=double(int((r*13+j*7+r*j*3)%29)-14)/8.;
+            initial[ds+r*xl.row_stride+j]=0.;
+        }
+        double anorm=0.,bnorm=0.,truth_norm=0.;
+        for (unsigned r=0;r<n;++r) {
+            for (unsigned k=0;k<n;++k) anorm+=mat(r,k)*mat(r,k);
+            for (unsigned j=0;j<cols;++j) {
+                double sum=0.;
+                for (unsigned k=0;k<n;++k) sum+=mat(r,k)*exact[k*cols+j];
+                b[ds+r*bl.row_stride+j]=sum;
+                bnorm+=sum*sum; truth_norm+=exact[r*cols+j]*exact[r*cols+j];
+            }
+        }
+        auto ha=upload(a),hf=upload(factor),hd=upload(delta);
+        auto hb=upload(b),hx=upload(initial);
+        auto da=gpu::allocate<float>(device,a.size(),memory::device);
+        auto df=gpu::allocate<float>(device,factor.size(),memory::device);
+        auto dd=gpu::allocate<float>(device,delta.size(),memory::device);
+        auto db=gpu::allocate<double>(device,b.size(),memory::device);
+        auto dx=gpu::allocate<double>(device,initial.size(),memory::device);
+        auto rx=gpu::allocate<double>(device,initial.size(),memory::readback);
+        auto rd=gpu::allocate<float>(device,delta.size(),memory::readback);
+        auto status=gpu::allocate<std::uint32_t>(device,1,memory::device);
+        auto rs=gpu::allocate<std::uint32_t>(device,1,memory::readback);
+        const auto av=da.matrix(al,fs),fv=df.matrix(fl,fs),dv=dd.matrix(dl,fs);
+        const auto bv=db.matrix(bl,ds),xv=dx.matrix(xl,ds);
+        device.begin();
+        gpu::copy(device,ha.view(),da.view()); gpu::copy(device,hf.view(),df.view());
+        gpu::copy(device,hd.view(),dd.view()); gpu::copy(device,hb.view(),db.view());
+        gpu::copy(device,hx.view(),dx.view());
+        gpu::cholesky_factor(device,chol,fv,status.view());
+        gpu::copy(device,status.view(),rs.view()); device.submit();
+        std::array<std::uint32_t,1> code{};
+        rs.read(code);
+        if (code[0]!=gpu::no_invalid_pivot) throw std::runtime_error("refinement factor rejected");
+        auto actual=initial;
+        double first_error=0.,forward=0.,backward=0.;
+        // Record the first FP32 correction from X=0 separately, then five
+        // further corrections in one submission, without host decisions.
+        for (unsigned steps:{1u,5u}) {
+            device.begin();
+            for (unsigned step=0;step<steps;++step)
+                gpu::refine_spd_step(device,residual,update,triangular,av,fv,bv,xv,dv,status.view());
+            gpu::copy(device,dx.view(),rx.view()); device.submit();
+            rx.read(actual);
+            double err=0.,res=0.,xnorm=0.;
+            for (unsigned r=0;r<n;++r) for (unsigned j=0;j<cols;++j) {
+                const double x=actual[ds+r*xl.row_stride+j],e=x-exact[r*cols+j];
+                double rr=b[ds+r*bl.row_stride+j];
+                for (unsigned k=0;k<n;++k) rr-=mat(r,k)*actual[ds+k*xl.row_stride+j];
+                err+=e*e; res+=rr*rr; xnorm+=x*x;
+            }
+            forward=std::sqrt(err/truth_norm);
+            backward=std::sqrt(res)/(std::sqrt(anorm*xnorm)+std::sqrt(bnorm));
+            if (steps==1) {
+                first_error=forward;
+                if (!(forward<=.02 && backward<=1e-6))
+                    throw std::runtime_error("initial FP32 correction inaccurate");
+            } else if (!(forward<=5e-10 && backward<=5e-14 &&
+                         forward<=std::max(first_error*1e-4,1e-12)))
+                throw std::runtime_error("SPD refinement forward or backward error mismatch");
+            for (std::size_t i=0;i<actual.size();++i)
+                if ((i<ds || i-ds>=xl.span_size() || (i-ds)%xl.row_stride>=cols) && actual[i]!=guard)
+                    throw std::runtime_error("refinement solution guard changed");
+            std::cout << "SPD refinement: order " << n << ", condition " << (1u<<bits)
+                      << ", corrections " << (steps==1?1:6) << ", relative forward error "
+                      << forward << ", backward error " << backward << '\n';
+        }
+        device.begin(); gpu::copy(device,dd.view(),rd.view()); device.submit();
+        std::vector<float> final_delta(delta.size()); rd.read(final_delta);
+        for (std::size_t i=0;i<final_delta.size();++i)
+            if ((i<fs || i-fs>=dl.span_size() || (i-fs)%dl.row_stride>=cols) && final_delta[i]!=guard)
+                throw std::runtime_error("refinement correction guard changed");
+        // A factor rejected at its first pivot suppresses residual, solves
+        // and update. The existing solution and correction must survive.
+        factor[fs]=-1.f; hf.write(factor);
+        device.begin();
+        gpu::copy(device,hf.view(),df.view()); gpu::copy(device,hd.view(),dd.view());
+        gpu::cholesky_factor(device,chol,fv,status.view());
+        gpu::refine_spd_step(device,residual,update,triangular,av,fv,bv,xv,dv,status.view());
+        gpu::copy(device,dx.view(),rx.view()); gpu::copy(device,dd.view(),rd.view());
+        gpu::copy(device,status.view(),rs.view()); device.submit();
+        auto rejected=initial; std::vector<float> unchanged(delta.size());
+        rx.read(rejected); rd.read(unchanged); rs.read(code);
+        if (code[0]!=0 || rejected!=actual || unchanged!=delta)
+            throw std::runtime_error("rejected refinement modified storage");
+    }
+}
+
+template<class Device>
 void qualify_precision(Device& device,const std::filesystem::path& shaders) {
     qualify_fp64_gemm<false>(device,shaders);
     qualify_fp64_gemm<true>(device,shaders);
     qualify_compensated_gemm(device,shaders);
+    qualify_spd_refinement(device,shaders);
 }
 
 }

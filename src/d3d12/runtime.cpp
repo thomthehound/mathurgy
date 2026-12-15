@@ -438,7 +438,8 @@ pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& sh
     if (spec.family == gpu::kernel_family::matrix)
         throw std::invalid_argument("kernel unavailable on D3D12");
     if (id == gpu::kernel::gemm_fp64 || id == gpu::kernel::complex_gemm_fp64 ||
-        id == gpu::kernel::gemm_significand_fp64) {
+        id == gpu::kernel::gemm_significand_fp64 || id == gpu::kernel::spd_residual_fp64 ||
+        id == gpu::kernel::refinement_update_fp64) {
         D3D12_FEATURE_DATA_D3D12_OPTIONS arithmetic{};
         check(impl->device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS,&arithmetic,sizeof(arithmetic)),
               "D3D12_OPTIONS");

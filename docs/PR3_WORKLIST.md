@@ -81,11 +81,12 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Qualify generalized Hermitian-definite eigensystems through batched Cholesky, triangular congruence and back-transformation, including indefinite metrics and metric orthogonality.
 - [x] Qualify native real and complex FP64 GEMM, exact dyadic products, transpose/adjoint, pitched storage and cancellation beyond FP32 resolution.
 - [x] Qualify compensated binary32 contraction with independently corrected product and accumulation rounding, cancellation and general dyadic reference cases.
-- [ ] Compare resident real FP32, blocked FP32, compensated FP32 and native FP64 contraction timings and error against matched exact binary64 references.
+- [x] Compare resident real FP32, blocked FP32, compensated FP32 and native FP64 contraction timings and error against matched exact binary64 references.
+- [ ] Qualify mixed-precision SPD refinement using a reused FP32 Cholesky factor and FP64 residual/solution on dense manufactured systems with known condition numbers and rejected factors.
 
 - [ ] Batched small/medium dense contractions, factorizations and multiple-RHS solves. Implement QR/orthogonalization and real symmetric/complex Hermitian eigensystems for explicit supported domains; include a generalized Hermitian-definite problem through a composed solve.
 - [ ] Qualify ill-conditioned and nontridiagonal solver fixtures, true residuals, breakdown, residual replacement/refinement and independently converging batches. Do not silently regularize or reduce precision.
-- [ ] Establish selected FP64 real and complex operations on capable hardware and a native or representation-based higher-accuracy comparison for a contraction or solver. Distinguish native capability, numerical correctness and speed; retain exact and bounded-error contracts separately.
+- [x] Establish selected FP64 real and complex operations on capable hardware and a native or representation-based higher-accuracy comparison for a contraction or solver. Distinguish native capability, numerical correctness and speed; retain exact and bounded-error contracts separately.
 - [ ] Measure backward error, forward error where meaningful, orthogonality, clustered eigenspaces and subspace residuals. Compose a lattice dynamical matrix and verify acoustic modes, dispersion and negative eigenvalues without clipping.
 
 ## T5 — Indexed and temporal computation

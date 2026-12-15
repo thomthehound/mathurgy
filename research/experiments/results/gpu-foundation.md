@@ -799,3 +799,19 @@ The spatial campaign with nine interleaved runs exhibited two Vulkan GPU timing 
 Five independent measured processes, each preceded by a full matching warm-up process, substantially improved reproducibility. All 23 stages and 6480 warm-up and measured samples passed exact numerical verification. Across 108 configurations per API, the median max/min process-median spread decreased from 1.87% to 1.38% on D3D12 and from 11.27% to 1.54% on Vulkan. The warmed Vulkan conventional zero-exterior case measured 534.96–537.00 microseconds despite warm-up medians spanning 254.88–536.20 microseconds. Small halo materializations retain substantial relative timing variation.
 
 The standard benchmark protocol retains warm-up and measured evidence separately, with only the measured runs contributing to aggregate statistics. Existing per-case warm-up submissions remain in place. The underlying Vulkan discrepancy is unresolved: the warm-up protocol establishes a reproducible regime, not an explanation or an optimal execution state. Investigate workload-order effects, driver-managed device state, GPU clocks and queue scheduling with separate diagnostic campaigns. Do not infer a universal scheduling threshold or claim the slower regime is inherent to Vulkan.
+
+### Native and compensated contraction precision
+
+Five paired warm-up and measured runs on Radeon 8060S passed all 23 stages, with 1440 recorded GPU timings and 1920 accuracy records (including per-case warm-up submissions). All arithmetic results were invariant across APIs and processes. Native FP64 matched the exact dyadic references; compensated FP32 matched every correctly rounded binary32 reference element in both patterns. The general-pattern relative Frobenius errors for ordinary and compensated FP32 were respectively 2.804e-7/2.468e-8, 5.979e-7/2.592e-8 and 2.765e-7/2.533e-8 for the three geometries below. Both ordinary schedules lost the entire cancellation-heavy result; compensated FP32 recovered it exactly.
+
+Median measured-process GPU intervals in microseconds, general pattern:
+
+| M x N x K | D3D12 FP32 | D3D12 blocked | D3D12 compensated | D3D12 FP64 | Vulkan FP32 | Vulkan blocked | Vulkan compensated | Vulkan FP64 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 x 64 x 257 | 13.80 | 29.16 | 12.72 | 20.20 | 12.56 | 23.48 | 13.12 | 16.48 |
+| 192 x 128 x 1024 | 46.44 | 99.88 | 64.60 | 152.68 | 46.84 | 81.80 | 110.64 | 234.76 |
+| 512 x 512 x 256 | 34.24 | 31.24 | 183.16 | 337.00 | 55.24 | 36.48 | 291.48 | 615.92 |
+
+Compensated FP32 is 1.26–2.39 times faster than native FP64 across the twelve matched comparisons. FP32 output cannot retain information beyond its final storage resolution; correctly rounded output in these fixtures does not establish a general correctly rounded contract. The schedules differ in tile and register blocking, so timing ratios are not isolated arithmetic throughput measurements. Conversion, upload and readback are outside the timed resident contractions.
+
+Median max/min process-median spread was 1.67% on D3D12 and 0.95% on Vulkan. The 64 x 64 x 257 cancellation-heavy ordinary FP32 case exhibited 4.37x and 4.53x spreads respectively despite paired warm-ups. The underlying timing-state investigation remains open; variability is not exclusive to Vulkan.
