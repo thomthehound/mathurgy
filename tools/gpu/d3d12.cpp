@@ -217,12 +217,40 @@ int main(int argc, char** argv) {
             benchmark_sparse_lifecycle(device);
             return 0;
         }
-        if (argc == 5 && std::string_view(argv[1]) == "--bench-spatial-prime") {
+        if ((argc == 5 || argc == 6) && std::string_view(argv[1]) == "--bench-spatial-prime") {
             FILE* output=nullptr;
             if (freopen_s(&output,argv[4],"w",stdout)!=0)
                 throw std::runtime_error("cannot open spatial prime output");
-            d3d12::device device(adapter_index(argv[3]));
-            benchmark_foundation(device,argv[2],"spatial-regime");
+            const std::string_view mode=argc==6?argv[5]:"sustained";
+            {
+                d3d12::device device(adapter_index(argv[3]));
+                if (mode=="sustained") {
+                    benchmark_foundation(device,argv[2],"spatial-regime");
+                } else if (mode=="empty") {
+                    device.begin(); device.submit();
+                } else if (mode=="setup" || mode=="dispatch") {
+                    auto fill=device.create_pipeline(gpu::kernel::fill32,argv[2]);
+                    auto output=gpu::allocate<float>(device,1,gpu::memory::host_visible);
+                    const std::array<float,1> seed{-12345.f};
+                    {
+                        auto mapped=output.template map<gpu::host_access::write>();
+                        mapped.write(seed);
+                    }
+                    if (mode=="dispatch") {
+                        device.begin();
+                        gpu::fill32(device,fill,output.view(),42.f);
+                        device.publish_host(output.native());
+                        device.submit();
+                        std::array<float,1> actual{};
+                        auto mapped=output.template map<gpu::host_access::read>();
+                        mapped.read(actual);
+                        if (actual[0]!=42.f) throw std::runtime_error("minimal intervention numerical mismatch");
+                    }
+                } else if (mode!="context") {
+                    throw std::invalid_argument("invalid spatial prime mode");
+                }
+            }
+            if (mode!="sustained") std::cout << "spatial prime," << mode << ",PASS\n";
             std::cout.flush();
             if (!std::cout) throw std::runtime_error("spatial prime output failed");
             return 0;

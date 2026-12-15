@@ -1055,3 +1055,33 @@ and Windows power scheme. Both Vulkan timing regimes and
 recovery cycles persist. The TDP setting is reported by the
 operator, not queried by the runner. Balanced remains the
 reference platform profile.
+
+### Minimal cross-API interventions
+
+The spatial-recovery-minimal suite uses the live-device recovery
+fixture and retains the same Vulkan device and target pipeline
+through five D3D12 interventions. After five seconds of idle,
+three probes establish a baseline before each intervention;
+three further probes immediately follow it. Phases 2*i and
+2*i+1 are respectively the baseline and post-intervention
+probes for intervention i:
+
+| i | Intervention |
+| ---: | --- |
+| 0 | Construct and destroy the D3D12 execution context, including queue, allocator, command list and fence; no submission |
+| 1 | Same context, one empty command-list submission |
+| 2 | Same context, create fill pipeline and seed a host-visible float allocation; no submission |
+| 3 | Same setup, one fill dispatch and host publication; verify the exact result |
+| 4 | Two complete spatial-regime processes (positive control) |
+
+The first four interventions each use one independent D3D12
+process. The final control reproduces the earlier two-process
+intervention. Process exit, explicit success records, exact
+fill and spatial results, intervention durations and all 30
+Vulkan probes are checked. An already-fast baseline cannot
+demonstrate recovery. Context creation includes queue creation;
+it is not an isolated bare native device creation. The empty
+submission, pipeline setup and single-dispatch controls narrow
+the required activity without modifying normal runtime paths.
+The runner queries the Windows power scheme but changes no
+system or platform settings.

@@ -197,6 +197,7 @@ PERIODIC_PAIR_CASES = {
 
 SPATIAL_REGIME_CASES = {("spatial_regime", 192, 256, 16, variant) for variant in range(12)}
 SPATIAL_RECOVERY_CASES = {("spatial_recovery_probe",192,256,16,phase) for phase in range(9)}
+SPATIAL_MINIMAL_RECOVERY_CASES = {("spatial_recovery_minimal_probe",192,256,16,phase) for phase in range(10)}
 SPATIAL_TRANSITION_DEPTHS = (0, 1, 8, *(32 for _ in range(10)), 0, 0, 0)
 SPATIAL_TRANSITION_CASES = {
     "spatial-transition-" + kind: {
@@ -408,6 +409,7 @@ FOUNDATION_SUITES = {
     "nonlinear": {case[0] for case in NONLINEAR_CASES},
     "spatial-regime": {"spatial_regime"},
     "spatial-recovery": {"spatial_recovery_probe"},
+    "spatial-recovery-minimal": {"spatial_recovery_minimal_probe"},
     "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
@@ -432,7 +434,7 @@ def foundation_cases(suite):
         return SPATIAL_TRANSITION_CASES[suite]
     if suite in COMPLETION_CASES:
         return COMPLETION_CASES[suite]
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES | ND_FOURIER_CASES | POISSON_CASES | FIELD_POISSON_CASES | BLOCK_SPARSE_CASES | SPATIAL_CASES | PRECISION_CASES | DENSE_SOLVER_CASES | PERIODIC_PAIR_CASES | PERIODIC_FULL_CASES | ATTENTION_CASES | NONLINEAR_CASES | SPATIAL_REGIME_CASES | SPATIAL_RECOVERY_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES | ND_FOURIER_CASES | POISSON_CASES | FIELD_POISSON_CASES | BLOCK_SPARSE_CASES | SPATIAL_CASES | PRECISION_CASES | DENSE_SOLVER_CASES | PERIODIC_PAIR_CASES | PERIODIC_FULL_CASES | ATTENTION_CASES | NONLINEAR_CASES | SPATIAL_REGIME_CASES | SPATIAL_RECOVERY_CASES | SPATIAL_MINIMAL_RECOVERY_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 
@@ -949,7 +951,8 @@ def main():
     if args.prime_d3d12 and (not foundation or args.suite not in SPATIAL_TRANSITION_CASES or
                              args.backend != "vk" or not args.no_run_warmup or args.baseline):
         parser.error("--prime-d3d12 requires a Vulkan spatial transition suite, --no-run-warmup and no baseline")
-    recovery = foundation and args.suite == "spatial-recovery"
+    recovery = foundation and args.suite in ("spatial-recovery", "spatial-recovery-minimal")
+    minimal_recovery = recovery and args.suite == "spatial-recovery-minimal"
     if recovery and (os.name != "nt" or args.backend != "vk" or not args.no_run_warmup or args.baseline):
         parser.error("spatial-recovery requires Windows, --backend vk, --no-run-warmup and no baseline")
     if cooperative and args.backend != "vk":
@@ -1079,19 +1082,24 @@ def main():
                     if recovery:
                         intervention_dir = directory / (name + "-interventions")
                         intervention_dir.mkdir()
-                        command = [executables[backend], "--bench-spatial-recovery",
+                        command = [executables[backend], "--bench-" + args.suite,
                                    str(build / "shaders"), str(args.adapter), str(intervention_dir)]
                     passed, groups = stage(name, command, True, cases, backend)
                     if recovery and passed:
                         result = {"name": name + "-interventions", "passed": True}
                         try:
-                            for i in range(1, 5):
+                            if minimal_recovery:
+                                for i, mode in enumerate(("context", "empty", "setup", "dispatch"), 1):
+                                    log = intervention_dir / f"d3d12-prime-{i}.stdout.log"
+                                    if log.read_text(encoding="utf-8").splitlines()[-1:] != [f"spatial prime,{mode},PASS"]:
+                                        raise ValueError("missing successful minimal intervention: " + mode)
+                            for i in (range(5, 7) if minimal_recovery else range(1, 5)):
                                 prime_name = f"d3d12-prime-{i}"
                                 summarize_foundation(intervention_dir / (prime_name + ".stdout.log"),
                                                      intervention_dir, prime_name, SPATIAL_REGIME_CASES)
                             with (intervention_dir / "interventions.csv").open(newline="", encoding="utf-8") as stream:
                                 rows = list(csv.DictReader(stream))
-                            if ([int(row["cycle"]) for row in rows] != [0,1] or
+                            if ([int(row["cycle"]) for row in rows] != list(range(5 if minimal_recovery else 2)) or
                                 not all(math.isfinite(float(row["wall_ms"])) and float(row["wall_ms"]) > 0 for row in rows)):
                                 raise ValueError("invalid spatial recovery intervention timings")
                             result["directory"] = intervention_dir.name

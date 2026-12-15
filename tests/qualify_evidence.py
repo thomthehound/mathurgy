@@ -476,3 +476,7 @@ if (direct_transition & tiled_transition) != probes:
 recovery_cases = foundation_cases("spatial-recovery")
 if recovery_cases != {("spatial_recovery_probe",192,256,16,phase) for phase in range(9)}:
     raise AssertionError("spatial recovery benchmark matrix mismatch")
+
+minimal_recovery_cases = foundation_cases("spatial-recovery-minimal")
+if minimal_recovery_cases != {("spatial_recovery_minimal_probe",192,256,16,phase) for phase in range(10)}:
+    raise AssertionError("minimal spatial recovery benchmark matrix mismatch")
