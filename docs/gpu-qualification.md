@@ -391,3 +391,34 @@ were exact. The clustered and dispersed cases reported:
 The net force is a global residual of independently rounded particle
 accumulations. These measurements do not establish trajectory energy
 conservation or comparative performance.
+
+## Periodic half-pair topology and atomic publication
+
+Both APIs passed exact half-pair topology, capacity rejection, output
+guards and dependent atomic publication against the independent all-pairs
+reference. The full-traversal results above were unchanged after sharing
+the cutoff predicate and minimum-image arithmetic. Both schedules were
+exact for the zero-, one-, two- and four-particle fixtures.
+
+| Particles | Distribution | Unordered pairs | API | Atomic maximum force error | Atomic maximum energy error | Atomic maximum virial error | Atomic net force norm |
+| ---: | --- | ---: | --- | ---: | ---: | ---: | ---: |
+| 257 | Clustered | 32640 | D3D12 | 6.74129e-5 | 7.32373e-5 | 1.81611e-5 | 4.81423e-4 |
+| 257 | Clustered | 32640 | Vulkan | 6.62506e-5 | 7.32373e-5 | 1.74048e-5 | 3.75957e-4 |
+| 257 | Dispersed | 3609 | D3D12 | 2.04146e-6 | 1.47493e-6 | 7.35803e-7 | 2.02591e-5 |
+| 257 | Dispersed | 3609 | Vulkan | 2.04146e-6 | 1.60914e-6 | 5.47181e-7 | 1.21412e-5 |
+| 1025 | Clustered | 523776 | D3D12 | 4.90397e-4 | 2.90343e-4 | 6.80172e-5 | 4.30739e-3 |
+| 1025 | Clustered | 523776 | Vulkan | 5.81950e-4 | 2.67454e-4 | 6.99388e-5 | 3.33421e-3 |
+| 1025 | Dispersed | 51912 | D3D12 | 5.90086e-6 | 3.83703e-6 | 1.51753e-6 | 1.09876e-4 |
+| 1025 | Dispersed | 51912 | Vulkan | 5.39795e-6 | 4.18491e-6 | 1.99437e-6 | 1.25336e-4 |
+
+At fixed particle count the larger fixture changes its pair population
+by 10.09x. Allocated capacity is distinct from the resident logical
+extent. Insufficient capacity leaves the endpoints and atomic destination
+storage untouched while reporting the required count. The atomic schedule
+uses integer compare-exchange and has unspecified addition order; these
+are single observed qualification measurements, not reproducibility or
+statistical comparisons. Its net force residual is lower in seven of the
+eight larger matched cases, but its largest local force errors are higher
+in clustered cases. Pair-level antisymmetry does not imply exact global
+momentum conservation after independent rounding. No performance or
+trajectory energy-drift comparison is established.

@@ -100,7 +100,7 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Qualify resident periodic bin keys, exact fractional boundaries, stable sorting and CSR incidence rebuilt across changing positions with a dependent vector reduction.
 - [x] Qualify destination-owned periodic pair force, energy and virial from resident bins, including wrapped aliases, coincidence, cutoff and momentum.
 - [x] Qualify resident half-pair count/scan/emission, exact unordered topology, guarded capacity and overflow rejection.
-- [ ] Qualify half-pair FP32 atomic force, energy and virial publication from resident topology, including capacity rejection and momentum residual.
+- [x] Qualify half-pair FP32 atomic force, energy and virial publication from resident topology, including capacity rejection and momentum residual.
 
 - [ ] Extend prepared incidence and indexed reductions to required real/vector value and value+arg contracts, with explicit tie, NaN/domain, identity, ordering and collision semantics. Separate immutable topology, mutable coefficients and changing topology.
 - [ ] Implement periodic spatial binning and neighbor-based pair interactions as a composition. Compare half-list accumulation, incidence gather and full-list computation including topology preparation and storage; check force symmetry, momentum, virial and energy drift.
@@ -129,7 +129,7 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [ ] Run the full retained PR2 qualification and the new tranche suites on both native GPU APIs; repeat installed core and native consumers and qualify new CPU/AIE facilities at their actual supported boundaries. Compare matched baselines, investigate material reproducible regressions and retain unresolved variability with evidence.
 - [ ] Qualify composed workloads across dense, sparse, complex/spectral, structured, irregular and nonlinear domains. Cover static and device-produced extents, reused topology, independent output consumers, aliasing, in-flight state and explicit completion.
 - [ ] Demonstrate equivalent mathematical work with different representations, schedules and physical placements. Compare manually prepared reusable execution and storage plans against direct native recording, including binding, scratch, preparation and repeated execution costs.
-- [ ] Extract compiler requirements from real interfaces and measurements: numerical semantics and error contracts; logical shape and indexing; representation and layout; dependencies, mutation and effects; storage liveness, placement and capacity; dynamic extents; target capabilities and costs; native lowering boundaries.
+- [ ] Consolidate and verify the [compiler requirements record](../research/experiments/results/compiler-requirements.md) against the complete tranche evidence: numerical semantics and error contracts; logical shape and indexing; representation and layout; dependencies, mutation and effects; storage liveness, placement and capacity; dynamic extents; target capabilities and costs; native lowering boundaries.
 - [ ] Retain concise architecture and qualification evidence, review the cumulative implementation and remove this worklist. Identify remaining algorithm research separately from compiler blockers.
 
 ## Scope boundary

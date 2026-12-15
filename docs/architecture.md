@@ -53,6 +53,8 @@ Structured field views borrow existing typed storage with contiguous x coordinat
 
 ## Research and engineering
 
+The [compiler requirements from native execution evidence](../research/experiments/results/compiler-requirements.md) connect qualified numerical contracts and measured execution alternatives to lowering and planning requirements.
+
 - Investigate representation transformations, residue and limb arithmetic, block-scaled formats, floating expansions, mixed-precision refinement, accurate reductions and certified elementary functions.
 - Develop new algorithms and evaluate current numerical and architectural research against explicit contracts. Native precision and instruction availability constrain implementation, not the mathematical interface.
 - Select algorithms by workload size, distribution, representation, stability requirements, payload movement and target cost. For sorting, comparison networks, adaptive comparison methods, counting and radix are candidates, not a universal ordering policy.
