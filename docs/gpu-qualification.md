@@ -661,6 +661,11 @@ produce zero output. No score matrix is produced. The two dispatches
 have a fixed capacity grid; actual work follows interval lengths.
 At most 256 partitions per query are supported by the existing key
 extent. The benchmark adds this third schedule, for 54 cases per API.
+Both APIs also passed the independent edge-case suite, including
+pitched partials, untouched inactive partitions, exact empty and
+singleton outputs, and guard checks. Split maximum output errors
+for 17x31, 33x129, 65x257 and 10x513 are respectively
+2.17846e-7, 3.39803e-7, 9.48749e-8 and 1.67902e-7 on both APIs.
 Compact partial storage is 4*queries*ceil(keys/256)*(value_width+2)
 bytes; it can exceed the score matrix for small key populations or
 large value widths. Allocation and validation timing boundaries
@@ -688,3 +693,43 @@ intermediate and output against FP64, including zero rows, large
 Normalization and rotation errors are bounded relative to the row
 reference magnitude, including the small-scale rows; zero input rows
 must remain exactly zero through the composition.
+
+Both APIs passed nonlinear composition qualification. Maximum absolute
+errors against FP64 (RMS and rotation also pass row-relative checks):
+
+| Rows | Width | Hidden | API | RMS | Rotation | Gate projection | Value projection | Gated | Output |
+| ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 17 | 34 | 65 | D3D12 | 1.68850e-7 | 2.49489e-7 | 9.44417e-8 | 1.03556e-7 | 3.00108e-8 | 6.70305e-9 |
+| 17 | 34 | 65 | Vulkan | 1.04281e-7 | 1.88490e-7 | 9.44417e-8 | 1.51655e-7 | 3.50150e-8 | 5.79075e-9 |
+| 33 | 258 | 131 | D3D12 | 1.62584e-7 | 3.35291e-7 | 4.56943e-7 | 1.42694e-6 | 1.31940e-6 | 1.81259e-7 |
+| 33 | 258 | 131 | Vulkan | 2.41693e-7 | 3.43438e-7 | 4.56943e-7 | 1.39023e-6 | 8.42562e-7 | 2.55765e-7 |
+
+Zero-population and singleton zero-input fixtures pass exactly.
+Printed absolute maxima alone do not establish relative accuracy
+on small rows; the separate row-relative checks do.
+
+## Analytic decay derivatives and Gauss–Newton steps
+
+For the resident parameter vector (a,b,c), the model is
+a*exp(-b*t)+c. The residual subtracts the observation. The
+materialized derivative has columns exp(-b*t), -a*t*exp(-b*t),
+and 1. The direct Jacobian action evaluates their contraction
+with a parameter-space direction without allocating the Jacobian
+or residual. Both use the same analytic expression; the independent
+FP64 reference and centered directional finite difference check
+that expression. Empty sample populations record no work.
+
+A Gauss–Newton step records evaluation, J^T*J, J^T*r, Cholesky
+factorization, two triangular solves, and a status-gated subtraction
+of the solved step. All operands remain resident within the step;
+the caller admits each subsequent iteration after observing the
+factor status. No damping, regularization, line search, or general
+convergence claim is implicit. The reference uses independent FP64
+normal equations and pivoted elimination. The fixture checks four
+steps from a specified initial point on rounded observations of a
+known model, and a rank-deficient zero-time population which must
+report a failed pivot and preserve parameters. At the initial point,
+the nonsingular fixture Jacobians have 2-norm condition numbers
+14.78 and 15.06. Normal equations are a controlled choice for this
+fixture, not a universal least-squares algorithm; QR and other
+solver policies remain explicit alternatives.

@@ -1135,5 +1135,5 @@ except D3D12 single-query, where tiled/split wall medians are
 73.8/74.3 us. Retain all three schedules for distinct measured
 workloads, not universal thresholds. Split partial storage and
 additional dispatch are justified by key-axis parallelism in the
-low-query case. The timed output checks passed; the separate
-pitched partial/empty-domain guard suite requires its own evidence.
+low-query case. The timed output checks and the separate
+[pitched partial/empty-domain guard suite](../../../docs/gpu-qualification.md#interval-masked-attention) passed on both APIs.

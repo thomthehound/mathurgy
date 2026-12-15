@@ -66,4 +66,60 @@ void gated_silu(Device& device,Pipeline& pipeline,matrix_view<float,Buffer> gate
         static_cast<std::uint32_t>(v.row_stride),static_cast<std::uint32_t>(o.row_stride)});
 }
 
+// Residual of a*exp(-b*t)+c against observations, with analytic
+// Jacobian columns for (a,b,c). Parameters are resident. Finite normal
+// or zero inputs and finite intermediates; exponential underflow is
+// permitted. Writable views are disjoint from other live views.
+template<class Device,class Pipeline,class Buffer>
+void decay_jacobian(Device& device,Pipeline& pipeline,buffer_view<float,Buffer> times,
+                    buffer_view<float,Buffer> observations,buffer_view<float,Buffer> parameters,
+                    buffer_view<float,Buffer> residual,matrix_view<float,Buffer> jacobian) {
+    const auto j=jacobian.layout();
+    const auto n=times.size();
+    if (n>65535u*256 || observations.size()!=n || residual.size()!=n ||
+        parameters.size()!=3 || j.rows!=n || j.cols!=3)
+        throw std::invalid_argument("invalid decay Jacobian extent");
+    validate_matrix_indexing(jacobian);
+    if (!n) return;
+    const buffer_range<Buffer> reads[]{times.bytes(),parameters.bytes(),observations.bytes()},
+        writes[]{residual.bytes(),jacobian.bytes()};
+    device.dispatch(pipeline,{static_cast<std::uint32_t>((n+255)/256)},reads,writes,
+        {static_cast<std::uint32_t>(n),static_cast<std::uint32_t>(j.row_stride),0,0});
+}
+
+// Apply the same analytic derivative to a parameter-space direction,
+// without materializing the residual or Jacobian.
+template<class Device,class Pipeline,class Buffer>
+void decay_jvp(Device& device,Pipeline& pipeline,buffer_view<float,Buffer> times,
+               buffer_view<float,Buffer> parameters,buffer_view<float,Buffer> direction,
+               buffer_view<float,Buffer> output) {
+    const auto n=times.size();
+    if (n>65535u*256 || parameters.size()!=3 || direction.size()!=3 || output.size()!=n)
+        throw std::invalid_argument("invalid decay Jacobian-action extent");
+    if (!n) return;
+    const buffer_range<Buffer> reads[]{times.bytes(),parameters.bytes(),direction.bytes()},
+        writes[]{output.bytes()};
+    device.dispatch(pipeline,{static_cast<std::uint32_t>((n+255)/256)},reads,writes,
+        {static_cast<std::uint32_t>(n),0,0,0});
+}
+
+// parameters += alpha*step, only on successful direct-solver status
+// (UINT32_MAX). The failed solve never publishes a parameter update.
+// The caller admits subsequent iterations only after observing status.
+// The step and parameter views are disjoint, with finite normal or
+// zero arithmetic intermediates.
+template<class Device,class Pipeline,class Buffer>
+void apply_solved_step(Device& device,Pipeline& pipeline,float alpha,
+                       buffer_view<float,Buffer> step,buffer_view<std::uint32_t,Buffer> status,
+                       buffer_view<float,Buffer> parameters) {
+    const auto n=parameters.size();
+    if (n>65535u*256 || step.size()!=n || status.size()!=1 ||
+        !(alpha==0.f || std::isnormal(alpha)))
+        throw std::invalid_argument("invalid solved step extent or scale");
+    if (!n) return;
+    const buffer_range<Buffer> reads[]{step.bytes(),status.bytes()},writes[]{parameters.bytes()};
+    device.dispatch(pipeline,{static_cast<std::uint32_t>((n+255)/256)},reads,writes,
+        {static_cast<std::uint32_t>(n),std::bit_cast<std::uint32_t>(alpha),0,0});
+}
+
 }

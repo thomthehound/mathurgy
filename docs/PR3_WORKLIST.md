@@ -120,10 +120,11 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Qualify bounded-memory tiled attention with online normalization, independent output pitches and cross-tile extrema.
 - [x] Measure materialized and tiled attention under matched full, causal and windowed masks, rectangular populations and multiple value-channel tiles.
 - [x] Measure split-key attention with bounded partial state and stable cross-partition normalization, against both retained controls; timed output verification passed.
-- [ ] Confirm split-key edge-case qualification, including inactive partials and guards.
-- [ ] Qualify pitched RMS normalization, pairwise positional rotations and gated contraction composition against independent FP64.
+- [x] Confirm split-key edge-case qualification, including inactive partials and guards.
+- [x] Qualify pitched RMS normalization, pairwise positional rotations and gated contraction composition against independent FP64.
+- [ ] Qualify analytic decay residual/Jacobian, direct and materialized Jacobian actions, and resident Gauss–Newton step including failed-factor publication.
 
-- [ ] Stable masked attention, positional rotations, normalization and gated contractions with explicit accumulation, empty-row and mask semantics. Compare tiled/fused execution against a separately materialized reference; avoid compulsory quadratic intermediate storage.
+- [x] Stable masked attention, positional rotations, normalization and gated contractions with explicit accumulation, empty-row and mask semantics. Compare tiled/fused execution against a separately materialized reference; avoid compulsory quadratic intermediate storage.
 - [ ] Analytic derivative and Jacobian-action composition, resident nonlinear least-squares/optimization step and representative special-function recurrence with specified range and accuracy. Keep solver policies above primitive arithmetic; general automatic differentiation lowering belongs to later compiler work.
 - [ ] Qualify a screened integral/accumulation proxy and a nonlinear conservative field evolution or equivalent independently specified scientific composition. Test derivative agreement, cancellation, extreme inputs, conservation and convergence.
 - [ ] Measure complete compositions and retained state, not just their constituent kernels. Establish low-precision storage and higher-precision accumulation choices using the same explicit numerical contract.
