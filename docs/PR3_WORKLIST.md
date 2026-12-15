@@ -74,7 +74,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 
 ## T4 — Dense numerical algebra and precision
 
-- [ ] Qualify batched FP32 Householder QR and resident Q/Q^T application, including rectangular and rank-deficient matrices, scaled columns, pitches, orthogonality and reconstruction.
+- [x] Qualify batched FP32 Householder QR and resident Q/Q^T application, including rectangular and rank-deficient matrices, scaled columns, pitches, orthogonality and reconstruction.
+- [ ] Qualify batched multiple-RHS QR least squares, explicit diagonal rejection, orthogonal residual coordinates and independent batch status.
 
 - [ ] Batched small/medium dense contractions, factorizations and multiple-RHS solves. Implement QR/orthogonalization and real symmetric/complex Hermitian eigensystems for explicit supported domains; include a generalized Hermitian-definite problem through a composed solve.
 - [ ] Qualify ill-conditioned and nontridiagonal solver fixtures, true residuals, breakdown, residual replacement/refinement and independently converging batches. Do not silently regularize or reduce precision.
