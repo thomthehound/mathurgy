@@ -2396,3 +2396,32 @@ Do not introduce queue pulsing, forced cross-API activity or
 speculative scheduling into the native runtime. These studies
 remain open independently of numerical correctness; uncertain
 costs must not become hard-coded compiler thresholds.
+
+**Exact arithmetic configuration control.** The
+[representation recalibration](gpu-arithmetic.md#dedicated-compute-queue-recalibration)
+reduces the historical 53-bit native INT64 ordinary/cooperative
+Vulkan GPU-time ratio from 1.87 to 1.032 at 512 cubed.
+Both current configurations select family 1; all matched
+native methods differ by at most 3.2% in median GPU time.
+This is consistent with the former discrepancy being
+execution-condition-dependent, but does not isolate its cause.
+Cooperative byte and CRT methods retain their distinct matrix
+execution advantage.
+
+The 53-bit limb32 contraction at 1024 by 1024 by 96
+exhibits persistent timing variability across all six
+campaigns containing it. Process median intervals (ms):
+
+| Campaign | Vulkan ordinary | Vulkan cooperative | D3D12 |
+| --- | ---: | ---: | ---: |
+| 53-bit matrix | 1.29332–2.16600 | 1.29840–2.17240 | 1.88492–2.75704 |
+| 53-bit matrix native comparison | 1.26932–2.18720 | 1.29484–2.15972 | 1.89896–2.77052 |
+
+All 60 Vulkan raw samples of this case across the four
+campaigns fall in 1.26860–1.33432 or 2.04352–2.29616 ms.
+D3D12 shows multiple populations rather than an identical
+two-band distribution. Include this fixed-workload case
+with radix, FP32 contraction and FFT controls in the
+chronological repeated-work investigation. The native INT64
+alternative remains faster; that does not explain the
+limb32 timing behavior. No numerical failures occur.
