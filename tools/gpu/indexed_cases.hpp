@@ -1,6 +1,7 @@
 #pragma once
 #include <mathurgy/gpu/indexed.hpp>
 #include <mathurgy/gpu/periodic_bins.hpp>
+#include <mathurgy/gpu/periodic_pairs.hpp>
 #include <mathurgy/gpu/csr.hpp>
 #include <mathurgy/gpu/sort.hpp>
 #include <optional>
@@ -452,6 +453,114 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
             }
             std::cout << "Periodic bins: " << n << " positions, " << grid.x << 'x' << grid.y << 'x' << grid.z
                       << ", exact boundaries, stable incidence, changing positions and resident sums passed\n";
+        }
+        // Destination-owned full neighbor evaluation uses the freshly rebuilt
+        // bins. A quadratic host oracle is independent of cell traversal.
+        auto pairs=device.create_pipeline(gpu::kernel::periodic_pairs_full,shaders);
+        struct pair_shape { unsigned n; gpu::periodic_cell_grid grid; float cutoff; };
+        for (auto [n,grid,cutoff]:{pair_shape{0,{1,2,3},1.f},pair_shape{1,{1,2,3},1.f},
+                                  pair_shape{2,{1,2,3},1.f},pair_shape{4,{3,5,7},1.f},
+                                  pair_shape{257,{3,5,7},1.f},pair_shape{1025,{4,5,7},.75f}}) {
+            const gpu::periodic_pair_parameters params{grid,{4.f,6.f,8.f},cutoff,1.25f};
+            const auto start=std::max<std::size_t>(1,device.storage_alignment()/sizeof(float));
+            const row_major_layout pl{n,3,5}, ol{n,10,13};
+            constexpr float guard=-12345.f;
+            std::vector<float> pos(start+pl.span_size()+3,guard), seed(start+ol.span_size()+3,guard),
+                actual(seed.size());
+            auto positions=upload(pos), initial=upload(seed);
+            auto keys=gpu::allocate<std::uint32_t>(device,n,memory::device);
+            auto indices=gpu::allocate<std::uint32_t>(device,n,memory::device);
+            auto offsets=gpu::allocate<std::uint32_t>(device,grid.cells()+1,memory::device);
+            auto output=gpu::allocate<float>(device,seed.size(),memory::device);
+            auto read=gpu::allocate<float>(device,seed.size(),memory::readback);
+            std::optional<gpu::radix_sort_uint<Device>> radix;
+            if (n>256) radix.emplace(device,n);
+            for (unsigned pose=0;pose<2;++pose) {
+                for (unsigned i=0;i<n;++i)
+                    for (unsigned c=0;c<3;++c) {
+                        const auto mixed=(i*0x9e3779b9u)^(i>>7)^((c+1)*0x85ebca6bu);
+                        pos[start+i*pl.row_stride+c]=pose?
+                            float((mixed>>18)&1023u)/1024.f:
+                            float((mixed>>18)&63u)/1024.f;
+                    }
+                if (n>=2) {
+                    for (unsigned c=0;c<3;++c) {
+                        pos[start+c]=.0625f; pos[start+pl.row_stride+c]=.0625f;
+                    }
+                    pos[start+pl.row_stride]=.9375f;
+                }
+                if (n>=4) {
+                    for (unsigned c=0;c<3;++c) {
+                        pos[start+2*pl.row_stride+c]=pos[start+c];
+                        pos[start+3*pl.row_stride+c]=pos[start+c];
+                    }
+                    pos[start+3*pl.row_stride]=.3125f;
+                }
+                if (pose && n==2) pos[start+pl.row_stride]=.3125f;
+                using sample=std::array<double,10>;
+                std::vector<sample> expected(n),magnitude(n);
+                std::vector<unsigned> terms(n);
+                for (unsigned i=0;i<n;++i) for (unsigned j=i+1;j<n;++j) {
+                    std::array<double,3> delta{},f{};
+                    double r2=0;
+                    for (unsigned c=0;c<3;++c) {
+                        const double x=double(pos[start+i*pl.row_stride+c])-pos[start+j*pl.row_stride+c];
+                        delta[c]=(x-std::round(x))*params.periods[c];
+                        r2+=delta[c]*delta[c];
+                    }
+                    const double h=double(cutoff)*cutoff-r2;
+                    if (h<=0) continue;
+                    for (unsigned c=0;c<3;++c) f[c]=2.0*params.stiffness*h*delta[c];
+                    const sample contribution{f[0],f[1],f[2],.25*params.stiffness*h*h,
+                        .5*delta[0]*f[0],.5*delta[1]*f[1],.5*delta[2]*f[2],
+                        .5*delta[0]*f[1],.5*delta[0]*f[2],.5*delta[1]*f[2]};
+                    ++terms[i]; ++terms[j];
+                    for (unsigned c=0;c<10;++c) {
+                        expected[i][c]+=contribution[c];
+                        expected[j][c]+=c<3?-contribution[c]:contribution[c];
+                        magnitude[i][c]+=std::abs(contribution[c]);
+                        magnitude[j][c]+=std::abs(contribution[c]);
+                    }
+                }
+                auto update=upload(pos);
+                device.begin();
+                gpu::copy(device,update.view(),positions.view());
+                gpu::copy(device,initial.view(),output.view());
+                gpu::periodic_bin_keys(device,bin,grid,positions.matrix(pl,start),keys.view(),indices.view());
+                if (n) {
+                    if (radix) radix->record(rank,scan,add,scatter,keys.native(),indices.native(),grid.cells()-1);
+                    else gpu::sort_network_uint(device,network,n,keys.native(),indices.native());
+                    gpu::csr_offsets(device,offset_kernel,grid.cells(),n,keys.native(),offsets.native());
+                } else gpu::fill32(device,fill,offsets.view(),0u);
+                gpu::periodic_pairs_full(device,pairs,params,positions.matrix(pl,start),
+                    keys.view(),indices.view(),offsets.view(),output.matrix(ol,start));
+                gpu::copy(device,output.view(),read.view());
+                device.submit(); read.read(actual);
+                sample total{},reference_total{},total_bound{};
+                double force_error=0,energy_error=0,virial_error=0;
+                for (unsigned i=0;i<n;++i) for (unsigned c=0;c<10;++c) {
+                    const double value=actual[start+i*ol.row_stride+c];
+                    const double error=std::abs(value-expected[i][c]);
+                    const double bound=terms[i]?4e-6*std::max(1.0,magnitude[i][c])+
+                        fp32_reduction_bound(terms[i]+12,terms[i],magnitude[i][c]):0.0;
+                    if (!std::isfinite(error) || error>bound)
+                        throw std::runtime_error("periodic pair force, energy or virial mismatch");
+                    total[c]+=value; reference_total[c]+=expected[i][c]; total_bound[c]+=bound;
+                    auto& maximum=c<3?force_error:c==3?energy_error:virial_error;
+                    maximum=std::max(maximum,error);
+                }
+                for (unsigned c=0;c<10;++c)
+                    if (std::abs(total[c]-(c<3?0.0:reference_total[c]))>total_bound[c]+1e-12)
+                        throw std::runtime_error("periodic pair total momentum, energy or virial mismatch");
+                for (std::size_t i=0;i<actual.size();++i)
+                    if ((i<start || i>=start+ol.span_size() || (i-start)%ol.row_stride>=ol.cols) &&
+                        actual[i]!=guard)
+                        throw std::runtime_error("periodic pair output guard mismatch");
+                std::cout << "Periodic full pairs: " << n << " positions, pose " << pose
+                          << ", maximum force error " << force_error << ", energy error " << energy_error
+                          << ", virial error " << virial_error << ", net force "
+                          << std::sqrt(total[0]*total[0]+total[1]*total[1]+total[2]*total[2]) << '\n';
+            }
         }
     }
     // One long list plus singleton destinations crosses the native X-grid
