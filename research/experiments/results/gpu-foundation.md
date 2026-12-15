@@ -2098,3 +2098,57 @@ with exact guards. Independent workload performance and the
 underlying shared device policy remain open. Earlier results
 using the original first compute family are not measurements
 of the new default.
+
+### Dedicated compute queue performance baseline — independent controls
+
+The 2026-12-15 Release campaign on the Radeon 8060S passes all
+96 stages, with 149 configurations per API and 4470 measured
+samples. Each suite uses five measured processes, each preceded
+by a matching warm-up process, and three measured submissions per
+case. All 40 Vulkan warm-up and measured processes report family 1,
+flags 14 and 64-bit timestamps. Vulkan suites precede D3D12 suites;
+all stderr logs are empty. The hardware TDP setting is not recorded
+in the manifests.
+
+Median GPU intervals (microseconds):
+
+| GEMM (M,N,K) | Vulkan | D3D12 |
+| --- | ---: | ---: |
+| 32,32,32 | 2.92 | 2.20 |
+| 64,1024,128 | 7.28 | 7.44 |
+| 128,128,128 | 6.80 | 6.28 |
+| 512,512,512 | 49.92 | 58.20 |
+| 1024,1024,1024 | 282.12 | 422.56 |
+
+The largest Vulkan GEMM delivers 7.61 nominal FP32 TFLOPS, versus
+4.70 in the historical unprimed control and 7.70 with external
+intervention. Its wall median is 332.8 us versus 488.5 us on
+D3D12. All ten GEMM configurations have a ratio of maximum to
+minimum process median below 1.10.
+
+At 16776960 FP32 elements, nominal copy bandwidth is 209.3 GB/s
+on Vulkan and 210.1 GB/s on D3D12. Across the seven bandwidth
+operations at this extent the D3D12/Vulkan GPU-time ratio ranges
+from 0.991 to 1.077. Large streaming costs remain distinct from
+the arithmetic recovery.
+
+For the 192 x 256 field, inner extent 16, variant 2:
+
+| Spatial schedule | Vulkan GPU us | D3D12 GPU us | Vulkan wall us | D3D12 wall us |
+| --- | ---: | ---: | ---: | ---: |
+| Direct FP32 | 257.12 | 274.60 | 311.3 | 335.8 |
+| Tiled FP32 | 105.04 | 145.12 | 159.1 | 205.5 |
+| Integer contraction | 262.44 | 339.96 | 317.1 | 401.5 |
+| Fused integer epilogue | 291.76 | 376.88 | 351.8 | 442.0 |
+
+The large direct spatial Vulkan case reproduces the recovered
+execution interval; its five process medians span 256.80–257.32 us.
+The tiled FP32 schedule remains preferable for this case on both
+APIs. Small-workload variability persists: process median
+max/min exceeds 1.10 in 11 Vulkan and 18 D3D12 configurations,
+including isolated small halo construction cases. The new data
+do not establish uniform acceleration or a general cross-device
+cost model. Earlier Vulkan costs remain historical observations
+rather than calibration of the corrected default. Repeat the
+retained foundation and numerical expansion campaigns before
+revising broader schedule selection.
