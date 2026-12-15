@@ -320,6 +320,12 @@ RADIX_TRACE_CASES = {
     for rotation in range(3) for bits in (8, 16, 32)
 }
 
+RADIX_PROBE_CASES = {
+    (op, 65536, bits, rotation, variant)
+    for op in ("radix_probe", "radix_probe_trace")
+    for rotation in range(3) for bits in (8, 16, 32) for variant in range(3)
+}
+
 CONTRACTION_SCHEDULE_CASES = {
     ("gemm_schedule", m, n, k, tile) for op, m, n, k, _ in FOUNDATION_CASES
     if op == "gemm" for tile in (32, 64)
@@ -410,6 +416,7 @@ FOUNDATION_SUITES = {
     "segmented-schedules": {case[0] for case in SEGMENTED_SCHEDULE_CASES},
     "radix-diagnostic": {case[0] for case in RADIX_DIAGNOSTIC_CASES},
     "radix-trace": {case[0] for case in RADIX_TRACE_CASES},
+    "radix-probe": {case[0] for case in RADIX_PROBE_CASES},
     "bandwidth": {case[0] for case in BANDWIDTH_CASES},
     "complex": {case[0] for case in COMPLEX_CASES},
     "fourier": {case[0] for case in FOURIER_CASES},
@@ -454,6 +461,8 @@ FOUNDATION_SUITES.update({suite: {case[0] for case in cases}
 def foundation_cases(suite):
     if suite == "radix-trace":
         return RADIX_TRACE_CASES
+    if suite == "radix-probe":
+        return RADIX_PROBE_CASES
     if suite in SPATIAL_TRANSITION_CASES:
         return SPATIAL_TRANSITION_CASES[suite]
     if suite in COMPLETION_CASES:
@@ -613,26 +622,40 @@ def summarize_foundation(stdout, directory, name, cases):
     return groups
 
 
-def validate_radix_trace(stderr, groups):
-    expected = {(rotation, bits, sample) for rotation in range(3)
-                for bits in (8, 16, 32) for sample in range(-1, SAMPLES)}
+def validate_radix_trace(stderr, groups, suite):
+    probe = suite == "radix-probe"
+    prefix = "radix_probe_intervals," if probe else "radix_trace_intervals,"
+    if probe:
+        expected = {
+            (rotation, bits, variant, sample): (
+                ("radix_probe_trace", 65536, bits, rotation, variant),
+                4 + 4 * (variant != 0) + (3 * (bits // 4) if variant != 2 else 0))
+            for rotation in range(3) for bits in (8, 16, 32)
+            for variant in range(3) for sample in range(-1, SAMPLES)}
+        key_size = 4
+    else:
+        expected = {
+            (rotation, bits, sample): (
+                ("radix_trace", 65536, 1, rotation, bits), 3 * (bits // 4) + 1)
+            for rotation in range(3) for bits in (8, 16, 32)
+            for sample in range(-1, SAMPLES)}
+        key_size = 3
     for line in stderr.read_text(encoding="utf-8").splitlines():
-        if not line.startswith("radix_trace_intervals,"):
+        if not line.startswith(prefix):
             continue
         fields = line.split(",")
-        rotation, bits, sample = map(int, fields[1:4])
-        key = (rotation, bits, sample)
-        total, *intervals = map(float, fields[4:])
-        if (key not in expected or len(intervals) != 3 * (bits // 4) + 1
-                or not math.isfinite(total) or total <= 0
+        key = tuple(map(int, fields[1:1 + key_size]))
+        total, *intervals = map(float, fields[1 + key_size:])
+        if key not in expected:
+            raise ValueError("unexpected or duplicate radix timestamp trace")
+        case, count = expected.pop(key)
+        if (len(intervals) != count or not math.isfinite(total) or total <= 0
                 or not all(math.isfinite(t) and t >= 0 for t in intervals)
                 or not math.isclose(sum(intervals), total, rel_tol=1e-9, abs_tol=1e-9)):
             raise ValueError("invalid radix timestamp trace")
-        if sample >= 0 and not math.isclose(
-                total, groups[("radix_trace", 65536, 1, rotation, bits)][sample][0],
-                rel_tol=1e-9, abs_tol=1e-9):
+        if key[-1] >= 0 and not math.isclose(
+                total, groups[case][key[-1]][0], rel_tol=1e-9, abs_tol=1e-9):
             raise ValueError("radix trace differs from measured interval")
-        expected.remove(key)
     if expected:
         raise ValueError("incomplete radix timestamp trace")
 
@@ -1057,8 +1080,8 @@ def main():
                           summarize_provisioned(directory / result["stdout"], directory, name) if provisioned else
                           summarize_inflight(directory / result["stdout"], directory, name, inflight_cases, backend) if inflight else
                           summarize(directory / result["stdout"], directory, name, matrix, matrix_cases))
-                if foundation and args.suite == "radix-trace":
-                    validate_radix_trace(directory / result["stderr"], groups)
+                if foundation and args.suite in ("radix-trace", "radix-probe"):
+                    validate_radix_trace(directory / result["stderr"], groups, args.suite)
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"
             except (OSError, ValueError, KeyError) as exc:

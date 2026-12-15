@@ -1967,7 +1967,7 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
         }
     }
 
-    if (suite == "radix-diagnostic" || suite == "radix-trace") {
+    if (suite == "radix-diagnostic" || suite == "radix-trace" || suite == "radix-probe") {
         const bool trace_suite = suite == "radix-trace";
         struct trace_row {
             unsigned rotation, bits;
@@ -2002,6 +2002,103 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
             return 0u;
         };
         constexpr std::array widths{8u,16u,32u};
+        if (suite == "radix-probe") {
+            constexpr unsigned side=128, matrix_count=side*side, copy_count=262144;
+            const row_major_layout layout{side,side};
+            std::vector<float> a(matrix_count),b(matrix_count),expected(matrix_count),matrix_actual(matrix_count);
+            for (unsigned r=0;r<side;++r) for (unsigned col=0;col<side;++col) {
+                a[r*side+col]=float(int(r%5)-2);
+                b[r*side+col]=float(int(col%7)-3);
+                expected[r*side+col]=side*a[r*side+col]*b[r*side+col];
+            }
+            std::vector<std::uint32_t> copy_values(copy_count),copy_actual(copy_count);
+            for (unsigned i=0;i<copy_count;++i) copy_values[i]=0x9e3779b9u*(i+1u);
+            auto da=foundation_upload(device,a),db=foundation_upload(device,b);
+            auto source=foundation_upload(device,copy_values);
+            auto matrices=std::array{gpu::allocate<float>(device,matrix_count,memory::device),
+                                     gpu::allocate<float>(device,matrix_count,memory::device)};
+            auto copies=std::array{gpu::allocate<std::uint32_t>(device,copy_count,memory::device),
+                                   gpu::allocate<std::uint32_t>(device,copy_count,memory::device)};
+            auto rm=gpu::allocate<float>(device,matrix_count,memory::readback);
+            auto rc=gpu::allocate<std::uint32_t>(device,copy_count,memory::readback);
+            struct probe_row {
+                unsigned rotation,bits,variant;
+                int sample;
+                double total;
+                std::vector<double> intervals;
+            };
+            std::vector<probe_row> probe_traces;
+            probe_traces.reserve(108);
+            for (unsigned rotation=0;rotation<3;++rotation)
+                for (unsigned j=0;j<3;++j) {
+                    const auto bits=widths[(rotation+j)%3], maximum=UINT32_MAX>>(32-bits);
+                    for (unsigned i=0;i<n;++i) values[i]=(0x9e3779b9u*(i+1u)^(i>>7))&maximum;
+                    hk.write(values); order=indices;
+                    std::stable_sort(order.begin(),order.end(),[&](auto x,auto y){return values[x]<values[y];});
+                    for (unsigned k=0;k<3;++k) {
+                        const unsigned variant=(rotation+k)%3;
+                        const bool sort=variant!=2, probes=variant!=0;
+                        for (unsigned mode=0;mode<2;++mode) {
+                            const bool traced=(rotation+j+k+mode)%2!=0;
+                            const unsigned checkpoints=traced?(3u+4u*probes+(sort?3u*(bits/4):0u)):0u;
+                            for (int sample=-1;sample<3;++sample) {
+                                device.begin();
+                                gpu::copy(device,hk.view(),keys.view());
+                                gpu::copy(device,hp.view(),payload.view());
+                                for (unsigned p=0;p<2;++p) {
+                                    gpu::fill32(device,fill,matrices[p].view(),-1.f);
+                                    gpu::fill32(device,fill,copies[p].view(),0u);
+                                }
+                                device.submit();
+                                foundation_sample(device,traced?"radix_probe_trace":"radix_probe",
+                                    n,bits,rotation,variant,sample,[&] {
+                                    const auto mark=[&] {if (traced) device.mark_timestamp();};
+                                    const auto probe=[&](unsigned p) {
+                                        gpu::gemm(device,gemm,da.matrix(layout),db.matrix(layout),matrices[p].matrix(layout));
+                                        mark();
+                                        gpu::copy(device,source.view(),copies[p].view());
+                                        mark();
+                                    };
+                                    mark(); mark();
+                                    if (probes) probe(0);
+                                    if (sort) {
+                                        if (traced)
+                                            sorting.record(rank,scan,add,scatter,keys.native(),payload.native(),maximum,
+                                                           [&] {device.mark_timestamp();});
+                                        else
+                                            sorting.record(rank,scan,add,scatter,keys.native(),payload.native(),maximum);
+                                    }
+                                    if (probes) probe(1);
+                                    mark();
+                                },[&] {
+                                    if (traced)
+                                        probe_traces.push_back({rotation,bits,variant,sample,
+                                            device.elapsed_ms(),device.trace_intervals_ms()});
+                                    if (sort) verify(keys,payload);
+                                    if (probes) for (unsigned p=0;p<2;++p) {
+                                        device.begin();
+                                        gpu::copy(device,matrices[p].view(),rm.view());
+                                        gpu::copy(device,copies[p].view(),rc.view());
+                                        device.submit();
+                                        rm.read(matrix_actual); rc.read(copy_actual);
+                                        if (matrix_actual!=expected || copy_actual!=copy_values)
+                                            throw std::runtime_error("radix independent probe mismatch");
+                                    }
+                                    return 0u;
+                                },checkpoints);
+                            }
+                        }
+                    }
+                }
+            std::cerr << std::setprecision(std::numeric_limits<double>::max_digits10);
+            for (const auto& row:probe_traces) {
+                std::cerr << "radix_probe_intervals," << row.rotation << ',' << row.bits << ','
+                          << row.variant << ',' << row.sample << ',' << row.total;
+                for (const auto t:row.intervals) std::cerr << ',' << t;
+                std::cerr << '\n';
+            }
+            return;
+        }
         for (unsigned rotation=0;rotation<3;++rotation)
             for (unsigned mode=0;mode<(trace_suite?2u:1u);++mode)
                 for (unsigned j=0;j<3;++j) {
@@ -2388,9 +2485,9 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
 }
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,37> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "nonlinear",
+    constexpr std::array<std::string_view,38> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "nonlinear",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
-        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "radix-trace", "bandwidth", "campaign"};
+        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "radix-trace", "radix-probe", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)

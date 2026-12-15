@@ -2654,3 +2654,30 @@ whether it affects unrelated dispatches. Use independent
 telemetry only after establishing a reproducible timing
 condition. No particular frequency, power state, memory
 clock, preemption mechanism or driver defect is established.
+
+#### Independent probe sequence
+
+The `radix-probe` suite compares three sequences, each with
+endpoint-only and intermediate timestamps: sort only (variant
+0), GEMM and native copy before and after sorting (1), and
+the same two probe pairs without sorting (2). The GEMM is
+128 cubed FP32 with exact integer-valued inputs; the native
+copy transfers 1048576 bytes. Both probes use independent
+resident storage, distinct pre/post outputs and exact host
+verification. All sequences restore keys/payloads and poison
+probe outputs in a separate preparation submission. Width,
+sequence variant and instrumentation order rotate. The
+original `radix-trace` remains the control without probe
+preparation. No external priming or system telemetry is used.
+
+The foundation CSV encodes width in `cols`, rotation in
+`inner` and sequence in `variant`. Raw stderr trace rows
+are `radix_probe_intervals,rotation,bits,variant,sample,total_ms,...`.
+Intervals are batch start to first mark, adjacent marks,
+optional pre-GEMM and pre-copy, optional rank/prefix/scatter
+triplets per digit, optional post-GEMM and post-copy, adjacent
+marks, and final mark to batch end. The driver validates
+all rows, including in-process warm-ups, and reconstructs
+the endpoint interval. Probe and sort output checks remain
+outside the timed submission; this experiment does not yet
+remove intervening host verification or vary idle duration.
