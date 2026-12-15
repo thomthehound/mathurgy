@@ -2425,3 +2425,133 @@ with radix, FP32 contraction and FFT controls in the
 chronological repeated-work investigation. The native INT64
 alternative remains faster; that does not explain the
 limb32 timing behavior. No numerical failures occur.
+
+### Dedicated compute queue performance baseline — execution and storage
+
+The Release repeat on 2026-12-15 passes all 276 stages across
+14 campaigns, 458 campaign/configuration combinations and
+8820 measured samples. Six suites per API use five measured
+processes; the radix diagnostic uses 30. Each measured process
+has a matching warm-up process and three measured samples per
+configuration. All error logs are empty. The 122 Vulkan queue
+reports identify family 1, flags 14 and 64-bit timestamps.
+GPU, wall, device-allocation and host-read medians independently
+recomputed where applicable agree with the summaries. Hardware
+TDP is not recorded in the manifests.
+
+Provisioning, independent/grouped/reused allocation, 32
+four-dispatch repetitions; milliseconds:
+
+| Workload | Vulkan allocation | D3D12 allocation | Vulkan GPU | D3D12 GPU |
+| --- | ---: | ---: | ---: | ---: |
+| Vector 65536 | 1.4383/0.2408/0.2146 | 1.8330/0.3063/0.2883 | 0.11400/0.11388/0.11328 | 0.10524/0.10524/0.10520 |
+| Vector 8388608 | 7.8310/5.0405/3.6186 | 7.3805/6.0873/3.7524 | 55.70264/55.71656/55.47908 | 55.74640/55.69028/55.52244 |
+| Matrix 1024 square | 2.4799/1.8975/1.1632 | 2.8508/1.2341/1.0038 | 27.19940/27.67204/27.26916 | 29.22836/30.01168/29.41656 |
+
+The corrected Vulkan matrix chain no longer exhibits the
+historical approximately 50 ms GPU cost. Reuse reduces device
+storage from 224 to 160 MiB for the largest vector and 28 to
+20 MiB for the largest matrix without a material median GPU
+penalty. Grouping and reuse retain different storage and
+provisioning benefits rather than implying faster arithmetic.
+
+For eight 65536-element vector jobs, staged in-flight wall
+medians with one/two/four slots are 0.4877/0.3309/0.3316 ms
+on Vulkan and 0.4413/0.2882/0.2365 ms on D3D12. Device bytes
+increase from 1310720 to 1835008 and 2883584. For the placement
+comparison at two slots, staged/direct wall medians are
+0.3055/0.3073 and 0.2489/0.2524 ms. Host read is measured
+separately; both Vulkan modes report memory type 3. No
+universal benefit from removing the explicit copy is shown.
+
+For eight 8388608-element vector jobs at two slots, direct
+chain/fused-direct wall medians are 16.5627/10.3441 ms
+on Vulkan and 16.1973/10.3283 ms on D3D12. Device capacity
+falls from 224 to 160 MiB. Host-read medians remain near
+9.7 ms separately. Fusion improves the device-delivery
+boundary but cannot eliminate CPU consumption. Four slots
+are slower than two in the fused large-vector fixture.
+
+Full solver completion wins all six matched CG/PCG solve
+medians per API. For CG at 65535 rows, 32 slots, ordinary/
+curvature/full GPU intervals are 204.16/194.08/185.96 us
+on Vulkan and 183.36/176.48/164.52 us on D3D12. One active
+step remains near 15 and 12 us respectively. Terminal slots
+complete no numerical iterations yet take 104.76/82.80/73.24
+and 85.96/71.44/58.48 us. For 8388608-element sum, hierarchical/
+serial last-arrival/cooperative last-arrival GPU intervals
+are 48.36/3081.24/121.36 and 51.72/3131.64/103.88 us. The
+hierarchical schedule wins all but one of the 12 matched
+API/extent comparisons (Vulkan 257 elements). Completion
+fusion in a dependent solver does not establish superiority
+of last-arrival reduction for bulk arithmetic.
+
+### Extended radix diagnostic after queue correction
+
+Thirty measured processes and 30 matching warm-up processes
+per API repeat the existing 13-case diagnostic (2340 measured
+samples across APIs). The full 65536-key 16-bit sort accounts
+for 270 measured samples per API, with 90 at each of the
+three sample positions. Separate slow samples using a GPU
+interval above 80 us; the measured populations leave a
+gap around that threshold.
+
+| API | Fast samples | Slow samples | Fast GPU range (us) | Slow GPU range (us) |
+| --- | ---: | ---: | ---: | ---: |
+| Vulkan | 245 | 25 | 32.04–46.80 | 147.32–150.64 |
+| D3D12 | 236 | 34 | 28.84–45.52 | 109.44–148.92 |
+
+| API/state | GPU median (us) | Record median (us) | Submit/wait median (us) | Wall median (us) |
+| --- | ---: | ---: | ---: | ---: |
+| Vulkan fast | 32.56 | 8.0 | 93.6 | 102.4 |
+| Vulkan slow | 148.60 | 7.7 | 252.1 | 259.9 |
+| D3D12 fast | 30.12 | 10.1 | 93.15 | 103.30 |
+| D3D12 slow | 145.42 | 10.1 | 270.65 | 280.75 |
+
+Wall and submit/wait intervals corroborate GPU timing while
+recording remains comparable. A timestamp-only explanation is
+insufficient; queue scheduling, effective execution resources,
+memory access and other physical causes remain unisolated.
+
+| API | Slow sample 0 | Slow sample 1 | Slow sample 2 | Affected processes |
+| --- | ---: | ---: | ---: | ---: |
+| Vulkan | 1 | 11 | 13 | 12/30 |
+| D3D12 | 0 | 16 | 18 | 14/30 |
+
+Classifying each three-sample group by chronology, Vulkan
+has 76 FFF, 10 FSS, 3 FFS and 1 SSF; D3D12 has 72 FFF,
+16 FSS and 2 FFS (F fast, S slow). Slow observations occur
+in all three width rotations: 8/5/12 on Vulkan and 13/6/15
+on D3D12. Matching warm-up processes contain 33 and 41 slow
+full-sort samples respectively. Eight- and 32-bit full sorts
+never cross the diagnostic threshold; their maximum GPU
+intervals are 17.28/78.00 and 15.76/61.80 us.
+
+Isolated digit submissions also exhibit a sequence effect.
+Using 20 us to separate slow isolated samples:
+
+| Shift | Vulkan slow / 90 | D3D12 slow / 90 |
+| ---: | ---: | ---: |
+| 0 | 0 | 0 |
+| 4 | 0 | 0 |
+| 8 | 4 | 1 |
+| 12 | 12 | 17 |
+
+The slow isolated digit medians are 42.84 and 39.48 us,
+versus 9.28 and 8.12 us for the pooled fast digit samples.
+Slow isolated wall medians are 148.45 and 165.80 us versus
+52.30 and 67.30 us. The digit controls differ in input
+ordering, storage and submission boundaries from the full
+sort; their timings cannot be summed to explain the latter.
+
+The evidence supports a sequence-dependent shared-platform
+investigation, not an API-specific workaround. Next isolate
+the full-sort internal histogram, scan and scatter intervals
+in the same submission, with an uninstrumented throughput
+control. Compare retained identical input and output storage,
+repeated dispatches within one submission versus separate
+submissions, controlled predecessor and idle intervals, and
+queue selection in mirrored order. Keep input digit
+distribution and state explicit. Establish whether the slow
+interval arises inside a pass or between passes before
+changing algorithms, synchronization or runtime policy.
