@@ -176,4 +176,68 @@ void indexed_reduce_tiled(Device& device, Pipeline& gather, Pipeline& finish, Pi
     device.dispatch(finish,{count},reads,writes,{static_cast<std::uint32_t>(op),count,count,0});
 }
 
+// Value and original source index of each non-NaN FP32 extremum. Equal
+// encodings select the lowest source index, independent of incidence order.
+// Empty destinations publish the scalar identity and UINT32_MAX; a real
+// infinity wins over that empty identity. Writable ranges must be disjoint.
+template<class Device, class Pipeline, class Buffer>
+void indexed_arg_reduce(Device& device, Pipeline& gather, Pipeline& fill, indexed_operation op,
+                        buffer_view<float, Buffer> values,
+                        buffer_view<std::uint32_t, Buffer> offsets,
+                        buffer_view<std::uint32_t, Buffer> incidence,
+                        buffer_view<float, Buffer> output,
+                        buffer_view<std::uint32_t, Buffer> arguments) {
+    if (op!=indexed_operation::minimum && op!=indexed_operation::maximum)
+        throw std::invalid_argument("indexed argument reduction requires an extremum");
+    if (output.size()!=arguments.size() || output.size()>65535u*256 ||
+        offsets.size()!=output.size()+1 || incidence.size()>65535u*256 ||
+        values.size()>65535u*256 || (incidence.size() && (!output.size() || !values.size())))
+        throw std::invalid_argument("invalid indexed argument reduction extent");
+    if (!output.size()) return;
+    if (!incidence.size()) {
+        fill32(device,fill,output,indexed_fp32_identity(op));
+        fill32(device,fill,arguments,UINT32_MAX);
+        return;
+    }
+    const buffer_range<Buffer> reads[]{values.bytes(),offsets.bytes(),incidence.bytes()},
+        writes[]{output.bytes(),arguments.bytes()};
+    const auto count=static_cast<std::uint32_t>(output.size());
+    const groups grid=count<=65535u ? groups{count} : groups{256,(count+255)/256};
+    device.dispatch(gather,grid,reads,writes,{static_cast<std::uint32_t>(op),count,grid.x,0});
+}
+
+// Partial values and arguments are caller-owned, one pair per incidence tile.
+// Final publication retains original source indices, not tile ordinals.
+template<class Device, class Pipeline, class Buffer>
+void indexed_arg_reduce_tiled(Device& device, Pipeline& gather, Pipeline& finish, Pipeline& fill,
+                              indexed_operation op, buffer_view<float, Buffer> values,
+                              buffer_view<std::uint32_t, Buffer> incidence,
+                              buffer_view<std::uint32_t, Buffer> tile_offsets,
+                              buffer_view<std::uint32_t, Buffer> destination_tiles,
+                              buffer_view<float, Buffer> partial_values,
+                              buffer_view<std::uint32_t, Buffer> partial_arguments,
+                              buffer_view<float, Buffer> output,
+                              buffer_view<std::uint32_t, Buffer> arguments) {
+    if (op!=indexed_operation::minimum && op!=indexed_operation::maximum)
+        throw std::invalid_argument("indexed argument reduction requires an extremum");
+    if (output.size()!=arguments.size() || output.size()>65535 ||
+        destination_tiles.size()!=output.size()+1 ||
+        partial_values.size()!=partial_arguments.size() ||
+        tile_offsets.size()!=partial_values.size()+1 ||
+        (bool(partial_values.size())!=bool(incidence.size())) ||
+        (partial_values.size() && !output.size()))
+        throw std::invalid_argument("invalid indexed argument tile extent");
+    if (!output.size()) return;
+    if (!partial_values.size()) {
+        fill32(device,fill,output,indexed_fp32_identity(op));
+        fill32(device,fill,arguments,UINT32_MAX);
+        return;
+    }
+    indexed_arg_reduce(device,gather,fill,op,values,tile_offsets,incidence,partial_values,partial_arguments);
+    const auto count=static_cast<std::uint32_t>(output.size());
+    const buffer_range<Buffer> reads[]{partial_values.bytes(),destination_tiles.bytes(),partial_arguments.bytes()},
+        writes[]{output.bytes(),arguments.bytes()};
+    device.dispatch(finish,{count},reads,writes,{static_cast<std::uint32_t>(op),count,count,0});
+}
+
 }

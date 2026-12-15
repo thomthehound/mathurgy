@@ -47,6 +47,8 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
     auto fp=device.create_pipeline(gpu::kernel::indexed_gather_fp32,shaders);
     auto finish=device.create_pipeline(gpu::kernel::indexed_finish_uint,shaders);
     auto fp_finish=device.create_pipeline(gpu::kernel::indexed_finish_fp32,shaders);
+    auto arg_fp=device.create_pipeline(gpu::kernel::indexed_arg_fp32,shaders);
+    auto arg_finish=device.create_pipeline(gpu::kernel::indexed_arg_finish_fp32,shaders);
     const auto upload=[&](const auto& values) {
         using T=typename std::decay_t<decltype(values)>::value_type;
         auto host=gpu::allocate<T>(device,values.size(),memory::upload);
@@ -159,10 +161,10 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
     // Repeated sources, all-empty lists, signed zeros, subnormals,
     // infinities and long segments cross both reduction levels.
     {
-        constexpr std::array<std::uint32_t,12> bits{
+        constexpr std::array<std::uint32_t,16> bits{
             0xff800000u,0xbf800000u,0x80000001u,0x80000000u,
             0u,1u,0x3f800000u,0x7f800000u,0xc0000000u,0x40000000u,
-            0x00800000u,0x80800000u};
+            0x00800000u,0x80800000u,0xff800000u,0x7f800000u,0x3f800000u,0xbf800000u};
         const auto key=[](std::uint32_t b) { return b&0x80000000u?~b:b^0x80000000u; };
         std::vector<float> input;
         for (auto b:bits) input.push_back(std::bit_cast<float>(b));
@@ -179,24 +181,41 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
             }
             offsets.push_back(static_cast<std::uint32_t>(incidence.size()));
             if (!empty)
-                for (unsigned i=0;i<3073;++i) incidence.push_back(i%bits.size());
+                for (unsigned i=0;i<3073;++i) incidence.push_back(static_cast<unsigned>(bits.size()-1-i%bits.size()));
             offsets.push_back(static_cast<std::uint32_t>(incidence.size()));
             if (!empty)
                 for (unsigned i:{1u,8u,11u}) incidence.push_back(i);
             offsets.push_back(static_cast<std::uint32_t>(incidence.size()));
             offsets.push_back(offsets.back());
+            // An actual infinity must retain its argument even when it equals the identity.
+            if (!empty) for (unsigned i:{13u,7u,13u}) incidence.push_back(i);
+            offsets.push_back(static_cast<std::uint32_t>(incidence.size()));
+            if (!empty) for (unsigned i:{12u,0u,12u}) incidence.push_back(i);
+            offsets.push_back(static_cast<std::uint32_t>(incidence.size()));
+            // The lowest source index occurs only in the final tile.
+            if (!empty) {
+                incidence.insert(incidence.end(),2048,14u);
+                incidence.push_back(6u);
+            }
+            offsets.push_back(static_cast<std::uint32_t>(incidence.size()));
             std::vector<std::uint32_t> tiles(gpu::indexed_tile_count(offsets)+1),dt(offsets.size());
             gpu::prepare_indexed_tiles(offsets,tiles,dt);
             auto ids=upload(incidence),off=upload(offsets),to=upload(tiles),dest=upload(dt);
             auto partial=gpu::allocate<float>(device,tiles.size()-1,memory::device);
+            auto partial_args=gpu::allocate<std::uint32_t>(device,tiles.size()-1,memory::device);
             const auto count=offsets.size()-1;
             const auto start=std::max<std::size_t>(1,device.storage_alignment()/sizeof(float));
             std::vector<float> seed(start+count+3,-12345.f),actual(seed.size());
             auto initial=upload(seed);
             auto result=gpu::allocate<float>(device,seed.size(),memory::device);
             auto read=gpu::allocate<float>(device,seed.size(),memory::readback);
+            std::vector<std::uint32_t> arg_seed(seed.size(),0xdeadbeefu),arg_actual(seed.size());
+            auto arg_initial=upload(arg_seed);
+            auto args=gpu::allocate<std::uint32_t>(device,seed.size(),memory::device);
+            auto arg_read=gpu::allocate<std::uint32_t>(device,seed.size(),memory::readback);
             for (auto operation:{op::minimum,op::maximum}) {
                 auto expected=seed;
+                auto expected_args=arg_seed;
                 for (std::size_t d=0;d<count;++d) {
                     auto b=operation==op::minimum?0x7f800000u:0xff800000u;
                     for (auto i=offsets[d];i<offsets[d+1];++i) {
@@ -204,6 +223,10 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
                         if (operation==op::minimum?key(x)<key(b):key(x)>key(b)) b=x;
                     }
                     expected[start+d]=std::bit_cast<float>(b);
+                    auto arg=UINT32_MAX;
+                    for (auto i=offsets[d];i<offsets[d+1];++i)
+                        if (bits[incidence[i]]==b) arg=std::min(arg,incidence[i]);
+                    expected_args[start+d]=arg;
                 }
                 for (bool tiled:{false,true}) {
                     device.begin(); gpu::copy(device,initial.view(),result.view());
@@ -216,10 +239,29 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
                     for (std::size_t i=0;i<actual.size();++i)
                         if (std::bit_cast<std::uint32_t>(actual[i])!=std::bit_cast<std::uint32_t>(expected[i]))
                             throw std::runtime_error("indexed FP32 extrema encoding or guard mismatch");
+
+                    device.begin();
+                    gpu::copy(device,initial.view(),result.view());
+                    gpu::copy(device,arg_initial.view(),args.view());
+                    auto logical_args=args.view(start,count);
+                    if (tiled)
+                        gpu::indexed_arg_reduce_tiled(device,arg_fp,arg_finish,fill,operation,values.view(),
+                            ids.view(),to.view(),dest.view(),partial.view(),partial_args.view(),logical,logical_args);
+                    else gpu::indexed_arg_reduce(device,arg_fp,fill,operation,values.view(),off.view(),ids.view(),
+                                                logical,logical_args);
+                    gpu::copy(device,result.view(),read.view());
+                    gpu::copy(device,args.view(),arg_read.view());
+                    device.submit(); read.read(actual); arg_read.read(arg_actual);
+                    if (arg_actual!=expected_args)
+                        throw std::runtime_error("indexed FP32 extremum argument or guard mismatch");
+                    for (std::size_t i=0;i<actual.size();++i)
+                        if (std::bit_cast<std::uint32_t>(actual[i])!=std::bit_cast<std::uint32_t>(expected[i]))
+                            throw std::runtime_error("indexed FP32 argument extremum encoding or guard mismatch");
                 }
             }
         }
         std::cout << "Indexed FP32 extrema: signed zeros, subnormals, infinities, empty identities and tiled incidence passed\n";
+        std::cout << "Indexed FP32 arguments: source ties, infinity identities, cross-tile winners and guards passed\n";
     }
     // One long list plus singleton destinations crosses the native X-grid
     // limit. A repeated source index contributes once per incidence entry.
