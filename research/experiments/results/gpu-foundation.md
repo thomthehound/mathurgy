@@ -2255,3 +2255,144 @@ foundation configurations on the corrected default. They
 support retention of the current explicit schedules, not
 universal backend or schedule thresholds. Numerical expansion
 and earlier representation experiments remain to be repeated.
+
+### Dedicated compute queue performance baseline — numerical expansion
+
+The 2026-12-15 Release repeat passes all 336 stages and 31200
+measured samples (1040 configurations per API, 14 suites, five
+processes and three samples per case, with matching warm-up
+processes). All 140 Vulkan benchmark and warm-up processes report
+family 1, flags 14 and 64-bit timestamps. GPU medians recomputed
+from raw submissions agree with all 13 foundation suite summaries
+on both APIs. Field Poisson, block sparse and precision stderr
+contains discretization, setup and accuracy diagnostics.
+Hardware TDP is not recorded in the manifests.
+
+| Suite | Cases/API | D3D12/Vulkan GPU median ratio | Wall median ratio |
+| --- | ---: | ---: | ---: |
+| Complex | 54 | 0.918 | 1.197 |
+| Fourier | 162 | 1.012 | 1.373 |
+| Real Fourier | 254 | 0.982 | 1.249 |
+| N-dimensional Fourier | 200 | 1.105 | 1.206 |
+| Spectral Poisson | 50 | 1.144 | 1.184 |
+| Field Poisson | 22 | 1.067 | 1.198 |
+| Block sparse | 64 | 0.963 | 1.078 |
+| Precision | 24 | 1.048 | 1.139 |
+| Dense solvers | 45 | 0.868 | 1.038 |
+| Periodic pairs | 36 | 0.749 | 0.976 |
+| Periodic full schedules | 24 | 0.751 | 1.014 |
+| Attention | 54 | 1.029 | 1.072 |
+| Nonlinear | 33 | 0.782 | 1.157 |
+| Overlap stream | 18 | — | 0.953 |
+
+Ratios are unweighted medians of matched case ratios; overlap
+stream measures complete delivery rather than GPU timestamps.
+The periodic full schedules overlap the periodic pair controls.
+
+For 512 x 512 x 256, precision variant 0, GPU times in us:
+
+| Representation | Vulkan | D3D12 |
+| --- | ---: | ---: |
+| Ordinary FP32 | 27.52 | 34.64 |
+| Blocked FP32 | 27.24 | 31.24 |
+| Compensated FP32 | 148.72 | 140.16 |
+| Native FP64 | 337.28 | 336.76 |
+
+Compensated arithmetic remains cheaper than native FP64 at
+this shape but is not an equivalent FP64 output contract.
+At 192 x 128 x 1024 variant 0, compensated/native FP64
+takes 70.52/146.16 us on Vulkan and 64.36/153.08 on D3D12.
+Retain accuracy and output encoding independently of cost.
+
+Parallel destination-owned periodic traversal at 1025 particles,
+variant 0, takes 24.80/17.68 us versus scalar 255.92/177.16
+on Vulkan/D3D12. At variant 2 it takes 14.60/12.96 versus
+238.76/158.12 us. Parallel traversal wins all 12 matched
+comparisons per API without changing topology ownership.
+At 1025 particles variant 0, atomic publication takes
+25.48/25.49 ms and retained incidence 249.72/251.48 us.
+Repeated arithmetic can be much cheaper than contested
+publication or materialized pair state.
+
+At 128 cubed the continuous spectral Poisson variant 0 costs
+0.984/1.194 ms and discrete spectral 1.687/2.224 ms on
+Vulkan/D3D12, versus matrix-free CG 4.620/3.822 ms at its
+specified budget. The continuous and discrete operators have
+different contracts; these intervals are not interchangeable
+solver costs. Fused Burgers evolution at 65536 values costs
+28.32/27.08 us versus materialized 62.76/57.96 us for 32 steps.
+Boys moment FP32/FP16/BF16 argument variants at 65536 inputs
+and 17 orders take 1.245/1.261/1.274 ms on Vulkan and
+1.375/1.373/1.377 ms on D3D12. Narrow storage does not
+materially reduce this complete composition's execution cost.
+
+At 65536-frame overlap stream with four slots, staged/direct
+delivery takes 11.731/11.729 ms on Vulkan and 9.229/9.035 ms
+on D3D12. Direct publication does not guarantee a meaningful
+delivery advantage. Retain placement and admission as explicit
+selection dimensions.
+
+### Open execution timing investigations after queue correction
+
+Dedicated compute resolves the measured sustained spatial
+slow regime, not all platform timing discrepancies. Retain
+these observations as open research rather than universal
+Vulkan defects or verified clock-policy explanations.
+
+**Radix sorting.** The corrected 65536-key 16-bit Vulkan
+fixture contains 13 samples at 32.76–33.44 us and two at
+148.20–149.32 us (D3D12 29.88–31.04 us). The historical
+campaigns also contain multiple modes on both APIs.
+Repeat with fixed input, retained pipelines and allocations,
+chronological per-pass timestamps, matched 8/16/32-bit controls,
+batch depth and idle/predecessor controls. Compare native Vulkan
+families and D3D12 queues in mirrored order. Measure timestamped
+GPU intervals and complete repeated-work throughput independently.
+Isolate pass, submission and process boundaries before changing
+the sort or introducing a runtime policy.
+
+**Cross-workload variability.** Among 1022 GPU-timed
+configurations per API, 136 Vulkan and 177 D3D12 have a
+max/min process median ratio above 1.10. The N-dimensional FFT
+counts are 64/200 and 76/200. Selected extrema (GPU us):
+
+| API | Case (rows,cols,inner,variant) | Min/max process median |
+| --- | --- | ---: |
+| Vulkan | nd_fft_real (32,40,60,65) | 211.80/981.80 |
+| Vulkan | nd_fft_complex (1,256,256,69) | 102.32/434.56 |
+| Vulkan | fft_bluestein_fused_tiled (65521,8,131072,0) | 387.28/1243.08 |
+| Vulkan | dense_symmetric (16,16,256,0) | 161.80/486.92 |
+| D3D12 | fft_mixed_staged (65536,8,256,0) | 176.56/647.84 |
+
+The same FP32 contraction (64,64,257,1) exhibits nearly
+identical separated sample bands on both APIs: Vulkan
+13.16–14.84 and 60.28–62.08 us; D3D12 13.80–15.08 and
+62.44–63.16 us. Process median ratios are 4.509 and 4.512.
+This is a useful shared-platform control, not proof of a common
+cause. Preserve chronology and compare pass intervals, repeated
+wall throughput and independent engine attribution. Distinguish
+workload-intrinsic execution, timestamp semantics, preemption,
+shared platform state and measurement interference experimentally.
+
+**Low-population split-key attention.** The historical API
+discrepancy survives dedicated compute. At one query, 4096 keys,
+64 query/key channels, full/causal/window GPU medians are
+52.80/53.68/15.40 us on Vulkan and 5.60/5.60/2.08 us on D3D12.
+Full-mask sample ranges are 52.60–53.12 and 5.56–5.60 us.
+Yet full-mask wall medians are 108.8 and 118.4 us respectively.
+At larger populations split execution is much closer across
+APIs. Full/causal materialization remains favored by GPU time
+except single-query split and the 64-query Vulkan causal case;
+windowed tiling wins except D3D12 single-query split.
+Repeat independent queries in resident batches with separate
+timing of partial and merge dispatches and matched timestamp
+boundaries. Compare native generated code, resource use and
+occupancy only after verifying timing semantics. GPU interval
+and synchronous delivery measure different boundaries; neither
+alone establishes sustained arithmetic throughput.
+
+The original queue-transition mechanism remains unresolved.
+Do not introduce queue pulsing, forced cross-API activity or
+speculative scheduling into the native runtime. These studies
+remain open independently of numerical correctness; uncertain
+costs must not become hard-coded compiler thresholds.
