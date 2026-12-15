@@ -1711,3 +1711,52 @@ utility's transition timestamps and costs are not present.
 This does not establish a sharp recovery lifetime threshold.
 Repeat with intermediate intervals and sustained work across
 many transitions, including a stopped-utility control.
+
+### Pulse cadence and transition costs
+
+The 1000 ms run passes all three stages and 84 numerical
+samples at the same clean revision and configuration; the
+Vulkan capability report matches the 500 and 2000 ms runs.
+The single-probe GPU and wall medians are 535.90 and 665.70
+us; the 32-dispatch medians are 17124.74 and 17260.80 us.
+All 15 probes in phases 0–4 fall below 300 us, and no
+subsequent probe does. The six 32-dispatch batches in phases
+3–4 take 8150.24–8157.56 us GPU; phase 5 contains a 9806.16
+us batch followed by two slow batches (17761.40 and
+18184.32 us). Phases 6–12 remain slow. The intermediate
+batch is consistent with a transition within a submission;
+the transition timestamps are unavailable.
+
+Console statistics identify the same Radeon 8060S adapter
+(vendor 4098, device 5510) for all four intervals. Operation
+durations are CPU wall intervals in microseconds, and
+elapsed time is in seconds:
+
+| Idle (ms) | Creates | Create min/mean/max | Releases | Release min/mean/max | Elapsed |
+| ---: | ---: | --- | ---: | --- | ---: |
+| 100 | 1119 | 2001.9/3431.81/6699.4 | 1118 | 930.9/2313.01/6581.7 | 249.227 |
+| 500 | 176 | 2207.9/4027.08/12078.4 | 176 | 1635/3362.95/5611 | 178.867 |
+| 1000 | 34 | 2187.6/4122.73/5571.2 | 34 | 1866.6/3651.88/6282.7 | 68.7236 |
+| 2000 | 32 | 2379.7/3952.46/5534.3 | 31 | 1929.7/3405.93/4654.5 | 126.588 |
+
+Derived rates and aggregate measured API wall-time fractions:
+
+| Idle (ms) | Transitions/s | Mean elapsed per counted transition (ms) | API wall fraction |
+| ---: | ---: | ---: | ---: |
+| 100 | 8.976 | 111.41 | 2.578% |
+| 500 | 1.968 | 508.14 | 0.727% |
+| 1000 | 0.989 | 1010.64 | 0.385% |
+| 2000 | 0.498 | 2009.33 | 0.183% |
+
+The fraction is (create count times mean create duration plus
+release count times mean release duration) divided by elapsed
+time. It excludes final cleanup and does not measure CPU
+utilization, GPU occupancy, power or interference. These
+aggregate statistics establish cadence and costs over the
+utility sessions, not individual transition timestamps during
+the benchmark. At 1000 ms the active sequence loses the
+initial recovery. A 750 ms interval and timestamped sustained
+work across many transitions are needed to characterize
+recovery duration and recurrence. The 500 ms interval is
+the longest tested interval preserving active-sequence median
+throughput.
