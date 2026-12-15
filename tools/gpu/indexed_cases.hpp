@@ -459,6 +459,7 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
         auto pairs=device.create_pipeline(gpu::kernel::periodic_pairs_full,shaders);
         auto pair_count=device.create_pipeline(gpu::kernel::periodic_pairs_count,shaders);
         auto pair_emit=device.create_pipeline(gpu::kernel::periodic_pairs_emit,shaders);
+        auto pair_atomic=device.create_pipeline(gpu::kernel::periodic_pairs_atomic,shaders);
         struct pair_shape { unsigned n; gpu::periodic_cell_grid grid; float cutoff; };
         for (auto [n,grid,cutoff]:{pair_shape{0,{1,2,3},1.f},pair_shape{1,{1,2,3},1.f},
                                   pair_shape{2,{1,2,3},1.f},pair_shape{4,{3,5,7},1.f},
@@ -559,6 +560,10 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
                     total_pairs.view(),endpoints.view(first,2*capacity));
                 gpu::copy(device,total_pairs.view(),total_read.view());
                 gpu::copy(device,endpoints.view(),pair_read.view());
+                gpu::fill32(device,fill,output.matrix(ol,start),0.f);
+                gpu::periodic_pairs_atomic(device,pair_atomic,params,positions.matrix(pl,start),
+                    endpoints.view(first,2*capacity),total_pairs.view(),output.matrix(ol,start));
+                // Preserve full-traversal readback independently of the atomic output.
                 device.submit(); read.read(actual);
                 std::array<std::uint32_t,1> actual_count{};
                 total_read.read(actual_count); pair_read.read(actual_pairs);
@@ -573,45 +578,58 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
                 for (std::size_t j=0;j<actual_pairs.size();++j)
                     if ((j<first || j>=first+2*actual_count[0]) && actual_pairs[j]!=UINT32_MAX)
                         throw std::runtime_error("periodic half-pair tail or guard mismatch");
+                const auto verify=[&](const char* schedule) {
+
+                    sample total{},reference_total{},total_bound{};
+                    double force_error=0,energy_error=0,virial_error=0;
+                    for (unsigned i=0;i<n;++i) for (unsigned c=0;c<10;++c) {
+                        const double value=actual[start+i*ol.row_stride+c];
+                        const double error=std::abs(value-expected[i][c]);
+                        const double bound=terms[i]?4e-6*std::max(1.0,magnitude[i][c])+
+                            fp32_reduction_bound(terms[i]+12,terms[i],magnitude[i][c]):0.0;
+                        if (!std::isfinite(error) || error>bound)
+                            throw std::runtime_error("periodic pair force, energy or virial mismatch");
+                        total[c]+=value; reference_total[c]+=expected[i][c]; total_bound[c]+=bound;
+                        auto& maximum=c<3?force_error:c==3?energy_error:virial_error;
+                        maximum=std::max(maximum,error);
+                    }
+                    for (unsigned c=0;c<10;++c)
+                        if (std::abs(total[c]-(c<3?0.0:reference_total[c]))>total_bound[c]+1e-12)
+                            throw std::runtime_error("periodic pair total momentum, energy or virial mismatch");
+                    for (std::size_t i=0;i<actual.size();++i)
+                        if ((i<start || i>=start+ol.span_size() || (i-start)%ol.row_stride>=ol.cols) &&
+                            actual[i]!=guard)
+                            throw std::runtime_error("periodic pair output guard mismatch");
+                    std::cout << "Periodic " << schedule << " pairs: " << n << " positions, pose " << pose
+                              << ", maximum force error " << force_error << ", energy error " << energy_error
+                              << ", virial error " << virial_error << ", net force "
+                              << std::sqrt(total[0]*total[0]+total[1]*total[1]+total[2]*total[2]) << '\n';
+                };
+                verify("full");
+                device.begin();
+                gpu::copy(device,output.view(),read.view());
+                device.submit(); read.read(actual);
+                verify("atomic");
                 if (actual_count[0]>1) {
                     device.begin();
                     gpu::copy(device,pair_initial.view(),endpoints.view());
                     gpu::periodic_pairs_half(device,pair_count,pair_emit,scan,add,fill,
                         &*pair_scan,params,positions.matrix(pl,start),keys.view(),indices.view(),
                         offsets.view(),counts.view(),prefixes.view(),total_pairs.view(),endpoints.view(first,2));
+                    gpu::copy(device,initial.view(),output.view());
+                    gpu::periodic_pairs_atomic(device,pair_atomic,params,positions.matrix(pl,start),
+                        endpoints.view(first,2),total_pairs.view(),output.matrix(ol,start));
+                    gpu::copy(device,output.view(),read.view());
                     gpu::copy(device,total_pairs.view(),total_read.view());
                     gpu::copy(device,endpoints.view(),pair_read.view());
                     device.submit();
                     total_read.read(actual_count); pair_read.read(actual_pairs);
-                    if (actual_count[0]!=expected_pairs.size() || actual_pairs!=pair_seed)
+                    read.read(actual);
+                    if (actual_count[0]!=expected_pairs.size() || actual_pairs!=pair_seed || actual!=seed)
                         throw std::runtime_error("periodic half-pair capacity rejection mismatch");
                 }
                 std::cout << "Periodic half topology: " << n << " positions, pose " << pose
                           << ", " << actual_count[0] << " pairs, exact incidence and capacity contract passed\n";
-                sample total{},reference_total{},total_bound{};
-                double force_error=0,energy_error=0,virial_error=0;
-                for (unsigned i=0;i<n;++i) for (unsigned c=0;c<10;++c) {
-                    const double value=actual[start+i*ol.row_stride+c];
-                    const double error=std::abs(value-expected[i][c]);
-                    const double bound=terms[i]?4e-6*std::max(1.0,magnitude[i][c])+
-                        fp32_reduction_bound(terms[i]+12,terms[i],magnitude[i][c]):0.0;
-                    if (!std::isfinite(error) || error>bound)
-                        throw std::runtime_error("periodic pair force, energy or virial mismatch");
-                    total[c]+=value; reference_total[c]+=expected[i][c]; total_bound[c]+=bound;
-                    auto& maximum=c<3?force_error:c==3?energy_error:virial_error;
-                    maximum=std::max(maximum,error);
-                }
-                for (unsigned c=0;c<10;++c)
-                    if (std::abs(total[c]-(c<3?0.0:reference_total[c]))>total_bound[c]+1e-12)
-                        throw std::runtime_error("periodic pair total momentum, energy or virial mismatch");
-                for (std::size_t i=0;i<actual.size();++i)
-                    if ((i<start || i>=start+ol.span_size() || (i-start)%ol.row_stride>=ol.cols) &&
-                        actual[i]!=guard)
-                        throw std::runtime_error("periodic pair output guard mismatch");
-                std::cout << "Periodic full pairs: " << n << " positions, pose " << pose
-                          << ", maximum force error " << force_error << ", energy error " << energy_error
-                          << ", virial error " << virial_error << ", net force "
-                          << std::sqrt(total[0]*total[0]+total[1]*total[1]+total[2]*total[2]) << '\n';
             }
         }
     }

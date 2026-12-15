@@ -132,4 +132,38 @@ void periodic_pairs_half(Device& device, Pipeline& count, Pipeline& emit,
     record(emit,std::span(emit_reads),std::span(emit_writes));
 }
 
+// Accumulate each published unordered pair once into caller-initialized
+// force/energy/virial rows, with the same column semantics as full traversal.
+// Endpoint capacity is distinct from resident total. On insufficient
+// capacity no output elements are modified. The caller must reject that
+// result using total. Pair endpoints are valid, unique and refer to the
+// current positions. Atomic FP32 addition has unspecified summation order.
+// Native uint32 compare-exchange implements the portable baseline.
+template<class Device, class Pipeline, class Buffer>
+void periodic_pairs_atomic(Device& device, Pipeline& pipeline, periodic_pair_parameters parameters,
+                           matrix_view<float,Buffer> positions,
+                           buffer_view<std::uint32_t,Buffer> endpoints,
+                           buffer_view<std::uint32_t,Buffer> total,
+                           matrix_view<float,Buffer> output) {
+    validate_periodic_pairs(parameters);
+    const auto p=positions.layout(), o=output.layout();
+    if (p.cols!=3 || o.cols!=10 || p.rows!=o.rows || p.rows>92682 ||
+        endpoints.size()%2 || endpoints.size()>UINT32_MAX || total.size()!=1 ||
+        (p.rows && !endpoints.size()))
+        throw std::invalid_argument("invalid periodic atomic pair extent");
+    validate_matrix_indexing(positions); validate_matrix_indexing(output);
+    if (!p.rows) return;
+    const auto capacity=static_cast<std::uint32_t>(endpoints.size()/2);
+    const auto tiles=(capacity-1)/256+1;
+    const groups grid=tiles<=65535u ? groups{tiles} : groups{256,(tiles-1)/256+1};
+    const auto l=parameters.periods;
+    const buffer_range<Buffer> reads[]{positions.bytes(),endpoints.bytes(),total.bytes()},
+        writes[]{output.bytes()};
+    device.dispatch(pipeline,grid,reads,writes,
+        {capacity,static_cast<std::uint32_t>(p.row_stride),static_cast<std::uint32_t>(o.row_stride),grid.x,
+         std::bit_cast<std::uint32_t>(l[0]),std::bit_cast<std::uint32_t>(l[1]),
+         std::bit_cast<std::uint32_t>(l[2]),std::bit_cast<std::uint32_t>(parameters.stiffness),
+         std::bit_cast<std::uint32_t>(parameters.cutoff*parameters.cutoff),0,0,0});
+}
+
 }

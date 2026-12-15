@@ -26,15 +26,7 @@ float3 position(uint i)
     return float3(positions[base],positions[base+1],positions[base+2]);
 }
 
-float minimum_image(float a, float b)
-{
-    float d=a-b;
-    // Subtract across the nearer periodic boundary without cancellation
-    // against a rounded difference close to one.
-    if (d>0.5f) return (a-1.0f)-b;
-    if (d< -0.5f) return a-(b-1.0f);
-    return d;
-}
+#include "periodic_pair_math.slangh"
 
 [shader("compute")]
 [numthreads(256, 1, 1)]

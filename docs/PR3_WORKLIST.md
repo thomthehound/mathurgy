@@ -99,7 +99,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Qualify pitched FP32 vector sums, direct and tiled schedules, repeated sources, coefficient refresh, guards and bounded rounding.
 - [x] Qualify resident periodic bin keys, exact fractional boundaries, stable sorting and CSR incidence rebuilt across changing positions with a dependent vector reduction.
 - [x] Qualify destination-owned periodic pair force, energy and virial from resident bins, including wrapped aliases, coincidence, cutoff and momentum.
-- [ ] Qualify resident half-pair count/scan/emission, exact unordered topology, guarded capacity and overflow rejection.
+- [x] Qualify resident half-pair count/scan/emission, exact unordered topology, guarded capacity and overflow rejection.
+- [ ] Qualify half-pair FP32 atomic force, energy and virial publication from resident topology, including capacity rejection and momentum residual.
 
 - [ ] Extend prepared incidence and indexed reductions to required real/vector value and value+arg contracts, with explicit tie, NaN/domain, identity, ordering and collision semantics. Separate immutable topology, mutable coefficients and changing topology.
 - [ ] Implement periodic spatial binning and neighbor-based pair interactions as a composition. Compare half-list accumulation, incidence gather and full-list computation including topology preparation and storage; check force symmetry, momentum, virial and energy drift.
