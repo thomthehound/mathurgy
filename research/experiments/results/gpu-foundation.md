@@ -1500,3 +1500,33 @@ to induce recovery. The trigger may occur earlier than
 queue creation; isolate process startup, DXGI and native
 device initialization separately. No direct clock or power
 measurement establishes the mechanism.
+
+### Initialization boundary
+
+The spatial-recovery-context campaign passed all six stages,
+36 Vulkan probes and six independent child processes on
+Radeon 8060S (reported Vulkan driver version 8389024, Windows
+High performance scheme). Median intervals in microseconds:
+
+| Intervention | Before GPU | After GPU | After wall | Intervention wall (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Process only | 536.56 | 537.60 | 663.40 | 19.348 |
+| DXGI factory | 538.40 | 537.48 | 647.70 | 32.446 |
+| Adapter selection | 536.12 | 531.88 | 650.70 | 28.344 |
+| Bare D3D12 device | 538.32 | 523.96 | 588.80 | 107.107 |
+| Device and compute queue | 539.12 | 252.60 | 310.70 | 112.338 |
+| Full context | 538.52 | 251.60 | 303.80 | 110.728 |
+
+Only the queue and full-context interventions restore the
+previously observed fast regime. The second and third GPU
+probes after queue creation are 252.08 and 252.60 us;
+after full context they are 250.96 and 251.60 us. The queue
+and device are destroyed before the Vulkan probes; no
+D3D12 command list is submitted. The bare-device intervention
+takes nearly as long as queue creation without restoring
+the fast regime. Queue creation is the first sufficient
+tested initialization boundary, not proof of a particular
+driver, scheduler or power-management mechanism. The six
+interventions occur in fixed order on one machine; repeat
+with varied order, queue types and independent workloads
+before generalizing.
