@@ -853,3 +853,29 @@ Real symmetric and complex Hermitian eigensystems of orders 1, 2, 7, 16 and 32, 
 The order-16 clustered Hermitian fixture converged in five sweeps on D3D12 (projector error 1.63790e-5) and six on Vulkan (1.10584e-6). Both satisfy the specified acceptance criteria. The off-diagonal stopping tolerance does not guarantee a fixed clustered-subspace error independently of the spectral separation. The largest tested order converged in six sweeps on both APIs. The unstable one- and three-polarization lattice models retained minimum eigenvalues of -0.921165 and -0.866464 on both APIs, without clipping or acoustic sum-rule correction.
 
 Batched resident CG and Jacobi PCG restart qualification on 33 nontridiagonal 129-row systems passed on both APIs. The maximum errors in the independently recomputed residual norm were 3.36046e-7 and 3.17894e-7 respectively; the recursive/recomputed norm gaps were 6.45452e-7 and 7.92854e-7. Successful systems used 10–22 and 9–21 total iterations across the interrupted and restarted recurrences. Zero-budget recomputation preserved the iterate; exact-initial and indefinite systems retained their distinct convergence and breakdown contracts.
+
+### Dense solver populations
+
+Five paired warm-up and measured processes on Radeon 8060S passed all 23 stages, with 1350 measured timing samples across 45 configurations per API. Installed dense consumer qualification passed. All timed numerical checks passed, and aggregate Jacobi sweep counts were invariant across runs and APIs. Median GPU intervals (microseconds; median of the five process medians), 256 matrices:
+
+| Operation | Order | D3D12 | Vulkan |
+| --- | ---: | ---: | ---: |
+| QR + least squares | 8 | 74.40 | 91.48 |
+| QR + least squares | 16 | 244.28 | 264.80 |
+| QR + least squares | 32 | 931.80 | 1730.64 |
+| Reused QR solve | 8 | 11.36 | 21.16 |
+| Reused QR solve | 16 | 24.60 | 46.48 |
+| Reused QR solve | 32 | 181.96 | 255.88 |
+| Symmetric eigen | 8 | 51.52 | 91.56 |
+| Symmetric eigen | 16 | 131.16 | 286.40 |
+| Symmetric eigen | 32 | 1524.08 | 2155.36 |
+| Hermitian eigen | 8 | 78.80 | 138.60 |
+| Hermitian eigen | 16 | 184.08 | 354.68 |
+| Hermitian eigen | 32 | 1530.36 | 2105.20 |
+| Generalized Hermitian eigen | 8 | 106.52 | 171.40 |
+| Generalized Hermitian eigen | 16 | 245.76 | 448.76 |
+| Generalized Hermitian eigen | 32 | 1366.48 | 2258.28 |
+
+QR shapes are four times taller than their order, with five RHS columns. Reusing factors reduces the 256-matrix resident interval by 4.32–9.93x. Preparation copies and numerical verification are outside timed intervals. Generalized eigen timings include factorization, congruence, Jacobi and backsolve.
+
+Median max/min process-median spread was 2.47% on D3D12 and 0.95% on Vulkan. Outliers include the order-32, 256-matrix QR solve (D3D12 1.95x, Vulkan 1.98x) and the order-16, 256-matrix symmetric eigensolver (Vulkan 3.63x). The timing-state investigation remains open. Apparent inversions between symmetric, complex and generalized solver timings at large populations must not be interpreted as intrinsic arithmetic costs.

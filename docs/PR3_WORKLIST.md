@@ -85,7 +85,7 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Qualify mixed-precision SPD refinement using a reused FP32 Cholesky factor and FP64 residual/solution on dense manufactured systems with known condition numbers and rejected factors.
 - [x] Qualify resident mass-weighted lattice dynamical matrices and Hermitian eigensystems against analytic dispersion, acoustic subspaces and unstable modes.
 - [x] Qualify explicit residual replacement and continuation of resident batched CG/PCG on nontridiagonal systems with independent convergence counts.
-- [ ] Measure dense factorization and eigensystem compositions across representative orders and populations; qualify installed dense numerical consumers.
+- [x] Measure dense factorization and eigensystem compositions across representative orders and populations; qualify installed dense numerical consumers.
 
 - [x] Batched small/medium dense contractions, factorizations and multiple-RHS solves. Implement QR/orthogonalization and real symmetric/complex Hermitian eigensystems for explicit supported domains; include a generalized Hermitian-definite problem through a composed solve.
 - [x] Qualify ill-conditioned and nontridiagonal solver fixtures, true residuals, breakdown, residual replacement/refinement and independently converging batches. Do not silently regularize or reduce precision.
@@ -93,6 +93,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Measure backward error, forward error where meaningful, orthogonality, clustered eigenspaces and subspace residuals. Compose a lattice dynamical matrix and verify acoustic modes, dispersion and negative eigenvalues without clipping.
 
 ## T5 — Indexed and temporal computation
+
+- [ ] Qualify FP32 indexed min/max with exact non-NaN ordering, signed zeros, subnormals, infinities and empty identities in direct and tiled schedules.
 
 - [ ] Extend prepared incidence and indexed reductions to required real/vector value and value+arg contracts, with explicit tie, NaN/domain, identity, ordering and collision semantics. Separate immutable topology, mutable coefficients and changing topology.
 - [ ] Implement periodic spatial binning and neighbor-based pair interactions as a composition. Compare half-list accumulation, incidence gather and full-list computation including topology preparation and storage; check force symmetry, momentum, virial and energy drift.

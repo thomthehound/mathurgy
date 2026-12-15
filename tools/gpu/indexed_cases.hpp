@@ -4,6 +4,7 @@
 #include "fp32_reduction_cases.hpp"
 #include <array>
 #include <numeric>
+#include <bit>
 
 namespace mathurgy::qualification {
 
@@ -153,6 +154,72 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
                     throw std::runtime_error("indexed FP32 sum mismatch");
             }
         }
+    }
+    // Extrema preserve encodings independently of the arithmetic mode.
+    // Repeated sources, all-empty lists, signed zeros, subnormals,
+    // infinities and long segments cross both reduction levels.
+    {
+        constexpr std::array<std::uint32_t,12> bits{
+            0xff800000u,0xbf800000u,0x80000001u,0x80000000u,
+            0u,1u,0x3f800000u,0x7f800000u,0xc0000000u,0x40000000u,
+            0x00800000u,0x80800000u};
+        const auto key=[](std::uint32_t b) { return b&0x80000000u?~b:b^0x80000000u; };
+        std::vector<float> input;
+        for (auto b:bits) input.push_back(std::bit_cast<float>(b));
+        auto values=upload(input);
+        for (bool empty:{false,true}) {
+            std::vector<std::uint32_t> incidence;
+            std::vector<std::uint32_t> offsets{0};
+            if (!empty) {
+                for (unsigned i:{3u,4u,3u,4u}) incidence.push_back(i);
+            }
+            offsets.push_back(static_cast<std::uint32_t>(incidence.size()));
+            if (!empty) {
+                for (unsigned i:{2u,3u,4u,5u}) incidence.push_back(i);
+            }
+            offsets.push_back(static_cast<std::uint32_t>(incidence.size()));
+            if (!empty)
+                for (unsigned i=0;i<3073;++i) incidence.push_back(i%bits.size());
+            offsets.push_back(static_cast<std::uint32_t>(incidence.size()));
+            if (!empty)
+                for (unsigned i:{1u,8u,11u}) incidence.push_back(i);
+            offsets.push_back(static_cast<std::uint32_t>(incidence.size()));
+            offsets.push_back(offsets.back());
+            std::vector<std::uint32_t> tiles(gpu::indexed_tile_count(offsets)+1),dt(offsets.size());
+            gpu::prepare_indexed_tiles(offsets,tiles,dt);
+            auto ids=upload(incidence),off=upload(offsets),to=upload(tiles),dest=upload(dt);
+            auto partial=gpu::allocate<float>(device,tiles.size()-1,memory::device);
+            const auto count=offsets.size()-1;
+            const auto start=std::max<std::size_t>(1,device.storage_alignment()/sizeof(float));
+            std::vector<float> seed(start+count+3,-12345.f),actual(seed.size());
+            auto initial=upload(seed);
+            auto result=gpu::allocate<float>(device,seed.size(),memory::device);
+            auto read=gpu::allocate<float>(device,seed.size(),memory::readback);
+            for (auto operation:{op::minimum,op::maximum}) {
+                auto expected=seed;
+                for (std::size_t d=0;d<count;++d) {
+                    auto b=operation==op::minimum?0x7f800000u:0xff800000u;
+                    for (auto i=offsets[d];i<offsets[d+1];++i) {
+                        const auto x=bits[incidence[i]];
+                        if (operation==op::minimum?key(x)<key(b):key(x)>key(b)) b=x;
+                    }
+                    expected[start+d]=std::bit_cast<float>(b);
+                }
+                for (bool tiled:{false,true}) {
+                    device.begin(); gpu::copy(device,initial.view(),result.view());
+                    auto logical=result.view(start,count);
+                    if (tiled)
+                        gpu::indexed_reduce_tiled(device,fp,fp_finish,fill,operation,values.view(),
+                            ids.view(),to.view(),dest.view(),partial.view(),logical);
+                    else gpu::indexed_reduce(device,fp,fill,operation,values.view(),off.view(),ids.view(),logical);
+                    gpu::copy(device,result.view(),read.view()); device.submit(); read.read(actual);
+                    for (std::size_t i=0;i<actual.size();++i)
+                        if (std::bit_cast<std::uint32_t>(actual[i])!=std::bit_cast<std::uint32_t>(expected[i]))
+                            throw std::runtime_error("indexed FP32 extrema encoding or guard mismatch");
+                }
+            }
+        }
+        std::cout << "Indexed FP32 extrema: signed zeros, subnormals, infinities, empty identities and tiled incidence passed\n";
     }
     // One long list plus singleton destinations crosses the native X-grid
     // limit. A repeated source index contributes once per incidence entry.

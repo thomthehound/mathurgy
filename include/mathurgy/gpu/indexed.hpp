@@ -3,6 +3,7 @@
 #include <mathurgy/gpu/kernels.hpp>
 #include <span>
 #include <algorithm>
+#include <limits>
 
 namespace mathurgy::gpu {
 
@@ -12,6 +13,15 @@ inline std::uint32_t indexed_identity(indexed_operation op) {
     switch (op) {
     case indexed_operation::sum: case indexed_operation::maximum: return 0;
     case indexed_operation::minimum: return UINT32_MAX;
+    }
+    throw std::invalid_argument("invalid indexed reduction operation");
+}
+
+inline float indexed_fp32_identity(indexed_operation op) {
+    switch (op) {
+    case indexed_operation::sum: return 0.f;
+    case indexed_operation::minimum: return std::numeric_limits<float>::infinity();
+    case indexed_operation::maximum: return -std::numeric_limits<float>::infinity();
     }
     throw std::invalid_argument("invalid indexed reduction operation");
 }
@@ -100,17 +110,21 @@ void indexed_accumulate(Device& device, Pipeline& atomic, indexed_operation op,
 // incidence indices within values. Values and topology are borrowed independently.
 // Each incidence contributes once; repeated source indices contribute repeatedly.
 // Select indexed_gather_uint or indexed_gather_fp32 to match T.
-// FP32 supports sum only: each lane sums its strided entries in incidence order,
-// then a fixed radix-2 tree combines lanes. Ordinary finite normal/zero arithmetic;
-// no overflow or nonzero subnormal intermediates. No exact or order-independent sum.
+// FP32 sum uses ordinary finite normal/zero arithmetic; no overflow or
+// nonzero subnormal intermediates. Each lane sums its strided entries in
+// incidence order, then a fixed radix-2 tree combines lanes.
+// FP32 extrema compare binary32 encodings in numerical order, including
+// subnormals, infinities and -0 < +0. NaNs are outside the input domain.
+// Empty min/max use +infinity/-infinity respectively.
 template<class Device, class Pipeline, class T, class Buffer>
     requires (std::is_same_v<T,std::uint32_t> || std::is_same_v<T,float>)
 void indexed_reduce(Device& device, Pipeline& gather, Pipeline& fill, indexed_operation op,
                     buffer_view<T, Buffer> values, buffer_view<std::uint32_t, Buffer> offsets,
                     buffer_view<std::uint32_t, Buffer> incidence, buffer_view<T, Buffer> output) {
-    const auto identity=indexed_identity(op);
-    if constexpr (std::is_same_v<T,float>)
-        if (op!=indexed_operation::sum) throw std::invalid_argument("FP32 indexed reduction requires sum");
+    const T identity=[&] {
+        if constexpr (std::is_same_v<T,float>) return indexed_fp32_identity(op);
+        else return indexed_identity(op);
+    }();
     // The tiled schedule can have more groups than the destination count.
     if (output.size()>65535u*256 || offsets.size()!=output.size()+1 ||
         incidence.size()>65535u*256 || values.size()>65535u*256 ||
@@ -118,7 +132,7 @@ void indexed_reduce(Device& device, Pipeline& gather, Pipeline& fill, indexed_op
         throw std::invalid_argument("invalid indexed reduction extent");
     if (!output.size()) return;
     if (!incidence.size()) {
-        fill32(device,fill,output,static_cast<T>(identity));
+        fill32(device,fill,output,identity);
         return;
     }
     const buffer_range<Buffer> reads[]{values.bytes(),offsets.bytes(),incidence.bytes()}, writes[]{output.bytes()};
@@ -142,9 +156,10 @@ void indexed_reduce_tiled(Device& device, Pipeline& gather, Pipeline& finish, Pi
                           buffer_view<std::uint32_t, Buffer> tile_offsets,
                           buffer_view<std::uint32_t, Buffer> destination_tiles,
                           buffer_view<T, Buffer> partial, buffer_view<T, Buffer> output) {
-    const auto identity=indexed_identity(op);
-    if constexpr (std::is_same_v<T,float>)
-        if (op!=indexed_operation::sum) throw std::invalid_argument("FP32 indexed reduction requires sum");
+    const T identity=[&] {
+        if constexpr (std::is_same_v<T,float>) return indexed_fp32_identity(op);
+        else return indexed_identity(op);
+    }();
     if (output.size()>65535 || destination_tiles.size()!=output.size()+1 ||
         tile_offsets.size()!=partial.size()+1 ||
         (bool(partial.size())!=bool(incidence.size())) ||
@@ -152,7 +167,7 @@ void indexed_reduce_tiled(Device& device, Pipeline& gather, Pipeline& finish, Pi
         throw std::invalid_argument("invalid indexed tile reduction extent");
     if (!output.size()) return;
     if (!partial.size()) {
-        fill32(device,fill,output,static_cast<T>(identity));
+        fill32(device,fill,output,identity);
         return;
     }
     indexed_reduce(device,gather,fill,op,values,tile_offsets,incidence,partial);
