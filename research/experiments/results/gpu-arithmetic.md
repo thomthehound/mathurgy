@@ -56,3 +56,93 @@ At 53 bits, K=16384 requires up to 121 signed accumulator bits. Both direct stra
 - Actual exponent bounds, block scaling and representation retention are necessary to extend these results to general floating-point matrices. Significand contraction is not arbitrary FP64 GEMM; exact rounding, exponent variation and conversion costs must be qualified separately.
 - Inspect generated DXIL, SPIR-V and machine ISA to establish the cause of the native INT64 API gap. Do not introduce compiler-specific workarounds without that evidence. AIE2/AIE2P arithmetic and accumulator characterization remains independent work.
 - Resume general numerical primitives, sparse and dense composition, and native accelerator integration. Keep research instruments reproducible, without adding automatic strategy selection or speculative compatibility paths.
+
+## Dedicated compute queue recalibration
+
+The 2026-12-15 Release repeat passes 209 stages across 17
+campaigns, 741 campaign/configuration combinations and 11115
+measured samples. Each campaign has five measured processes
+with three samples per configuration, preceded by matching
+warm-up processes. All 110 Vulkan benchmark and warm-up
+processes select family 1, flags 14, 64-bit timestamps. Error
+logs are empty. GPU and wall medians independently recomputed
+from raw samples agree with the summaries. Hardware TDP is
+not recorded in the manifests.
+
+### Exact dot products
+
+8388608 terms, spread exponents; median GPU milliseconds:
+
+| API | Format | Ordinary | Exact retained | Exact + FP32 round |
+| --- | --- | ---: | ---: | ---: |
+| D3D12 | FP16 | 0.06216 | 0.08028 | 0.08100 |
+| D3D12 | BF16 | 0.05912 | 0.09248 | 0.10480 |
+| D3D12 | FP32 | 0.29268 | 0.43508 | 0.44644 |
+| Vulkan | FP16 | 0.05724 | 0.06988 | 0.07168 |
+| Vulkan | BF16 | 0.06012 | 0.09296 | 0.09900 |
+| Vulkan | FP32 | 0.29500 | 0.41576 | 0.42736 |
+
+All retained exact dot results have zero reported absolute
+error. The largest spread FP32 ordinary error is 0.017731
+on both APIs versus 0.013519 after correct rounding.
+For this fixture exact retention costs 1.22–1.55 times the
+ordinary Vulkan GPU interval. FP16 exact plus rounding
+now takes 0.07168 ms rather than the historical 0.10324 ms.
+The timing advantage of ordinary arithmetic does not permit
+substitution where exact accumulation or rounding is required.
+
+### Exact significand contraction
+
+512 cubed, pattern 0, GPU milliseconds:
+
+| Operand contract / method | D3D12 | Vulkan ordinary | Vulkan cooperative |
+| --- | ---: | ---: | ---: |
+| INT15 scalar | 0.17332 | 0.16220 | 0.16264 |
+| INT15 packed dot4 / cooperative blocked fusion | 0.06140 | — | 0.05844 |
+| INT15 CRT | 0.73196 | 0.65216 | 0.11940 |
+| 24-bit limb32 | 0.73584 | 0.68176 | 0.68052 |
+| 24-bit INT64 | 0.45292 | 0.10536 | 0.10480 |
+| 24-bit blocked INT64 | 0.43656 | 0.08536 | 0.08504 |
+| 24-bit FP64 partial + INT64 | 2.07180 | 2.28820 | 2.28908 |
+| 24-bit byte decomposition | 2.27068 | 1.98496 | 0.29488 |
+| 24-bit CRT | 1.23008 | 1.11052 | 0.20612 |
+| 53-bit limb32 | 2.62200 | 1.75396 | 1.74188 |
+| 53-bit INT64 | 1.80956 | 0.35620 | 0.34532 |
+| 53-bit byte decomposition | 7.41052 | 6.49000 | 1.20724 |
+| 53-bit CRT | 2.61548 | 2.32436 | 0.61456 |
+
+The 24- and 53-bit rows use the combined native experiments.
+Native INT64 wins all nine 53-bit shape/pattern cases in
+each configuration and API. For 24-bit, the direct INT64
+schedule wins seven and blocked INT64 wins two in each
+configuration (512 cubed and 1024 by 1024 by 96). At
+32 by 32 by 16384, blocking loses on both APIs.
+Native 53-bit arithmetic remains approximately five times
+faster on Vulkan than D3D12 at 512 cubed. The native methods
+require no global scratch; cooperative CRT still reduces
+scratch and arithmetic relative to byte decomposition.
+Its 53-bit 512-cubed cost exceeds native INT64 by 1.78 times
+in the same cooperative configuration. Re-evaluate retained
+residues, wider outputs and targets with different arithmetic
+resources rather than generalizing the current ranking.
+
+The historical 53-bit native INT64 ordinary/cooperative
+Vulkan ratio of 1.87 at 512 cubed falls to 1.032. Across all
+matched native methods, ordinary/cooperative median ratios
+are 0.987–1.010 (24-bit) and 0.989–1.032 (53-bit).
+Cooperative byte and residue methods retain large benefits
+from matrix execution, whereas general-compute native
+methods no longer show the former configuration disparity.
+The comparison is across separate campaigns, not a causal
+isolation of queue selection from all other operating
+conditions.
+
+Forty-two of 741 campaign/configuration combinations have
+process-median max/min ratios above 1.10. In particular,
+53-bit limb32 at 1024 by 1024 by 96 retains separated
+timing bands on Vulkan with and without cooperative support,
+and substantial variability on D3D12. See the
+[open timing investigations](gpu-foundation.md#open-execution-timing-investigations-after-queue-correction).
+These observations supersede the historical cost calibration
+without changing numerical contracts or establishing
+device-independent selection thresholds.
