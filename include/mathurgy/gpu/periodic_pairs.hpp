@@ -1,5 +1,6 @@
 #pragma once
 #include <mathurgy/gpu/periodic_bins.hpp>
+#include <mathurgy/gpu/fill.hpp>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -11,6 +12,21 @@ struct periodic_pair_parameters {
     std::array<float,3> periods;
     float cutoff, stiffness;
 };
+
+inline std::uint32_t validate_periodic_pairs(periodic_pair_parameters parameters) {
+    const auto cells=parameters.grid.cells();
+    const auto g=parameters.grid;
+    const auto l=parameters.periods;
+    const float r=parameters.cutoff, k=parameters.stiffness, r2=r*r;
+    if (!(r>0 && std::isnormal(r) && std::isnormal(r2) && k>0 && std::isnormal(k)))
+        throw std::invalid_argument("invalid periodic pair parameters");
+    const std::array<std::uint32_t,3> dims{g.x,g.y,g.z};
+    for (unsigned c=0;c<3;++c)
+        if (!(l[c]>0 && std::isnormal(l[c]) && 2.0*r<l[c] &&
+              double(r)*dims[c]<l[c]))
+            throw std::invalid_argument("periodic pair cutoff exceeds cell or minimum-image extent");
+    return cells;
+}
 
 // Orthorhombic minimum-image pairs. For r < cutoff,
 // U = stiffness/2 * (cutoff^2 - r^2)^2; otherwise U = 0.
@@ -29,17 +45,10 @@ void periodic_pairs_full(Device& device, Pipeline& pipeline, periodic_pair_param
                          buffer_view<std::uint32_t,Buffer> incidence,
                          buffer_view<std::uint32_t,Buffer> offsets,
                          matrix_view<float,Buffer> output) {
-    const auto cells=parameters.grid.cells();
+    const auto cells=validate_periodic_pairs(parameters);
     const auto g=parameters.grid;
     const auto l=parameters.periods;
-    const float r=parameters.cutoff, k=parameters.stiffness, r2=r*r;
-    if (!(r>0 && std::isnormal(r) && std::isnormal(r2) && k>0 && std::isnormal(k)))
-        throw std::invalid_argument("invalid periodic pair parameters");
-    const std::array<std::uint32_t,3> dims{g.x,g.y,g.z};
-    for (unsigned c=0;c<3;++c)
-        if (!(l[c]>0 && std::isnormal(l[c]) && 2.0*r<l[c] &&
-              double(r)*dims[c]<l[c]))
-            throw std::invalid_argument("periodic pair cutoff exceeds cell or minimum-image extent");
+    const float r2=parameters.cutoff*parameters.cutoff, k=parameters.stiffness;
     const auto p=positions.layout(), o=output.layout();
     if (p.cols!=3 || o.cols!=10 || p.rows!=o.rows || p.rows>65535u*256 ||
         sorted_keys.size()!=p.rows || incidence.size()!=p.rows || offsets.size()!=cells+1)
@@ -54,6 +63,73 @@ void periodic_pairs_full(Device& device, Pipeline& pipeline, periodic_pair_param
          g.y,g.z,std::bit_cast<std::uint32_t>(l[0]),std::bit_cast<std::uint32_t>(l[1]),
          std::bit_cast<std::uint32_t>(l[2]),std::bit_cast<std::uint32_t>(r2),
          std::bit_cast<std::uint32_t>(k),0});
+}
+
+// Stable half-pair topology, ordered by sorted source slot then neighbor
+// traversal, with original source index < destination index for each pair.
+// Count and emit use the same FP32 minimum-image cutoff predicate. Positions
+// and cell incidence must remain unchanged until both passes complete.
+// counts and prefixes have one element per sorted slot, total one element.
+// Endpoints are interleaved uint32 pairs; the tail remains untouched.
+// If total exceeds capacity, no endpoints are written; total is the required
+// capacity, and consumers must reject the entire topology. No truncated list.
+// At most 92682 particles guarantees the unordered pair total fits uint32.
+template<class Device, class Pipeline, class Buffer>
+void periodic_pairs_half(Device& device, Pipeline& count, Pipeline& emit,
+                         Pipeline& scan, Pipeline& add, Pipeline& fill,
+                         exclusive_scan<Device>* prefix_scan,
+                         periodic_pair_parameters parameters,
+                         matrix_view<float,Buffer> positions,
+                         buffer_view<std::uint32_t,Buffer> sorted_keys,
+                         buffer_view<std::uint32_t,Buffer> incidence,
+                         buffer_view<std::uint32_t,Buffer> offsets,
+                         buffer_view<std::uint32_t,Buffer> counts,
+                         buffer_view<std::uint32_t,Buffer> prefixes,
+                         buffer_view<std::uint32_t,Buffer> total,
+                         buffer_view<std::uint32_t,Buffer> endpoints) {
+    const auto cells=validate_periodic_pairs(parameters);
+    const auto p=positions.layout();
+    if (p.cols!=3 || p.rows>92682 || sorted_keys.size()!=p.rows ||
+        incidence.size()!=p.rows || offsets.size()!=cells+1 ||
+        counts.size()!=p.rows || prefixes.size()!=p.rows || total.size()!=1 ||
+        endpoints.size()%2 || endpoints.size()>UINT32_MAX ||
+        (p.rows && (!prefix_scan || !endpoints.size())))
+        throw std::invalid_argument("invalid periodic half-pair extent");
+    validate_matrix_indexing(positions);
+    if (!p.rows) {
+        fill32(device,fill,total,0u);
+        return;
+    }
+    // The existing scan operates on complete allocations.
+    const auto whole=[](auto view)->Buffer& {
+        const auto bytes=view.bytes();
+        auto& allocation=bytes.allocation();
+        if (bytes.offset() || bytes.size()!=allocation.size())
+            throw std::invalid_argument("periodic half-pair scan requires whole buffers");
+        return allocation;
+    };
+    auto& count_buffer=whole(counts);
+    auto& prefix_buffer=whole(prefixes);
+    auto& total_buffer=whole(total);
+    const auto n=static_cast<std::uint32_t>(p.rows);
+    const auto capacity=static_cast<std::uint32_t>(endpoints.size()/2);
+    const auto g=parameters.grid;
+    const auto l=parameters.periods;
+    const auto record=[&](Pipeline& pipeline, auto reads, auto writes) {
+        device.dispatch(pipeline,{scan_tiles(n)},reads,writes,
+            {n,static_cast<std::uint32_t>(p.row_stride),capacity,g.x,
+             g.y,g.z,std::bit_cast<std::uint32_t>(l[0]),std::bit_cast<std::uint32_t>(l[1]),
+             std::bit_cast<std::uint32_t>(l[2]),
+             std::bit_cast<std::uint32_t>(parameters.cutoff*parameters.cutoff),
+             std::bit_cast<std::uint32_t>(parameters.stiffness),0});
+    };
+    const buffer_range<Buffer> count_reads[]{positions.bytes(),sorted_keys.bytes(),incidence.bytes(),offsets.bytes()},
+        count_writes[]{counts.bytes()};
+    record(count,std::span(count_reads),std::span(count_writes));
+    prefix_scan->record(scan,add,count_buffer,prefix_buffer,total_buffer);
+    const buffer_range<Buffer> emit_reads[]{positions.bytes(),sorted_keys.bytes(),incidence.bytes(),offsets.bytes(),
+        prefixes.bytes(),total.bytes()}, emit_writes[]{endpoints.bytes()};
+    record(emit,std::span(emit_reads),std::span(emit_writes));
 }
 
 }

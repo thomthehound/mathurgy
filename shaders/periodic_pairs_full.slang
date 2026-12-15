@@ -2,7 +2,15 @@
 [[vk::binding(1, 0)]] StructuredBuffer<uint> keys : register(t1);
 [[vk::binding(2, 0)]] StructuredBuffer<uint> incidence : register(t2);
 [[vk::binding(3, 0)]] StructuredBuffer<uint> offsets : register(t3);
+#ifdef MATHURGY_PAIR_COUNT
+[[vk::binding(4, 0)]] RWStructuredBuffer<uint> counts : register(u0);
+#elif defined(MATHURGY_PAIR_EMIT)
+[[vk::binding(4, 0)]] StructuredBuffer<uint> prefixes : register(t4);
+[[vk::binding(5, 0)]] StructuredBuffer<uint> total : register(t5);
+[[vk::binding(6, 0)]] RWStructuredBuffer<uint> endpoints : register(u0);
+#else
 [[vk::binding(4, 0)]] RWStructuredBuffer<float> output_values : register(u0);
+#endif
 [[vk::push_constant]] cbuffer Dimensions
 {
     uint count, input_pitch, output_pitch, nx;
@@ -33,6 +41,12 @@ float minimum_image(float a, float b)
 void main(uint3 id : SV_DispatchThreadID)
 {
     if (id.x>=count) return;
+#ifdef MATHURGY_PAIR_EMIT
+    if (total[0]>output_pitch) return;
+    uint cursor=prefixes[id.x];
+#elif defined(MATHURGY_PAIR_COUNT)
+    uint cursor=0;
+#endif
     uint i=incidence[id.x], cell=keys[id.x];
     uint3 dims=uint3(nx,ny,nz);
     uint3 center=uint3(cell%nx,(cell/nx)%ny,cell/(nx*ny));
@@ -40,9 +54,12 @@ void main(uint3 id : SV_DispatchThreadID)
     // A singleton axis contributes one cell, a two-cell axis two.
     // Do not visit wrapped aliases of the same cell.
     uint3 extent=min(dims,uint3(3u));
-    float3 a=position(i), force=float3(0.0f);
+    float3 a=position(i);
+#if !defined(MATHURGY_PAIR_COUNT) && !defined(MATHURGY_PAIR_EMIT)
+    float3 force=float3(0.0f);
     float energy=0.0f;
     float3 diagonal=float3(0.0f), off_diagonal=float3(0.0f);
+#endif
     for (uint iz=0; iz<extent.z; ++iz)
     for (uint iy=0; iy<extent.y; ++iy)
     for (uint ix=0; ix<extent.x; ++ix)
@@ -52,20 +69,35 @@ void main(uint3 id : SV_DispatchThreadID)
         for (uint j=offsets[neighbor]; j<offsets[neighbor+1]; ++j)
         {
             uint other=incidence[j];
+#if defined(MATHURGY_PAIR_COUNT) || defined(MATHURGY_PAIR_EMIT)
+            if (other<=i) continue;
+#else
             if (other==i) continue;
+#endif
             float3 b=position(other);
             float3 delta=float3(minimum_image(a.x,b.x)*lx,
                                 minimum_image(a.y,b.y)*ly,
                                 minimum_image(a.z,b.z)*lz);
-            float h=cutoff2-dot(delta,delta);
+            precise float h=cutoff2-dot(delta,delta);
             if (h<=0.0f) continue;
+#ifdef MATHURGY_PAIR_COUNT
+            ++cursor;
+#elif defined(MATHURGY_PAIR_EMIT)
+            endpoints[2*cursor]=i;
+            endpoints[2*cursor+1]=other;
+            ++cursor;
+#else
             float3 f=(2.0f*stiffness*h)*delta;
             force+=f;
             energy+=0.25f*stiffness*h*h;
             diagonal+=0.5f*delta*f;
             off_diagonal+=0.5f*float3(delta.x*f.y,delta.x*f.z,delta.y*f.z);
+#endif
         }
     }
+#ifdef MATHURGY_PAIR_COUNT
+    counts[id.x]=cursor;
+#elif !defined(MATHURGY_PAIR_EMIT)
     uint base=i*output_pitch;
     output_values[base]=force.x;
     output_values[base+1]=force.y;
@@ -77,4 +109,5 @@ void main(uint3 id : SV_DispatchThreadID)
     output_values[base+7]=off_diagonal.x;
     output_values[base+8]=off_diagonal.y;
     output_values[base+9]=off_diagonal.z;
+#endif
 }

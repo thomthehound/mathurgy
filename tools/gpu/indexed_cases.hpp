@@ -457,6 +457,8 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
         // Destination-owned full neighbor evaluation uses the freshly rebuilt
         // bins. A quadratic host oracle is independent of cell traversal.
         auto pairs=device.create_pipeline(gpu::kernel::periodic_pairs_full,shaders);
+        auto pair_count=device.create_pipeline(gpu::kernel::periodic_pairs_count,shaders);
+        auto pair_emit=device.create_pipeline(gpu::kernel::periodic_pairs_emit,shaders);
         struct pair_shape { unsigned n; gpu::periodic_cell_grid grid; float cutoff; };
         for (auto [n,grid,cutoff]:{pair_shape{0,{1,2,3},1.f},pair_shape{1,{1,2,3},1.f},
                                   pair_shape{2,{1,2,3},1.f},pair_shape{4,{3,5,7},1.f},
@@ -475,6 +477,19 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
             auto read=gpu::allocate<float>(device,seed.size(),memory::readback);
             std::optional<gpu::radix_sort_uint<Device>> radix;
             if (n>256) radix.emplace(device,n);
+            std::optional<gpu::exclusive_scan<Device>> pair_scan;
+            if (n) pair_scan.emplace(device,n);
+            const auto capacity=std::max<std::size_t>(1,std::size_t(n)*(n?n-1:0)/2);
+            auto counts=gpu::allocate<std::uint32_t>(device,n,memory::device);
+            auto prefixes=gpu::allocate<std::uint32_t>(device,n,memory::device);
+            auto total_pairs=gpu::allocate<std::uint32_t>(device,1,memory::device);
+            auto total_read=gpu::allocate<std::uint32_t>(device,1,memory::readback);
+            const auto first=std::max<std::size_t>(1,device.storage_alignment()/sizeof(std::uint32_t));
+            const std::vector<std::uint32_t> pair_seed(first+2*capacity+3,UINT32_MAX);
+            auto pair_initial=upload(pair_seed);
+            auto endpoints=gpu::allocate<std::uint32_t>(device,pair_seed.size(),memory::device);
+            auto pair_read=gpu::allocate<std::uint32_t>(device,pair_seed.size(),memory::readback);
+            std::vector<std::uint32_t> actual_pairs(pair_seed.size());
             for (unsigned pose=0;pose<2;++pose) {
                 for (unsigned i=0;i<n;++i)
                     for (unsigned c=0;c<3;++c) {
@@ -500,6 +515,7 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
                 using sample=std::array<double,10>;
                 std::vector<sample> expected(n),magnitude(n);
                 std::vector<unsigned> terms(n);
+                std::vector<std::pair<std::uint32_t,std::uint32_t>> expected_pairs;
                 for (unsigned i=0;i<n;++i) for (unsigned j=i+1;j<n;++j) {
                     std::array<double,3> delta{},f{};
                     double r2=0;
@@ -515,6 +531,7 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
                         .5*delta[0]*f[0],.5*delta[1]*f[1],.5*delta[2]*f[2],
                         .5*delta[0]*f[1],.5*delta[0]*f[2],.5*delta[1]*f[2]};
                     ++terms[i]; ++terms[j];
+                    expected_pairs.emplace_back(i,j);
                     for (unsigned c=0;c<10;++c) {
                         expected[i][c]+=contribution[c];
                         expected[j][c]+=c<3?-contribution[c]:contribution[c];
@@ -535,7 +552,42 @@ void qualify_indexed(Device& device, const std::filesystem::path& shaders, Pipel
                 gpu::periodic_pairs_full(device,pairs,params,positions.matrix(pl,start),
                     keys.view(),indices.view(),offsets.view(),output.matrix(ol,start));
                 gpu::copy(device,output.view(),read.view());
+                gpu::copy(device,pair_initial.view(),endpoints.view());
+                gpu::periodic_pairs_half(device,pair_count,pair_emit,scan,add,fill,
+                    pair_scan?&*pair_scan:nullptr,params,positions.matrix(pl,start),
+                    keys.view(),indices.view(),offsets.view(),counts.view(),prefixes.view(),
+                    total_pairs.view(),endpoints.view(first,2*capacity));
+                gpu::copy(device,total_pairs.view(),total_read.view());
+                gpu::copy(device,endpoints.view(),pair_read.view());
                 device.submit(); read.read(actual);
+                std::array<std::uint32_t,1> actual_count{};
+                total_read.read(actual_count); pair_read.read(actual_pairs);
+                if (actual_count[0]!=expected_pairs.size())
+                    throw std::runtime_error("periodic half-pair count mismatch");
+                std::vector<std::pair<std::uint32_t,std::uint32_t>> actual_topology;
+                for (std::size_t j=0;j<actual_count[0];++j)
+                    actual_topology.emplace_back(actual_pairs[first+2*j],actual_pairs[first+2*j+1]);
+                std::sort(actual_topology.begin(),actual_topology.end());
+                if (actual_topology!=expected_pairs)
+                    throw std::runtime_error("periodic half-pair topology mismatch");
+                for (std::size_t j=0;j<actual_pairs.size();++j)
+                    if ((j<first || j>=first+2*actual_count[0]) && actual_pairs[j]!=UINT32_MAX)
+                        throw std::runtime_error("periodic half-pair tail or guard mismatch");
+                if (actual_count[0]>1) {
+                    device.begin();
+                    gpu::copy(device,pair_initial.view(),endpoints.view());
+                    gpu::periodic_pairs_half(device,pair_count,pair_emit,scan,add,fill,
+                        &*pair_scan,params,positions.matrix(pl,start),keys.view(),indices.view(),
+                        offsets.view(),counts.view(),prefixes.view(),total_pairs.view(),endpoints.view(first,2));
+                    gpu::copy(device,total_pairs.view(),total_read.view());
+                    gpu::copy(device,endpoints.view(),pair_read.view());
+                    device.submit();
+                    total_read.read(actual_count); pair_read.read(actual_pairs);
+                    if (actual_count[0]!=expected_pairs.size() || actual_pairs!=pair_seed)
+                        throw std::runtime_error("periodic half-pair capacity rejection mismatch");
+                }
+                std::cout << "Periodic half topology: " << n << " positions, pose " << pose
+                          << ", " << actual_count[0] << " pairs, exact incidence and capacity contract passed\n";
                 sample total{},reference_total{},total_bound{};
                 double force_error=0,energy_error=0,virial_error=0;
                 for (unsigned i=0;i<n;++i) for (unsigned c=0;c<10;++c) {

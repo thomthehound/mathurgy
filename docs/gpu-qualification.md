@@ -370,3 +370,24 @@ The largest observed fractions of the schedule-specific rounding bounds
 were 0.203125 (direct) and 0.101562 (tiled). Neither schedule consistently
 minimized absolute error. Matching reported maxima do not establish
 elementwise bitwise equality. No performance comparison is established.
+
+## Periodic pair traversal
+
+The destination-owned minimum-image pair composition passed physical
+qualification on both APIs. Zero-, one-, two- and four-particle fixtures
+were exact. The clustered and dispersed cases reported:
+
+| Particles | Distribution | API | Maximum force error | Maximum energy error | Maximum virial error | Net force norm |
+| ---: | --- | --- | ---: | ---: | ---: | ---: |
+| 257 | Clustered | D3D12 | 5.09918e-5 | 4.52491e-5 | 1.43464e-5 | 4.36255e-4 |
+| 257 | Clustered | Vulkan | 4.74006e-5 | 4.52491e-5 | 1.43464e-5 | 3.88127e-4 |
+| 257 | Dispersed | D3D12 | 2.563e-6 | 1.48204e-6 | 6.16186e-7 | 2.41776e-5 |
+| 257 | Dispersed | Vulkan | 2.563e-6 | 1.48204e-6 | 7.49307e-7 | 2.71697e-5 |
+| 1025 | Clustered | D3D12 | 4.75138e-4 | 2.52196e-4 | 6.35014e-5 | 5.82771e-3 |
+| 1025 | Clustered | Vulkan | 5.05656e-4 | 2.52196e-4 | 6.35014e-5 | 4.33571e-3 |
+| 1025 | Dispersed | D3D12 | 7.29039e-6 | 3.69839e-6 | 1.55758e-6 | 1.86999e-4 |
+| 1025 | Dispersed | Vulkan | 7.07433e-6 | 3.69839e-6 | 2.03442e-6 | 2.71376e-4 |
+
+The net force is a global residual of independently rounded particle
+accumulations. These measurements do not establish trajectory energy
+conservation or comparative performance.
