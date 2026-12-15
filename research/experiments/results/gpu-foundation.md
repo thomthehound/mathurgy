@@ -1949,3 +1949,65 @@ this capture. The pulse submits no GPU commands.
 The counter captures are not paired with simultaneous
 numerical timing traces; busy time alone does not establish
 execution-resource occupancy or work per unit busy time.
+
+### Independent arithmetic and streaming workloads
+
+Matched pulse-off and pulse-on GEMM, bandwidth and vector
+campaigns pass all 30 stages and 738 measured samples across
+18 independent benchmark processes. All manifests identify
+the same clean revision, Release configuration, Windows
+build 26300 and adapter 0. The Vulkan capability reports
+are byte-identical. Each case has one warm-up submission
+and three measured submissions per process, with three
+processes per campaign and no separate warm-up process.
+The off campaigns precede the on campaigns; intervention
+timestamps and an interleaved or final off control are absent.
+
+GPU medians of process medians, in microseconds:
+
+| GEMM (M,N,K) | Off | On | Off/on |
+| --- | ---: | ---: | ---: |
+| 32,32,32 | 2.24 | 2.24 | 1.000 |
+| 64,1024,128 | 8.84 | 6.64 | 1.331 |
+| 128,128,128 | 6.24 | 6.20 | 1.006 |
+| 512,512,512 | 67.84 | 49.44 | 1.372 |
+| 1024,1024,1024 | 456.60 | 279.04 | 1.636 |
+
+The largest GEMM reaches 7.70 nominal FP32 TFLOPS versus
+4.70 unprimed (2MNK convention). Its wall median drops from
+516.20 to 334.80 us. All nine on samples for that case
+(259.28–304.92 us) are faster than all nine off samples
+(445.32–475.08 us). Larger square GEMMs use a different
+tile schedule than the small cases; size and schedule effects
+are not independently isolated by this campaign.
+
+Bandwidth GPU median ratios (off/on); sizes count FP32
+elements per vector, not total resident working set:
+
+| Operation | 65536 | 1048576 | 8388608 | 16776960 |
+| --- | ---: | ---: | ---: | ---: |
+| Copy | 1.143 | 1.084 | 0.972 | 0.903 |
+| Fill | 1.700 | 1.866 | 1.989 | 1.021 |
+| Scale | 1.542 | 1.433 | 1.566 | 1.052 |
+| AXPBY | 1.194 | 1.025 | 1.032 | 0.962 |
+| Fused | 1.140 | 1.007 | 0.939 | 0.942 |
+| Sum | 1.000 | 1.436 | 1.553 | 0.979 |
+| Dot | 1.000 | 1.014 | 0.973 | 0.979 |
+
+At the largest size, nominal copy traffic (one read and
+one write) yields 236.6 GB/s off versus 213.6 GB/s on,
+not an improvement. The largest-size ratios span 0.903–1.052.
+Several smaller fill, scale and sum cases accelerate markedly.
+Fill at 8388608 elements has widely varying samples in
+both conditions. The independent vector suite reproduces
+the AXPBY and dot pattern: large-vector ratios are near
+unity, with 65536-element AXPBY improving by 1.222 times.
+
+Recovery is not spatial-kernel-specific, and a uniform
+increase in external memory bandwidth cannot account for
+the results. On-chip data movement, cache behavior and
+effective arithmetic resources remain candidates. These
+measurements do not isolate cache residency, execution
+occupancy or memory clock. Compare adapter memory telemetry
+and a fixed-traffic arithmetic-intensity sweep; keep the
+workload schedules identical within each comparison.
