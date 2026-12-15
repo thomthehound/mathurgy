@@ -827,3 +827,27 @@ Dense manufactured Walsh-basis SPD systems with exact binary32 coefficients and 
 | 128 | 262144 | 1.92509e-3 / 6.36793e-12 | 1.71213e-3 / 7.04565e-12 |
 
 After six corrections, normwise backward errors were 4.17e-17 to 4.78e-17 across both backends. These are manufactured systems, not a guarantee of refinement convergence for arbitrary SPD inputs. The factor rejection and independently pitched storage contracts also passed.
+
+### Batched eigensystems and lattice dynamics
+
+Real symmetric and complex Hermitian eigensystems of orders 1, 2, 7, 16 and 32, generalized Hermitian-definite compositions and mass-weighted diatomic lattice dynamical matrices passed physical qualification on Radeon 8060S on both APIs. Maximum observed errors:
+
+| Quantity | D3D12 | Vulkan |
+| --- | ---: | ---: |
+| Symmetric relative eigenpair residual | 7.33412e-7 | 6.45864e-7 |
+| Symmetric orthogonality RMS | 8.76619e-7 | 7.12695e-7 |
+| Symmetric clustered projector error | 1.41771e-6 | 1.37342e-6 |
+| Hermitian relative eigenpair residual | 1.95256e-6 | 7.02697e-7 |
+| Hermitian orthogonality RMS | 1.14769e-6 | 9.29615e-7 |
+| Hermitian clustered projector error | 1.63790e-5 | 1.91038e-6 |
+| Generalized scaled residual | 9.87966e-8 | 9.65529e-8 |
+| Generalized metric orthogonality RMS | 1.01759e-6 | 8.44887e-7 |
+| Generalized Cholesky reconstruction | 5.94225e-8 | 5.94225e-8 |
+| Generalized maximum eigenvalue error | 1.04904e-5 | 8.58307e-6 |
+| Lattice maximum assembly error | 7.88486e-8 | 7.88486e-8 |
+| Lattice maximum eigenvalue error | 9.53674e-7 | 9.53674e-7 |
+| Lattice relative eigenpair residual | 1.43222e-7 | 1.43222e-7 |
+| Lattice acoustic projector error | 4.14785e-8 | 4.14785e-8 |
+| Gamma acoustic eigenvalue error | 0 | 0 |
+
+The order-16 clustered Hermitian fixture converged in five sweeps on D3D12 (projector error 1.63790e-5) and six on Vulkan (1.10584e-6). Both satisfy the specified acceptance criteria. The off-diagonal stopping tolerance does not guarantee a fixed clustered-subspace error independently of the spectral separation. The largest tested order converged in six sweeps on both APIs. The unstable one- and three-polarization lattice models retained minimum eigenvalues of -0.921165 and -0.866464 on both APIs, without clipping or acoustic sum-rule correction.

@@ -83,12 +83,14 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 - [x] Qualify compensated binary32 contraction with independently corrected product and accumulation rounding, cancellation and general dyadic reference cases.
 - [x] Compare resident real FP32, blocked FP32, compensated FP32 and native FP64 contraction timings and error against matched exact binary64 references.
 - [x] Qualify mixed-precision SPD refinement using a reused FP32 Cholesky factor and FP64 residual/solution on dense manufactured systems with known condition numbers and rejected factors.
-- [ ] Qualify resident mass-weighted lattice dynamical matrices and Hermitian eigensystems against analytic dispersion, acoustic subspaces and unstable modes.
+- [x] Qualify resident mass-weighted lattice dynamical matrices and Hermitian eigensystems against analytic dispersion, acoustic subspaces and unstable modes.
+- [ ] Qualify explicit residual replacement and continuation of resident batched CG/PCG on nontridiagonal systems with independent convergence counts.
+- [ ] Measure dense factorization and eigensystem compositions across representative orders and populations; qualify installed dense numerical consumers.
 
 - [ ] Batched small/medium dense contractions, factorizations and multiple-RHS solves. Implement QR/orthogonalization and real symmetric/complex Hermitian eigensystems for explicit supported domains; include a generalized Hermitian-definite problem through a composed solve.
 - [ ] Qualify ill-conditioned and nontridiagonal solver fixtures, true residuals, breakdown, residual replacement/refinement and independently converging batches. Do not silently regularize or reduce precision.
 - [x] Establish selected FP64 real and complex operations on capable hardware and a native or representation-based higher-accuracy comparison for a contraction or solver. Distinguish native capability, numerical correctness and speed; retain exact and bounded-error contracts separately.
-- [ ] Measure backward error, forward error where meaningful, orthogonality, clustered eigenspaces and subspace residuals. Compose a lattice dynamical matrix and verify acoustic modes, dispersion and negative eigenvalues without clipping.
+- [x] Measure backward error, forward error where meaningful, orthogonality, clustered eigenspaces and subspace residuals. Compose a lattice dynamical matrix and verify acoustic modes, dispersion and negative eigenvalues without clipping.
 
 ## T5 — Indexed and temporal computation
 
