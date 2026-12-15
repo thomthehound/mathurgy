@@ -26,34 +26,42 @@
 #include <numeric>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace mathurgy::qualification {
+
+template<class Device, class Record, class Verify>
+void foundation_sample(Device& device,std::string_view operation,
+                       unsigned rows,unsigned cols,unsigned inner,unsigned variant,int sample,
+                       Record&& record,Verify&& verify) {
+    using clock = std::chrono::steady_clock;
+    const auto ms = [](auto duration) { return std::chrono::duration<double,std::milli>(duration).count(); };
+    const auto start=clock::now();
+    device.begin(true);
+    record();
+    const auto recorded=clock::now();
+    device.submit();
+    const auto completed=clock::now();
+    const double gpu_ms=device.elapsed_ms(), record_ms=ms(recorded-start),
+                 submit_ms=ms(completed-recorded), wall_ms=ms(completed-start);
+    if (!(gpu_ms>0 && record_ms>=0 && submit_ms>0 && wall_ms>0) ||
+        !std::isfinite(gpu_ms) || !std::isfinite(wall_ms))
+        throw std::runtime_error("invalid foundation benchmark timestamp");
+    const unsigned iterations=verify();
+    if (sample>=0)
+        std::cout << operation << ',' << rows << ',' << cols << ',' << inner << ',' << variant
+                  << ',' << sample << ',' << gpu_ms << ',' << record_ms << ','
+                  << submit_ms << ',' << wall_ms << ',' << iterations << '\n';
+}
 
 template<class Device, class Prepare, class Record, class Verify>
 void foundation_samples(Device& device, std::string_view operation,
                         unsigned rows, unsigned cols, unsigned inner, unsigned variant,
                         Prepare prepare, Record record, Verify verify) {
-    using clock = std::chrono::steady_clock;
-    const auto ms = [](auto duration) { return std::chrono::duration<double,std::milli>(duration).count(); };
-    for (unsigned sample=0; sample<4; ++sample) {
+    for (int sample=-1; sample<3; ++sample) {
         prepare();
-        const auto start=clock::now();
-        device.begin(true);
-        record();
-        const auto recorded=clock::now();
-        device.submit();
-        const auto completed=clock::now();
-        const double gpu_ms=device.elapsed_ms(), record_ms=ms(recorded-start),
-                     submit_ms=ms(completed-recorded), wall_ms=ms(completed-start);
-        if (!(gpu_ms>0 && record_ms>=0 && submit_ms>0 && wall_ms>0) ||
-            !std::isfinite(gpu_ms) || !std::isfinite(wall_ms))
-            throw std::runtime_error("invalid foundation benchmark timestamp");
-        const unsigned iterations=verify();
-        if (sample)
-            std::cout << operation << ',' << rows << ',' << cols << ',' << inner << ',' << variant
-                      << ',' << sample-1 << ',' << gpu_ms << ',' << record_ms << ','
-                      << submit_ms << ',' << wall_ms << ',' << iterations << '\n';
+        foundation_sample(device,operation,rows,cols,inner,variant,sample,record,verify);
     }
 }
 
@@ -695,7 +703,9 @@ void benchmark_periodic_poisson(Device& device,const std::filesystem::path& shad
 // Match output semantics across boundary and quantization schedules.
 // Resident coefficient/input preparation and allocation are outside timing.
 template<class Device>
-void benchmark_spatial(Device& device,const std::filesystem::path& shaders,bool regime=false) {
+void benchmark_spatial(Device& device,const std::filesystem::path& shaders,std::string_view study) {
+    const bool regime=study!="spatial";
+    const bool transition=study=="spatial-transition-direct" || study=="spatial-transition-tiled";
     using gpu::memory;
     using enum field_boundary;
     auto direct=device.create_pipeline(gpu::kernel::spatial_contract,shaders);
@@ -783,6 +793,49 @@ void benchmark_spatial(Device& device,const std::filesystem::path& shaders,bool 
                     const auto pre_dst=gpu::field(preceding.view(),a);
                     auto readback=gpu::allocate<float>(device,a.span_size(),memory::readback);
                     std::vector<float> actual(expected.size());
+                    if (transition) {
+                        constexpr std::array depths{0u,1u,8u,32u,32u,32u,32u,32u,
+                                                    32u,32u,32u,32u,32u,0u,0u,0u};
+                        constexpr std::array idle_seconds{1u,5u,15u};
+                        constexpr auto idle_start=depths.size()-idle_seconds.size();
+                        const bool tiled_prelude=study=="spatial-transition-tiled";
+                        const auto verify_output=[&](auto& storage) {
+                            device.begin(); gpu::copy(device,storage.view(),readback.view());
+                            device.submit(); readback.read(actual);
+                            if (actual!=expected)
+                                throw std::runtime_error("spatial transition reference mismatch");
+                        };
+                        std::this_thread::sleep_for(std::chrono::seconds(5));
+                        for (unsigned phase=0;phase<depths.size();++phase) {
+                            const unsigned depth=depths[phase];
+                            if (phase>=idle_start)
+                                std::this_thread::sleep_for(std::chrono::seconds(idle_seconds[phase-idle_start]));
+                            for (int sample=0;sample<3;++sample) {
+                                device.begin();
+                                gpu::fill32(device,fill,out.view(),-12345.f);
+                                if (depth) gpu::fill32(device,fill,preceding.view(),-12345.f);
+                                device.submit();
+                                if (depth)
+                                    foundation_sample(device,tiled_prelude?"spatial_transition_tiled":
+                                        "spatial_transition_direct",ny,nx,depth,phase,sample,[&] {
+                                            for (unsigned i=0;i<depth;++i) {
+                                                if (tiled_prelude)
+                                                    gpu::spatial_contract_tiled(device,tiled,src,wf.matrix(wl),pre_dst,window);
+                                                else
+                                                    gpu::spatial_contract(device,direct,src,wf.matrix(wl),pre_dst,window);
+                                            }
+                                        },[]{return 0u;});
+                                foundation_sample(device,"spatial_transition_probe",ny,nx,channels,phase,sample,[&] {
+                                    gpu::spatial_contract(device,direct,src,wf.matrix(wl),dst,window);
+                                },[&] {
+                                    verify_output(out);
+                                    if (depth) verify_output(preceding);
+                                    return 0u;
+                                });
+                            }
+                        }
+                        return;
+                    }
                     for (unsigned order=0;order<2;++order)
                         for (unsigned index=0;index<3;++index) {
                             const unsigned predecessor=order?2-index:index;
@@ -2152,7 +2205,7 @@ void benchmark_foundation_suite(Device& device, const std::filesystem::path& sha
 }
 template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,34> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "nonlinear",
+    constexpr std::array<std::string_view,36> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "nonlinear",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
         "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
@@ -2171,8 +2224,9 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         benchmark_field_poisson(device,shaders);
     } else if (suite == "block-sparse") {
         benchmark_block_sparse(device,shaders);
-    } else if (suite == "spatial" || suite == "spatial-regime") {
-        benchmark_spatial(device,shaders,suite=="spatial-regime");
+    } else if (suite == "spatial" || suite == "spatial-regime" ||
+               suite == "spatial-transition-direct" || suite == "spatial-transition-tiled") {
+        benchmark_spatial(device,shaders,suite);
     } else if (suite == "periodic-pairs" || suite == "periodic-full-schedules") {
         benchmark_periodic_pairs(device,shaders,suite == "periodic-full-schedules");
     } else if (suite == "attention") {

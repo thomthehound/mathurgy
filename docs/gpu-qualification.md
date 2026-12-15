@@ -964,3 +964,35 @@ process in each of three campaigns transitions from the fast to
 the slow regime near the first tiled prelude, including after a
 system reboot. The recorded warm-up timings are diagnostic data,
 not part of the measured aggregate.
+
+### Within-process spatial transition controls
+
+The spatial-transition-direct and spatial-transition-tiled suites
+use the same isolated spatial fixture, target pipeline and target
+destination as the spatial-regime suite. Separate processes use
+one prelude kernel exclusively. After five seconds of idle time,
+three individual target probes establish the observed baseline.
+The next phases interleave each timed prelude with one timed
+conventional target dispatch. The prelude depth is 1 at phase 1,
+8 at phase 2, and 32 at phases 3 through 12. Each phase records
+three prelude/probe pairs; 987 prelude dispatches are recorded in
+total. Destination seeding precedes the prelude; no copy, fill,
+other dispatch, or pipeline creation intervenes between it and
+the target. Both outputs are independently checked against the
+exact reference after each pair. Phases 13, 14 and 15 each record
+three probes without preludes, after respectively 1, 5 and 15
+seconds of idle time. Idle intervals are prescribed controls,
+not a guarantee of a cold or recovered device state.
+
+CSV rows/cols describe the spatial geometry (192/256); inner
+is 16 channels for spatial_transition_probe and the number of
+dispatches for spatial_transition_direct or spatial_transition_tiled.
+Variant is the chronological phase (0 through 15); sample is
+0 through 2. All timed preludes and probes are recorded, including the first;
+no per-case warm-up is discarded. The prelude interval measures
+the whole prelude batch. Raw CSV row order retains the actual
+interleaved execution sequence; aggregate medians alone are
+insufficient to identify transitions. Run without a preceding
+warm-up process for the initial comparison. If a process begins
+in the slow regime, it cannot independently establish the
+fast-to-slow trigger.

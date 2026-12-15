@@ -196,6 +196,17 @@ PERIODIC_PAIR_CASES = {
 }
 
 SPATIAL_REGIME_CASES = {("spatial_regime", 192, 256, 16, variant) for variant in range(12)}
+SPATIAL_TRANSITION_DEPTHS = (0, 1, 8, *(32 for _ in range(10)), 0, 0, 0)
+SPATIAL_TRANSITION_CASES = {
+    "spatial-transition-" + kind: {
+        ("spatial_transition_probe", 192, 256, 16, phase)
+        for phase in range(len(SPATIAL_TRANSITION_DEPTHS))
+    } | {
+        ("spatial_transition_" + kind, 192, 256, depth, phase)
+        for phase, depth in enumerate(SPATIAL_TRANSITION_DEPTHS) if depth
+    }
+    for kind in ("direct", "tiled")
+}
 
 NONLINEAR_CASES = {
     ("boys_moments", n, order+1, 1, representation)
@@ -410,7 +421,13 @@ FOUNDATION_SUITES["campaign"] = set.union(*(FOUNDATION_SUITES[suite] for suite i
 FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in COMPLETION_CASES.items()})
 
 
+FOUNDATION_SUITES.update({suite: {case[0] for case in cases}
+                          for suite, cases in SPATIAL_TRANSITION_CASES.items()})
+
+
 def foundation_cases(suite):
+    if suite in SPATIAL_TRANSITION_CASES:
+        return SPATIAL_TRANSITION_CASES[suite]
     if suite in COMPLETION_CASES:
         return COMPLETION_CASES[suite]
     cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES | ND_FOURIER_CASES | POISSON_CASES | FIELD_POISSON_CASES | BLOCK_SPARSE_CASES | SPATIAL_CASES | PRECISION_CASES | DENSE_SOLVER_CASES | PERIODIC_PAIR_CASES | PERIODIC_FULL_CASES | ATTENTION_CASES | NONLINEAR_CASES | SPATIAL_REGIME_CASES
@@ -940,7 +957,8 @@ def main():
                 "host": platform.platform(), "build_directory": str(build), "configuration": "Release",
                 "adapter": args.adapter, "backend": args.backend, "experiment": args.experiment, "runs": args.runs,
                 "warmup_processes_per_run": int(not args.no_run_warmup),
-                "warmup_submissions_per_case": 1, "measured_submissions_per_case": SAMPLES,
+                "warmup_submissions_per_case": 0 if foundation and args.suite in SPATIAL_TRANSITION_CASES else 1,
+                "measured_submissions_per_case": SAMPLES,
                 "stages": [], "complete": False, "performance_trace": args.trace}
     if foundation:
         manifest["suite"] = args.suite

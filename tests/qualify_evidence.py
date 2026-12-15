@@ -459,3 +459,16 @@ with TemporaryDirectory() as tmp:
             raise AssertionError("incorrect trace failure diagnosis")
         if exit_code and "counter failure" not in (root / trace["stderr"]).read_text(encoding="utf-8"):
             raise AssertionError("missing collector error output")
+
+# Both transition sequences use the same phase and probe matrix;
+# only the prelude kernel differs. Every sample is retained.
+direct_transition=foundation_cases("spatial-transition-direct")
+tiled_transition=foundation_cases("spatial-transition-tiled")
+probes={("spatial_transition_probe",192,256,16,phase) for phase in range(16)}
+for kind,cases in (("direct",direct_transition),("tiled",tiled_transition)):
+    expected=probes | {("spatial_transition_"+kind,192,256,depth,phase)
+                       for phase,depth in [(1,1),(2,8),*((p,32) for p in range(3,13))]}
+    if cases!=expected or cases & foundation_cases("spatial"):
+        raise AssertionError("spatial transition benchmark matrix mismatch")
+if (direct_transition & tiled_transition) != probes:
+    raise AssertionError("spatial transition probe controls differ")
