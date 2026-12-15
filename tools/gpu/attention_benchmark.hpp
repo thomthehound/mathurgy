@@ -10,6 +10,8 @@ void benchmark_attention(Device& device,const std::filesystem::path& shaders) {
     auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
     auto softmax=device.create_pipeline(gpu::kernel::masked_softmax_fp32,shaders);
     auto tiled=device.create_pipeline(gpu::kernel::attention_tiled,shaders);
+    auto evaluate=device.create_pipeline(gpu::kernel::attention_partials,shaders);
+    auto merge=device.create_pipeline(gpu::kernel::attention_merge,shaders);
     auto gemm=gpu::make_gemm_pipelines(device,shaders,fill);
     for (auto [rows,cols,width,channels]:{
             std::array{1u,4096u,64u,64u},std::array{64u,1024u,64u,64u},
@@ -62,20 +64,24 @@ void benchmark_attention(Device& device,const std::filesystem::path& shaders) {
                 }
             }
             auto dm=foundation_upload(device,intervals);
-            for (bool fused:{false,true}) {
-                auto probabilities=gpu::allocate<float>(device,fused?0:pl.span_size(),memory::device);
-                foundation_samples(device,fused?"attention_tiled":"attention_materialized",
+            const auto partial_layout=gpu::attention_partial_layout(rows,cols,channels);
+            for (unsigned schedule=0;schedule<3;++schedule) {
+                auto probabilities=gpu::allocate<float>(device,schedule==0?pl.span_size():0,memory::device);
+                auto partials=gpu::allocate<float>(device,schedule==2?partial_layout.span_size():0,memory::device);
+                foundation_samples(device,schedule==0?"attention_materialized":schedule==1?"attention_tiled":"attention_split",
                     rows,cols,width,4*channels+mask,[&] {
                         device.begin();
                         gpu::fill32(device,fill,output.view(),guard);
                         device.submit();
                     },[&] {
-                        if (fused)
-                            gpu::attention_tiled(device,tiled,fill,scale,dq.matrix(ql),dk.matrix(kl),
-                                dv.matrix(vl),dm.view(),output.matrix(ol));
-                        else
+                        if (schedule==0)
                             gpu::attention_materialized(device,gemm,softmax,scale,dq.matrix(ql),dk.matrix(kl),
                                 dv.matrix(vl),dm.view(),probabilities.matrix(pl),output.matrix(ol));
+                        else if (schedule==1)
+                            gpu::attention_tiled(device,tiled,fill,scale,dq.matrix(ql),dk.matrix(kl),
+                                dv.matrix(vl),dm.view(),output.matrix(ol));
+                        else gpu::attention_split(device,evaluate,merge,fill,scale,dq.matrix(ql),dk.matrix(kl),
+                                dv.matrix(vl),dm.view(),partials.matrix(partial_layout),output.matrix(ol));
                     },[&] {
                         device.begin(); gpu::copy(device,output.view(),read.view()); device.submit();
                         read.read(actual);

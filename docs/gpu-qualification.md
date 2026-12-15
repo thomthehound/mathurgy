@@ -648,3 +648,20 @@ interval. Materialized execution requires 4*rows*cols additional
 logical bytes; tiled execution allocates no such workspace. Probabilities
 are not independently consumed in this experiment. No peak native
 allocation or physical transfer-volume measurement is implied.
+
+Split-key attention divides each selected interval into independent
+256-key partitions, reusing the tiled evaluation kernel. The caller
+provides a pitched query-major partial matrix with
+rows = queries*ceil(keys/256) and cols = value_width+2, obtained from
+attention_partial_layout. Each active row stores its normalized value
+vector, maximum logit and shifted denominator. Unused partitions
+remain untouched and are not consumed. The merge computes a common
+maximum and normalized weights for active partitions; empty intervals
+produce zero output. No score matrix is produced. The two dispatches
+have a fixed capacity grid; actual work follows interval lengths.
+At most 256 partitions per query are supported by the existing key
+extent. The benchmark adds this third schedule, for 54 cases per API.
+Compact partial storage is 4*queries*ceil(keys/256)*(value_width+2)
+bytes; it can exceed the score matrix for small key populations or
+large value widths. Allocation and validation timing boundaries
+remain unchanged.

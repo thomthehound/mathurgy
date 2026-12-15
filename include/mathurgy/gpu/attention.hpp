@@ -78,4 +78,48 @@ void attention_tiled(Device& device,Pipeline& pipeline,Pipeline& fill,float scal
             std::bit_cast<std::uint32_t>(scale),0});
 }
 
+// Each partial stores a normalized value vector, maximum and shifted
+// denominator for at most 256 selected keys. Rows are query-major.
+// Unused partitions are not written or consumed.
+inline constexpr row_major_layout attention_partial_layout(std::uint32_t queries,
+    std::uint32_t keys,std::uint32_t channels) {
+    if (queries>65535 || keys>65535 || !channels || channels>65535)
+        throw std::invalid_argument("invalid attention partial extent");
+    return {std::size_t(queries)*((keys+255)/256),std::size_t(channels)+2};
+}
+
+template<class Device,class Pipeline,class Buffer>
+void attention_split(Device& device,Pipeline& evaluate,Pipeline& merge,Pipeline& fill,float scale,
+                     matrix_view<float,Buffer> queries,matrix_view<float,Buffer> keys,
+                     matrix_view<float,Buffer> values,buffer_view<std::uint32_t,Buffer> intervals,
+                     matrix_view<float,Buffer> partials,matrix_view<float,Buffer> output) {
+    detail::validate_attention(scale,queries,keys,values,intervals,output);
+    const auto q=queries.layout(), k=keys.layout(), v=values.layout(),
+               p=partials.layout(), o=output.layout();
+    const auto partitions=static_cast<std::uint32_t>((k.rows+255)/256);
+    const auto required=attention_partial_layout(static_cast<std::uint32_t>(q.rows),
+        static_cast<std::uint32_t>(k.rows),static_cast<std::uint32_t>(v.cols));
+    if (p.rows!=required.rows || p.cols!=required.cols)
+        throw std::invalid_argument("invalid attention partial layout");
+    validate_matrix_indexing(partials);
+    if (!q.rows) return;
+    if (!k.rows) {
+        fill32(device,fill,output,0.f);
+        return;
+    }
+    const auto rows=static_cast<std::uint32_t>(q.rows);
+    const auto channels=static_cast<std::uint32_t>(v.cols);
+    const buffer_range<Buffer> reads[]{queries.bytes(),keys.bytes(),values.bytes(),intervals.bytes()},
+        writes[]{partials.bytes()};
+    device.dispatch(evaluate,{rows,(channels+127)/128,partitions},reads,writes,
+        {static_cast<std::uint32_t>(q.cols),channels,static_cast<std::uint32_t>(q.row_stride),
+         static_cast<std::uint32_t>(k.row_stride),static_cast<std::uint32_t>(v.row_stride),
+         static_cast<std::uint32_t>(p.row_stride),std::bit_cast<std::uint32_t>(scale),partitions});
+    const buffer_range<Buffer> merge_reads[]{partials.bytes(),intervals.bytes()},
+        merge_writes[]{output.bytes()};
+    device.dispatch(merge,{rows,(channels+127)/128},merge_reads,merge_writes,
+        {channels,partitions,static_cast<std::uint32_t>(p.row_stride),
+         static_cast<std::uint32_t>(o.row_stride)});
+}
+
 }

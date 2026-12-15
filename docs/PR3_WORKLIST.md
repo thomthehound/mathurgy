@@ -118,7 +118,8 @@ Temporary execution worklist. Complete each tranche with numerical, consumer and
 
 - [x] Qualify materialized FP32 attention with stable interval-masked softmax, pitched operands, empty rows and independent probability/output references.
 - [x] Qualify bounded-memory tiled attention with online normalization, independent output pitches and cross-tile extrema.
-- [ ] Measure materialized and tiled attention under matched full, causal and windowed masks, rectangular populations and multiple value-channel tiles.
+- [x] Measure materialized and tiled attention under matched full, causal and windowed masks, rectangular populations and multiple value-channel tiles.
+- [ ] Qualify and measure split-key attention with bounded partial state and stable cross-partition normalization, against both retained controls.
 
 - [ ] Stable masked attention, positional rotations, normalization and gated contractions with explicit accumulation, empty-row and mask semantics. Compare tiled/fused execution against a separately materialized reference; avoid compulsory quadratic intermediate storage.
 - [ ] Analytic derivative and Jacobian-action composition, resident nonlinear least-squares/optimization step and representative special-function recurrence with specified range and accuracy. Keep solver policies above primitive arithmetic; general automatic differentiation lowering belongs to later compiler work.

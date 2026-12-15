@@ -1041,3 +1041,54 @@ type 3 (host-visible, coherent, cached, not device-local); D3D12
 reports readback and write-back respectively. This establishes
 placement for the corrective run only. It is not a replacement
 five-process timing campaign.
+
+### Mask density and resident attention schedules
+
+The initial materialized/tiled campaign passed all 23 stages, with
+1080 measured and 1080 warm-up samples across 36 configurations per
+API. All error logs are empty; independently recomputed GPU medians
+match the summaries. Median max/min process-median GPU ratios are
+1.0072/1.0088 (D3D12/Vulkan), maxima 1.187/1.049.
+GPU intervals in microseconds, materialized / tiled:
+
+| Queries x keys | Mask | D3D12 | Vulkan |
+| --- | --- | ---: | ---: |
+| 1 x 4096 | Full | 155.24 / 842.24 | 174.16 / 744.32 |
+| 1 x 4096 | Causal | 155.80 / 842.08 | 173.96 / 730.08 |
+| 1 x 4096 | Window | 149.48 / 14.36 | 167.80 / 12.56 |
+| 64 x 1024 | Full | 45.96 / 210.52 | 53.20 / 193.52 |
+| 64 x 1024 | Causal | 46.00 / 210.52 | 53.28 / 193.36 |
+| 64 x 1024 | Window | 44.16 / 12.68 | 51.56 / 11.60 |
+| 256 x 1024 | Full | 56.20 / 213.00 | 68.28 / 216.24 |
+| 256 x 1024 | Causal | 56.12 / 211.92 | 68.20 / 211.88 |
+| 256 x 1024 | Window | 54.32 / 13.00 | 66.00 / 13.84 |
+| 257 x 513 | Full | 31.84 / 101.48 | 41.60 / 153.56 |
+| 257 x 513 | Causal | 31.88 / 100.28 | 40.76 / 129.84 |
+| 257 x 513 | Window | 30.16 / 13.04 | 39.64 / 18.28 |
+| 512 x 512 | Full | 36.68 / 114.28 | 47.20 / 184.44 |
+| 512 x 512 | Causal | 35.72 / 107.88 | 46.36 / 111.48 |
+| 512 x 512 | Window | 34.80 / 21.68 | 45.52 / 25.20 |
+| 1024 x 1024 | Full | 116.32 / 393.00 | 144.28 / 700.92 |
+| 1024 x 1024 | Causal | 101.28 / 237.64 | 135.60 / 321.92 |
+| 1024 x 1024 | Window | 95.52 / 35.52 | 130.88 / 44.44 |
+
+All full and causal configurations favor materialization; every
+window configuration favors tiling, also for complete submission
+time. At 1 x 4096 the causal interval is identical to full;
+the full-to-window tiled GPU improvement is 58.7x/59.3x.
+The window contains 1/64 of the keys, and the materialized
+contractions still cover the full shape. For 1024 x 1024, full
+tiled execution avoids 4 MiB of logical scratch but takes
+3.38x/4.86x longer on the GPU. Single-query full tiled execution
+has one workgroup and 128 sequential 32-key tiles; the observed
+performance is consistent with limited parallelism and repeated
+local synchronization, not an isolated measurement of either cost.
+
+The next controlled alternative splits the key axis with explicit
+partial state. At 1 x 4096 and width 64 the scratch is 4224 bytes
+rather than 16384; at 1024 x 1024 it is 1081344 bytes rather
+than 4194304. The unsplit tiled control has no global scratch.
+Retain mask density, realized interval lengths, output-channel
+partitioning, partial state and available query parallelism as
+independent scheduling inputs. No universal crossover threshold
+is established.

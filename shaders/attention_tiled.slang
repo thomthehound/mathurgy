@@ -8,7 +8,7 @@
     uint width, channels, query_pitch, key_pitch;
     uint value_pitch, output_pitch;
     float scale;
-    uint padding;
+    uint partitions;
 };
 
 groupshared float partial[128], weights[32];
@@ -19,6 +19,11 @@ void main(uint3 group : SV_GroupID,uint lane : SV_GroupIndex)
 {
     uint row=group.x, channel=group.y*128+lane;
     uint first=intervals[2*row], last=intervals[2*row+1];
+#ifdef MATHURGY_ATTENTION_PARTIALS
+    first+=group.z*256;
+    if (first>=last) return;
+    last=min(last,first+256);
+#endif
     float peak=asfloat(0xff7fffffu), total=0.0f, result=0.0f;
     for (uint base=first;base<last;base+=32)
     {
@@ -70,5 +75,15 @@ void main(uint3 group : SV_GroupID,uint lane : SV_GroupIndex)
         }
         GroupMemoryBarrierWithGroupSync();
     }
+#ifdef MATHURGY_ATTENTION_PARTIALS
+    uint dst=(row*partitions+group.z)*output_pitch;
+    if (channel<channels) output_values[dst+channel]=result;
+    if (group.y==0 && lane==0)
+    {
+        output_values[dst+channels]=peak;
+        output_values[dst+channels+1]=total;
+    }
+#else
     if (channel<channels) output_values[row*output_pitch+channel]=result;
+#endif
 }

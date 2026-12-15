@@ -201,7 +201,7 @@ ATTENTION_CASES = {
                                         (256, 1024, 64, 64), (512, 512, 64, 64),
                                         (1024, 1024, 64, 64), (257, 513, 33, 131))
     for mask in range(3)
-    for op in ("attention_materialized", "attention_tiled")
+    for op in ("attention_materialized", "attention_tiled", "attention_split")
 }
 
 

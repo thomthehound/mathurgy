@@ -17,6 +17,8 @@ void qualify_attention(Device& device,const std::filesystem::path& shaders) {
     auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
     auto softmax=device.create_pipeline(gpu::kernel::masked_softmax_fp32,shaders);
     auto tiled=device.create_pipeline(gpu::kernel::attention_tiled,shaders);
+    auto evaluate=device.create_pipeline(gpu::kernel::attention_partials,shaders);
+    auto merge=device.create_pipeline(gpu::kernel::attention_merge,shaders);
     auto gemm=gpu::make_gemm_pipelines(device,shaders,fill);
     const auto start=std::max<std::size_t>(1,device.storage_alignment()/sizeof(float));
     const auto upload=[&](const auto& data) {
@@ -142,6 +144,42 @@ void qualify_attention(Device& device,const std::filesystem::path& shaders) {
                         throw std::runtime_error("tiled attention empty row mismatch");
         std::cout << "Tiled attention: " << rows << " queries, " << cols << " keys, width "
                   << width << ", values " << channels << ", output error " << te << '\n';
+
+        const auto compact=gpu::attention_partial_layout(rows,cols,channels);
+        const row_major_layout partial_layout{compact.rows,compact.cols,compact.cols+5};
+        const auto partial_seed=seed(partial_layout);
+        auto partials=upload(partial_seed);
+        auto partial_read=gpu::allocate<float>(device,partial_seed.size(),memory::readback);
+        auto split_output=upload(o);
+        device.begin();
+        gpu::attention_split(device,evaluate,merge,fill,scale,dq.matrix(ql,start),dk.matrix(kl,start),
+            dv.matrix(vl,start),dm.view(start,2*rows),partials.matrix(partial_layout,start),
+            split_output.matrix(ol,start));
+        gpu::copy(device,split_output.view(),ro.view());
+        gpu::copy(device,partials.view(),partial_read.view());
+        device.submit();
+        ro.read(actual_o);
+        const double se=verify(actual_o,o,ol,reference_o,3e-5);
+        std::vector<float> observed(partial_seed.size()); partial_read.read(observed);
+        auto expected_guard=partial_seed;
+        const unsigned partitions=(cols+255)/256;
+        for (unsigned i=0;i<rows;++i) {
+            const unsigned count=(mask[start+2*i+1]-mask[start+2*i]+255)/256;
+            if (!count)
+                for (unsigned c=0;c<channels;++c)
+                    if (actual_o[start+i*ol.row_stride+c]!=0.f)
+                        throw std::runtime_error("split attention empty row mismatch");
+            for (unsigned j=0;j<count;++j) {
+                const auto base=start+(i*partitions+j)*partial_layout.row_stride;
+                if (!(std::isfinite(observed[base+channels]) &&
+                      observed[base+channels+1]>=1.f && observed[base+channels+1]<=256.0001f))
+                    throw std::runtime_error("split attention normalization state mismatch");
+                for (unsigned c=0;c<partial_layout.cols;++c) expected_guard[base+c]=observed[base+c];
+            }
+        }
+        if (observed!=expected_guard) throw std::runtime_error("split attention partial guard mismatch");
+        std::cout << "Split attention: " << rows << " queries, " << cols << " keys, width "
+                  << width << ", values " << channels << ", output error " << se << '\n';
     }
 }
 
