@@ -146,6 +146,17 @@ assuming the measured threshold is a portable invariant.
 Clock-policy controls are diagnostic, not normal runtime
 requirements.
 
+The [peak-policy reversal](gpu-foundation.md#peak-policy-and-cross-api-reversal)
+eliminates the idle-dependent slow population on both APIs,
+including an independent D3D12 process while a non-submitting
+Vulkan device holds the clock policy. The slow population
+returns after release. Clock policy can be a shared adapter
+condition rather than a backend-local property. Preserve
+default and controlled-clock profiles separately; do not
+assume a peak calibration predicts normal execution.
+The exact internal clock domain and sustained thermal and
+power costs remain unqualified.
+
 ## Platform survey and empirical calibration
 
 A platform survey and benchmark tool supplies a persistent local

@@ -2990,3 +2990,49 @@ cross-API test without Vulkan submissions. Peak is a
 diagnostic clock/power policy, not a production requirement;
 restoration and a matched ordinary D3D12 measurement are
 required before evaluating the cross-API effect.
+
+#### Peak policy and cross-API reversal
+
+The three Release campaigns on 2026-12-15 pass all 42
+stages, with 864 measured submissions, 864 matching
+warm-up process submissions and 2304 host timing rows
+including in-process warm-ups. All 1152 intermediate
+traces reconstruct their endpoint; the raw measured
+totals and 576 per-process summary rows agree.
+
+Median native GPU intervals (us), 72 measured samples
+per gap and condition:
+
+| Gap (ms) | VK peak | DX with VK peak holder | DX restored default |
+| ---: | ---: | ---: | ---: |
+| 1 | 19.06 | 10.08 | 11.08 |
+| 2 | 19.04 | 10.12 | 11.20 |
+| 3 | 18.94 | 10.08 | 42.88 |
+| 8 | 18.98 | 10.34 | 43.10 |
+
+No peak-policy submission exceeds the established slow
+threshold of 40 us (VK) or 30 us (DX), including the
+independent D3D12 process with a non-submitting Vulkan
+holder. All 288 measured traced tails under peak policy
+are 0.24–0.28 us. With default restored, D3D12 has
+67/72 and 69/72 slow samples at 3 and 8 ms respectively,
+and none at 1 or 2 ms. Its traced tails again occupy
+0.24–0.28 and 1.16–1.20 us. At 8 ms the D3D12
+median wall interval changes from 144.10 us under peak
+to 227.15 us under restored default. Vulkan peak median
+wall intervals at 1/2/3/8 ms are 101.05/99.10/111.35/151.30
+us: eliminating the native slow regime does not eliminate
+all host-side timing variation.
+
+The Vulkan peak and restoration calls succeed in all
+12 measured and warm-up processes, reporting engine and
+memory ratios of 1/1 and then approximately 0.206897/0.5.
+The separate holder reports the same ratios. The controlled
+policy change removes the native slow regime and release
+restores it in the independent backend. This establishes
+shared clock-policy influence on the observed execution
+costs, not the exact internal clock domain or transition
+mechanism. Preserve default-policy and controlled-peak
+measurements as separate calibration conditions. Peak
+policy is not a normal execution prerequisite; its
+power, thermal and sustained-load costs are not qualified.
