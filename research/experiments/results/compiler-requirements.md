@@ -67,6 +67,22 @@ The [corrected independent controls](gpu-foundation.md#dedicated-compute-queue-p
 | Parallel destination-owned pair traversal wins every scalar comparison; the corrected full/causal attention schedules still depend strongly on query population. Direct overlap-stream publication does not reliably beat staging. | Model execution parallelism, recomputation, ownership, materialization, placement and delivery jointly. Independent outputs and mergeable partial state can admit additional schedules without changing storage contracts. |
 | [Open timing investigations](gpu-foundation.md#open-execution-timing-investigations-after-queue-correction): FFT, radix and eigensystem cases retain extreme timing spreads; one FP32 contraction shows nearly identical separated fast/slow bands on both APIs. Single-query split attention has a 9.43x GPU interval disparity but opposite synchronous wall ranking. | Preserve measured intervals, their boundaries, chronological samples, distributions and uncertainty independently of numerical plans. Separate GPU timestamps from resident repeated-work throughput, host recording, submission, completion and delivery. Do not infer a stable cost from a median that mixes execution regimes, attribute the discrepancy to a clock or API without controls, or encode an unresolved outlier as a selection threshold. |
 
+The [exact arithmetic recalibration](gpu-arithmetic.md#dedicated-compute-queue-recalibration)
+confirms that native INT64 is the fastest tested exact
+53-bit significand method across the measured shapes on both
+APIs, with shape-dependent blocking at 24 bits. Cooperative
+matrix execution accelerates byte decomposition and CRT,
+but does not now materially change general-compute native
+INT64 timings. Separate available capabilities, enabled
+device features, selected execution resources and numerical
+representation. Model encoding, reconstruction, accumulation
+bounds, scratch and reuse over a region, rather than choose
+by contraction count. Exact significand results are not
+general floating-point matrix results. Preserve exact
+accumulation and final rounding as independent contracts.
+The persistent limb32 timing modes remain an open cost
+calibration problem, not a representation legality constraint.
+
 ## Initial lowering scope
 
 Select a bounded, already qualified composition with multiple legitimate
