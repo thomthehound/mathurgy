@@ -7,10 +7,13 @@
 #include <mathurgy/gpu/complex.hpp>
 #include <mathurgy/gpu/spectral.hpp>
 #include <cmath>
+#include <complex>
 #include <mathurgy/gpu/significand_gemm.hpp>
 #include <mathurgy/gpu/storage.hpp>
 #include <mathurgy/gpu/conjugate_gradient.hpp>
 #include <mathurgy/gpu/direct_solve.hpp>
+#include <mathurgy/gpu/qr.hpp>
+#include <mathurgy/gpu/hermitian_metric.hpp>
 #include <mathurgy/gpu/reduction.hpp>
 #include <mathurgy/gpu/sliced_csr.hpp>
 #include <mathurgy/gpu/block_csr.hpp>
@@ -464,6 +467,78 @@ int main(int argc, char** argv) {
             observed_solution!=expected_solution)
             throw std::runtime_error("installed GPU direct solve mismatch");
         std::cout << "Installed GPU consumer: exact resident Cholesky and triangular solves passed\n";
+
+        {
+            const std::array<float,8> a{2,1,1,2,2,1,1,2};
+            const std::array<float,4> b{6,4,4,4}; // A*[2,1] + [1,0,-1,0]
+            auto ha=upload(a),hb=upload(b);
+            auto da=gpu::allocate<float>(device,a.size(),memory::device);
+            auto db=gpu::allocate<float>(device,b.size(),memory::device);
+            auto tau=gpu::allocate<float>(device,2,memory::device);
+            auto status=gpu::allocate<std::uint32_t>(device,1,memory::device);
+            auto rb=gpu::allocate<float>(device,b.size(),memory::readback);
+            auto rs=gpu::allocate<std::uint32_t>(device,1,memory::readback);
+            auto qr=device.create_pipeline(gpu::kernel::qr_factor,argv[1]);
+            auto validate=device.create_pipeline(gpu::kernel::qr_validate,argv[1]);
+            auto solve=device.create_pipeline(gpu::kernel::qr_least_squares,argv[1]);
+            device.begin();
+            gpu::copy(device,ha.view(),da.view()); gpu::copy(device,hb.view(),db.view());
+            gpu::qr_factor(device,qr,da.matrix({4,2}),tau.matrix({1,2}));
+            gpu::qr_least_squares(device,validate,solve,da.matrix({4,2}),tau.matrix({1,2}),
+                db.matrix({4,1}),status.view(),1e-5f);
+            gpu::copy(device,db.view(),rb.view()); gpu::copy(device,status.view(),rs.view());
+            device.submit();
+            std::array<float,4> x{}; std::array<std::uint32_t,1> code{};
+            rb.read(x); rs.read(code);
+            if (code[0]!=gpu::no_invalid_pivot ||
+                !(std::abs(x[0]-2.f)<=1e-5f && std::abs(x[1]-1.f)<=1e-5f &&
+                  std::abs(x[2]*x[2]+x[3]*x[3]-2.f)<=1e-5f))
+                throw std::runtime_error("installed QR least squares mismatch");
+        }
+        {
+            // S = diag(1,4); S^-1/2 H S^-1/2 = [2,-i;i,2].
+            const std::array<complex32,4> h{{{2,0},{0,0},{0,2},{8,0}}},
+                s{{{1,0},{0,0},{0,0},{4,0}}};
+            auto hh=upload(h),hs=upload(s);
+            auto a=gpu::allocate<complex32>(device,4,memory::device);
+            auto metric=gpu::allocate<complex32>(device,4,memory::device);
+            auto l=gpu::allocate<complex32>(device,4,memory::device);
+            auto reduced=gpu::allocate<complex32>(device,4,memory::device);
+            auto v=gpu::allocate<complex32>(device,4,memory::device);
+            auto values=gpu::allocate<float>(device,2,memory::device);
+            auto status=gpu::allocate<gpu::eigen_status>(device,1,memory::device);
+            auto ms=gpu::allocate<std::uint32_t>(device,1,memory::device);
+            auto rv=gpu::allocate<complex32>(device,4,memory::readback);
+            auto rd=gpu::allocate<float>(device,2,memory::readback);
+            auto rs=gpu::allocate<gpu::eigen_status>(device,1,memory::readback);
+            auto rm=gpu::allocate<std::uint32_t>(device,1,memory::readback);
+            auto chol=device.create_pipeline(gpu::kernel::hermitian_cholesky,argv[1]);
+            auto congruence=device.create_pipeline(gpu::kernel::hermitian_congruence,argv[1]);
+            auto eigen=device.create_pipeline(gpu::kernel::hermitian_eigen_metric,argv[1]);
+            auto back=device.create_pipeline(gpu::kernel::hermitian_backtransform,argv[1]);
+            device.begin();
+            gpu::copy(device,hh.view(),a.view()); gpu::copy(device,hs.view(),metric.view());
+            gpu::generalized_hermitian_eigen(device,chol,congruence,eigen,back,a.matrix({2,2}),
+                metric.matrix({2,2}),l.matrix({2,2}),reduced.matrix({2,2}),values.matrix({1,2}),
+                v.matrix({2,2}),ms.view(),status.view(),2e-6f,32);
+            gpu::copy(device,v.view(),rv.view()); gpu::copy(device,values.view(),rd.view());
+            gpu::copy(device,status.view(),rs.view()); gpu::copy(device,ms.view(),rm.view());
+            device.submit();
+            std::array<float,2> d{}; std::array<complex32,4> x{};
+            std::array<gpu::eigen_status,1> state{}; std::array<std::uint32_t,1> code{};
+            rd.read(d); rv.read(x); rs.read(state); rm.read(code);
+            if (code[0]!=gpu::no_invalid_pivot || !state[0].converged ||
+                !(std::abs(d[0]-1.f)<=1e-5f && std::abs(d[1]-3.f)<=1e-5f))
+                throw std::runtime_error("installed generalized eigen spectrum");
+            for (unsigned j=0;j<2;++j) {
+                const std::complex<double> u(x[j].real,x[j].imag),w(x[j+2].real,x[j+2].imag),i(0,1);
+                if (!(std::abs((2.-d[j])*u-2.*i*w)<=1e-5 &&
+                      std::abs(2.*i*u+(8.-4.*d[j])*w)<=1e-5 &&
+                      std::abs(std::norm(u)+4.*std::norm(w)-1.)<=1e-5))
+                    throw std::runtime_error("installed generalized eigen residual");
+            }
+        }
+        std::cout << "Installed GPU consumer: QR least squares and generalized Hermitian eigensystem passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

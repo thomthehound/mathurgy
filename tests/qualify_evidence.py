@@ -324,6 +324,9 @@ nd_fourier_cases = foundation_cases("nd-fourier")
 if len(nd_fourier_cases) != 200 or nd_fourier_cases & (fourier_cases | real_fourier_cases | foundation_cases("campaign")):
     raise AssertionError("multidimensional Fourier benchmark matrix mismatch")
 
+dense_solver_cases = foundation_cases("dense-solvers")
+if len(dense_solver_cases) != 45 or dense_solver_cases & foundation_cases("campaign"):
+    raise AssertionError("dense solver benchmark matrix mismatch")
 precision_cases = foundation_cases("precision")
 if len(precision_cases) != 24 or precision_cases & foundation_cases("campaign"):
     raise AssertionError("precision benchmark matrix mismatch")
