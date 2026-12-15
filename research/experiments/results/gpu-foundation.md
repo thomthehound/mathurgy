@@ -3036,3 +3036,45 @@ mechanism. Preserve default-policy and controlled-peak
 measurements as separate calibration conditions. Peak
 policy is not a normal execution prerequisite; its
 power, thermal and sustained-load costs are not qualified.
+
+#### Residual native composition disparity under peak policy
+
+Across the four gaps and both preparation positions, the
+144 endpoint-only measured samples per backend have median
+GPU intervals of 18.40 us (Vulkan) and 9.16 us (D3D12 with
+the Vulkan peak holder). Median recording, submission/wait
+and wall intervals are respectively 5.70/78.50/105.85 us
+and 1.70/102.50/104.65 us. The native interval differs
+substantially despite similar complete wall delivery.
+
+For the 144 traced measured samples per backend, median
+successive checkpoint intervals (us) are:
+
+| Boundary interval | Vulkan | D3D12 |
+| --- | ---: | ---: |
+| Start to first marker | 0.76 | 0.24 |
+| Adjacent pre-markers | 0.24 | 0.24 |
+| First GEMM | 6.64 | 9.24 |
+| First copy | 2.20 | 0.24 |
+| Second GEMM | 6.32 | 0.24 |
+| Second copy | 3.04 | 0.24 |
+| Adjacent final markers | 0.24 | 0.24 |
+| Final marker to endpoint | 0.24 | 0.24 |
+
+All probe outputs are verified. The D3D12 trace attributes
+almost the entire interval to its first GEMM boundary.
+These intervals are not isolated kernel or transfer costs.
+The earlier default-policy isolated 128-cubed GEMM campaign
+has GPU medians of 6.80/6.28 us (Vulkan/D3D12); it is not
+a matched peak-policy composition control.
+
+The current Vulkan start timestamp uses TOP_OF_PIPE and its
+subsequent timestamps use BOTTOM_OF_PIPE. D3D12 uses native
+EndQuery timestamps for all boundaries. Compare matched
+completion-stage endpoints, independently repeated GEMM and
+copy workloads and their independent versus dependent
+compositions before attributing the residual disparity to
+kernel code, synchronization, scheduling or timing semantics.
+Do not infer a backend-wide performance factor from this
+probe or change the production synchronization contract
+to equalize a timing result.

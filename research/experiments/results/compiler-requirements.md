@@ -157,6 +157,15 @@ assume a peak calibration predicts normal execution.
 The exact internal clock domain and sustained thermal and
 power costs remain unqualified.
 
+The [residual peak-policy composition disparity](gpu-foundation.md#residual-native-composition-disparity-under-peak-policy)
+shows roughly twofold native endpoint differences despite
+similar complete wall intervals. Native intermediate
+timestamps attribute independent work differently across
+the backends. Match measurement boundaries and retain
+complete delivery cost; do not interpret checkpoint
+intervals as isolated operation costs or infer universal
+backend scaling factors.
+
 ## Platform survey and empirical calibration
 
 A platform survey and benchmark tool supplies a persistent local
@@ -198,7 +207,8 @@ peak capacity, host participation and delivery in complete-plan cost.
 
 Separate calibration from application execution. Do not require
 exhaustive search, speculative runtime recovery, artificial GPU
-keep-alives or a particular clock policy. Permit explicit calibration
+keep-alives, vendor-specific system-management dependencies or a
+particular clock policy. Permit explicit calibration
 budgets and persistent reuse of compatible evidence. Without
 calibration, retain legal portable execution without asserting
 machine-specific optimality. Do not confuse local tuning evidence
