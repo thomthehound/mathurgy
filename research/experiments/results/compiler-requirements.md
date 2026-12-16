@@ -306,7 +306,10 @@ full-mask GPU throughput 5.07x Vulkan and 4.93x D3D12. Record
 resource publication at the consumer boundary. For readback-only
 storage, host visibility belongs after the last GPU write and before
 completion, not after every transfer. Keep explicit host-visible
-publication and actual GPU dependencies distinct.
+publication and actual GPU dependencies distinct. The qualified Vulkan
+readback change improves the small GEMM population's
+consumer cost 1.74x without modifying the copy count
+or the numerical execution schedule.
 
 ## Initial lowering scope
 

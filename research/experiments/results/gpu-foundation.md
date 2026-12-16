@@ -3733,6 +3733,59 @@ dependencies and explicit host-visible publication
 unchanged. The typed-view qualification overwrites
 a poisoned readback through multiple range copies
 in one recording and verifies the entire allocation
-and guards. Repeat the preparation control to measure
-the separate readback consumer and qualify the changed
-publication boundary on physical hardware.
+and guards.
+
+#### Readback publication qualification
+
+The 2026-12-15 Release preparation control passes all
+27 stages, 432 measured and 432 matching warm-up process
+samples. Both ordinary native qualification suites pass,
+including typed-view guards, multiple writes to a single
+readback allocation and split-attention qualification.
+All 12 Vulkan benchmark processes use family 1, flags
+14 and 64-bit timestamps. Recomputed medians and extrema
+agree with the reported summaries.
+
+Median readback consumer time (ms) for 128 independent
+GEMMs after one completed compute-prepared batch:
+
+| GEMM side | Vulkan previous | Vulkan batched publication | D3D12 previous | D3D12 repeat |
+| ---: | ---: | ---: | ---: | ---: |
+| 128 | 0.82140 | 0.47280 | 0.48640 | 0.48470 |
+| 512 | 1.95735 | 1.52975 | 1.57630 | 1.55655 |
+
+The Vulkan readback consumer improves 1.74x and 1.28x,
+respectively, at unchanged copy count and bytes. The small
+case's per-process medians decrease from 0.79330–0.92370 ms
+to 0.45230–0.48350 ms. The D3D12 control is comparable;
+the Vulkan consumer now reaches parity. Resident wall
+time of the small numerical batch is unchanged
+(0.15490 to 0.15500 ms); it is distinct from readback
+and host read costs. Resource-specific host publication
+remains explicit at the final write boundary.
+
+#### Submission timing decomposition
+
+For 128 small compute-prepared GEMMs submitted one at
+a time with admission depth four, the repeated Vulkan
+submit phase measures 1.95775 ms and D3D12 0.53505 ms.
+This phase includes the diagnostic preceding-submission
+completion check as well as finishing and enqueueing
+the command buffer. It is not an isolated native API
+latency measurement. The prior runs show a similar
+difference.
+
+The sustained GEMM and preparation controls retain
+`submit_ms` and report its component intervals:
+`ready_probe_ms` measures the explicit drain-observation
+checks, and `submit_call_ms` measures the remaining
+finish-and-enqueue path, including instrumentation
+boundary overhead. A single-submission case has no
+drain check. The per-sample component intervals sum
+to the submit phase, and complete resident wall time
+retains recording and admission waits. Medians of
+separate components need not sum exactly. Repeat the
+full sustained GEMM schedule matrix after the native
+synchronization corrections before changing submission
+mechanisms. Physical measurement of the split timing
+is outstanding.

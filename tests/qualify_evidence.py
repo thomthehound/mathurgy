@@ -12,6 +12,7 @@ from benchmark_gpu import FOUNDATION_FIELDS, CAMPAIGN_SUITES, RETIRED_FACTOR_CAS
 from benchmark_gpu import LIFECYCLE_FIELDS, LIFECYCLE_CASES, read_lifecycle, summarize_lifecycle_runs
 from benchmark_gpu import PROVISION_FIELDS, PROVISION_CASES, read_provisioned, summarize_phase_runs
 from benchmark_gpu import INFLIGHT_FIELDS, INFLIGHT_CASES, INFLIGHT_PLACEMENT_CASES, INFLIGHT_FUSION_CASES, read_inflight
+from benchmark_gpu import SUSTAINED_FIELDS, SUSTAINED_CASES, GEMM_PREPARATION_FIELDS, GEMM_PREPARATION_CASES
 
 with TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -321,6 +322,38 @@ for cases, count in ((INFLIGHT_CASES, 18), (INFLIGHT_PLACEMENT_CASES, 36), (INFL
         else:
             raise AssertionError("incomplete in-flight evidence accepted")
 print("In-flight execution evidence qualification passed")
+
+for fields, cases in ((SUSTAINED_FIELDS, SUSTAINED_CASES),
+                      (GEMM_PREPARATION_FIELDS, GEMM_PREPARATION_CASES)):
+    with TemporaryDirectory() as tmp:
+        raw = Path(tmp) / "sustained.csv"
+        selected = {("sustained_gemm", 128, 128, 1, 4), ("sustained_gemm", 128, 128, 128, 1)}
+        if not selected <= cases:
+            raise AssertionError("incorrect submission timing cases")
+        preparation = fields == GEMM_PREPARATION_FIELDS
+        size = 128*128*4
+        with raw.open("w", newline="", encoding="utf-8") as out:
+            writer = csv.writer(out)
+            writer.writerow(fields)
+            for key in sorted(selected):
+                probe = 0.01 if key[3] == 1 else 0.0
+                for sample in range(3):
+                    writer.writerow((*key, sample, (130+int(preparation))*size, 128*size, 128*size,
+                                     "vk:3", 0.01, 0.03, 0.02, 0.07, 0.04, 0.05, 0.04, 0,
+                                     probe, 0.03-probe, *([0.01] if preparation else [])))
+        groups, lines = read_inflight(raw, selected, "vk", fields)
+        values = lines[1].split(",")
+        values[fields.index("submit_call_ms")] = "0.025"
+        lines[1] = ",".join(values)
+        raw.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        try:
+            read_inflight(raw, selected, "vk", fields)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("inconsistent submission timing accepted")
+print("Sustained execution submission timing qualification passed")
+
 
 fourier_cases = foundation_cases("fourier")
 if len(fourier_cases) != 162 or fourier_cases & foundation_cases("campaign"):

@@ -1037,7 +1037,8 @@ OVERLAP_STREAM_CASES = {
 }
 
 
-SUSTAINED_FIELDS = INFLIGHT_FIELDS + ["readback_ms", "first_retirement_ms", "drained_submissions"]
+SUSTAINED_FIELDS = INFLIGHT_FIELDS + ["readback_ms", "first_retirement_ms", "drained_submissions",
+                                     "ready_probe_ms", "submit_call_ms"]
 SUSTAINED_CASES = {
     ("sustained_gemm", n, n, batch, capacity)
     for n in (128, 512) for batch in (1, 4, 16, 128)
@@ -1085,7 +1086,10 @@ def read_inflight(stdout, cases, backend, fields=INFLIGHT_FIELDS):
             if (not times[5] > 0 or not 0 < times[6] <= times[3]
                     or not times[7].is_integer() or not 0 <= times[7] < submissions
                     or (key[4] == 1 and times[7] != submissions-1)
-                    or (preparation and times[8] <= 0)):
+                    or (submissions == 1 and times[8] != 0)
+                    or times[9] <= 0 or not math.isclose(times[8]+times[9], times[1],
+                                                        rel_tol=1e-9, abs_tol=1e-9)
+                    or (preparation and times[10] <= 0)):
                 raise ValueError("invalid sustained GEMM admission evidence")
         elif key[0] in ("overlap_stream", "overlap_stream_direct"):
             length, hop, frames, capacity = key[1:]

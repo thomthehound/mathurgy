@@ -186,7 +186,7 @@ void benchmark_sustained_gemm(Device& device,const std::filesystem::path& shader
     auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
     auto gemm=gpu::make_gemm_pipelines(device,shaders,fill);
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
-              << "operation,rows,cols,inner,variant,sample,device_bytes,host_result_bytes,copy_bytes,host_result_placement,record_ms,submit_ms,wait_ms,wall_ms,host_read_ms,readback_ms,first_retirement_ms,drained_submissions"
+              << "operation,rows,cols,inner,variant,sample,device_bytes,host_result_bytes,copy_bytes,host_result_placement,record_ms,submit_ms,wait_ms,wall_ms,host_read_ms,readback_ms,first_retirement_ms,drained_submissions,ready_probe_ms,submit_call_ms"
               << (compare_preparation?",prepare_ms\n":"\n");
 
     for (unsigned side:{128u,512u}) {
@@ -236,7 +236,7 @@ void benchmark_sustained_gemm(Device& device,const std::filesystem::path& shader
                 const auto prepare_ms=ms(clock::now()-prepare_start);
 
                 std::array<std::uint64_t,jobs> completions{};
-                clock::duration recording{},submitting{},waiting{},first_retirement{};
+                clock::duration recording{},submitting{},waiting{},first_retirement{},probing{};
                 unsigned drained=0;
                 const auto start=clock::now();
                 const auto wait=[&](unsigned submission) {
@@ -255,7 +255,10 @@ void benchmark_sustained_gemm(Device& device,const std::filesystem::path& shader
                     const auto recorded=clock::now();
                     // A signaled previous submission at this boundary means
                     // no previously submitted work remains on this queue.
-                    if (s && device.ready(completions[s-1])) ++drained;
+                    if (s) {
+                        if (device.ready(completions[s-1])) ++drained;
+                        probing+=clock::now()-recorded;
+                    }
                     completions[s]=device.submit_async();
                     const auto submitted=clock::now();
                     recording+=recorded-phase;
@@ -281,7 +284,8 @@ void benchmark_sustained_gemm(Device& device,const std::filesystem::path& shader
                               << ',' << (2+jobs+unsigned(compare_preparation))*bytes << ',' << jobs*bytes << ',' << jobs*bytes << ',' << placement
                               << ',' << ms(recording) << ',' << ms(submitting) << ',' << ms(waiting)
                               << ',' << ms(completed-start) << ',' << ms(host_read)
-                              << ',' << ms(copied-completed) << ',' << ms(first_retirement) << ',' << drained;
+                              << ',' << ms(copied-completed) << ',' << ms(first_retirement) << ',' << drained
+                              << ',' << ms(probing) << ',' << ms(submitting-probing);
                     if (compare_preparation) std::cout << ',' << prepare_ms;
                     std::cout << '\n';
                 }
