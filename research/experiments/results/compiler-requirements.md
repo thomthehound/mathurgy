@@ -300,6 +300,14 @@ and their dependent resource populations so native lowering can place
 one dependency frontier ahead of ready consumers. Preserve the
 interleaved path where latency or storage dominates.
 
+The split-attention frontier qualifies this approach for an actual
+two-phase numerical composition: grouping and batching improves
+full-mask GPU throughput 5.07x Vulkan and 4.93x D3D12. Record
+resource publication at the consumer boundary. For readback-only
+storage, host visibility belongs after the last GPU write and before
+completion, not after every transfer. Keep explicit host-visible
+publication and actual GPU dependencies distinct.
+
 ## Initial lowering scope
 
 Select a bounded, already qualified composition with multiple legitimate

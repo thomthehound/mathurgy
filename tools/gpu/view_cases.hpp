@@ -62,6 +62,7 @@ void qualify_views(Device& device, gpu::gemm_pipelines<Pipeline, Tile>& contract
     for (unsigned pass = 0; pass < 2; ++pass) {
         device.begin();
         device.copy(hi, arena); device.copy(ho, result);
+        device.copy(hi, ri);
         device.copy(gpu::view<float>(source, 0, a.size()).bytes(), av.bytes());
         device.copy(gpu::view<float>(source, a.size(), b.size()).bytes(), bv.bytes());
         device.copy(gpu::buffer_range(source, 0, 0), empty.bytes());
@@ -71,7 +72,12 @@ void qualify_views(Device& device, gpu::gemm_pipelines<Pipeline, Tile>& contract
             gpu::matrix<float>(result, {d.rows, d.cols}, c_start));
         reduction.record(reduce, contraction.fill, cv, total);
         reduction.record_dot(dot, reduce, contraction.fill, cv, cv, product);
-        device.copy(arena, ri); device.copy(result, ro);
+        // Overwrite the poisoned readback in two ranges before publishing it.
+        const auto split=b_start*sizeof(float);
+        device.copy(gpu::buffer_range(arena,0,split),gpu::buffer_range(ri,0,split));
+        device.copy(gpu::buffer_range(arena,split,arena.size()-split),
+                    gpu::buffer_range(ri,split,ri.size()-split));
+        device.copy(result, ro);
         device.submit();
         ri.read(std::as_writable_bytes(std::span(input)));
         ro.read(std::as_writable_bytes(std::span(output)));

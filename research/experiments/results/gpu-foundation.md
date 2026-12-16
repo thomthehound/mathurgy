@@ -3678,4 +3678,61 @@ and destinations, and independent FP64 reference
 verification and output guards. Validation and job
 preparation are outside the timed interval. Existing
 single-job attention retains its numerical contract.
-Physical measurement of this composition is outstanding.
+
+#### Split-attention frontier qualification
+
+The 2026-12-15 Release campaign passes all 27 stages,
+324 measured and 324 matching warm-up process samples.
+All 12 Vulkan processes use family 1, flags 14 and
+64-bit timestamps. Recomputed medians and extrema
+agree with the summaries. All outputs and guards
+pass the independent numerical verification.
+
+Median GPU interval (us) for eight split-attention jobs:
+
+| Mask | Vulkan interleaved | Vulkan grouped | Vulkan batched | D3D12 interleaved | D3D12 grouped | D3D12 batched |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full | 257.58 | 68.14 | 50.78 | 293.68 | 91.72 | 59.52 |
+| Causal | 257.66 | 68.04 | 50.74 | 293.84 | 91.78 | 59.06 |
+| Window | 66.24 | 21.82 | 14.62 | 72.60 | 20.80 | 15.42 |
+
+Median complete wall interval (us):
+
+| Mask | Vulkan interleaved | Vulkan grouped | Vulkan batched | D3D12 interleaved | D3D12 grouped | D3D12 batched |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full | 362.05 | 121.30 | 98.55 | 412.80 | 156.70 | 120.95 |
+| Causal | 358.95 | 120.70 | 99.20 | 411.05 | 156.65 | 121.90 |
+| Window | 135.15 | 67.80 | 61.30 | 150.75 | 80.40 | 68.55 |
+
+Full-mask GPU throughput improves 5.07x on Vulkan
+and 4.93x on D3D12, with 3.67x and 3.41x complete
+throughput gains. Grouping alone changes producer
+and consumer ordering and pipeline binding. At identical
+grouped dispatch order, preparing the complete read
+frontier improves GPU throughput a further 1.34x and
+1.54x respectively. All 16 dispatches, live numerical
+storage and required dependencies are retained.
+Select the frontier according to readiness, storage
+and delivery requirements.
+
+#### Readback publication frontier
+
+The corrected GEMM preparation control retains a separate
+readback consumer time. For 128 independent 128-cubed
+GEMMs in one compute-prepared batch, Vulkan records
+0.82140 ms and D3D12 0.48640 ms for that consumer;
+512-cubed cases record 1.95735 and 1.57630 ms.
+
+Vulkan readback allocations are exclusively GPU copy
+destinations. Host access requires completion of all
+conflicting uses. Record the required host-read
+publication for each written readback allocation once
+at the end of its submission, after all writes, in
+one resource-barrier batch. Keep intervening GPU
+dependencies and explicit host-visible publication
+unchanged. The typed-view qualification overwrites
+a poisoned readback through multiple range copies
+in one recording and verifies the entire allocation
+and guards. Repeat the preparation control to measure
+the separate readback consumer and qualify the changed
+publication boundary on physical hardware.

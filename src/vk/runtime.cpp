@@ -302,6 +302,7 @@ struct device::implementation {
     VkDeviceSize storage_limit{}, storage_offset_alignment{};
     unsigned binding_limit{}, parameter_limit{};
     std::vector<VkBufferMemoryBarrier2> barriers;
+    std::vector<buffer::implementation*> readbacks;
 
     void validate_compute_buffer(const buffer* b) const {
         if (!b || b->impl->storage.device != device ||
@@ -992,15 +993,14 @@ void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> de
         source.size() % 4 || s.kind == gpu::memory::readback || d.kind == gpu::memory::upload ||
         s.host_mapped || d.host_mapped)
         throw std::invalid_argument("invalid copy");
+    // Readback allocations are only GPU copy destinations; publish each once after its final write.
+    if (d.kind == gpu::memory::readback && d.last_use != impl->submitted + 1)
+        impl->readbacks.push_back(&d);
     impl->use(s, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
     impl->use(d, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     impl->flush_barriers();
     const VkBufferCopy region{source.offset(), destination.offset(), source.size()};
     vkCmdCopyBuffer(impl->active->commands, s.storage.handle, d.storage.handle, 1, &region);
-    if (d.kind == gpu::memory::readback) {
-        impl->use(d, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
-        impl->flush_barriers();
-    }
 }
 
 void device::prepare_reads(std::span<buffer* const> reads) {
@@ -1145,6 +1145,12 @@ void device::publish_host(buffer& storage) {
 
 std::uint64_t device::submit_async() {
     impl->require_recording();
+    if (!impl->readbacks.empty()) {
+        for (auto* readback : impl->readbacks)
+            impl->use(*readback, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+        impl->flush_barriers();
+        impl->readbacks.clear();
+    }
     if (impl->active->timestamp_count) {
         auto& ctx = *impl->active;
         if (ctx.next_timestamp != ctx.timestamp_count) throw std::logic_error("missing timestamp marks");
