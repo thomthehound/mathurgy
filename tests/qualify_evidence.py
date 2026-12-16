@@ -11,6 +11,7 @@ from benchmark_gpu import write_foundation_run_order
 from benchmark_gpu import FOUNDATION_FIELDS, CAMPAIGN_SUITES, RETIRED_FACTOR_CASES, RETIRED_SUBGROUP_CASES, SEGMENTED_SCHEDULE_CASES, foundation_cases, read_foundation, compare_foundation
 from benchmark_gpu import LIFECYCLE_FIELDS, LIFECYCLE_CASES, read_lifecycle, summarize_lifecycle_runs
 from benchmark_gpu import PROVISION_FIELDS, PROVISION_CASES, read_provisioned, summarize_phase_runs
+from benchmark_gpu import PLAN_FIELDS, PLAN_CASES, read_execution_plan
 from benchmark_gpu import INFLIGHT_FIELDS, INFLIGHT_CASES, INFLIGHT_PLACEMENT_CASES, INFLIGHT_FUSION_CASES, read_inflight
 from benchmark_gpu import SUSTAINED_FIELDS, SUSTAINED_CASES, GEMM_PREPARATION_FIELDS, GEMM_PREPARATION_CASES
 
@@ -539,3 +540,45 @@ if lifetime_recovery_cases != {("spatial_recovery_lifetime_probe",192,256,16,pha
 release_recovery_cases = foundation_cases("spatial-recovery-release")
 if release_recovery_cases != {("spatial_recovery_release_probe",192,256,16,phase) for phase in range(36)}:
     raise AssertionError("release spatial recovery benchmark matrix mismatch")
+
+with TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    raw = root / "execution-plan.csv"
+    rows = []
+    if len(PLAN_CASES) != 36:
+        raise AssertionError("incorrect execution plan matrix")
+    for key in sorted(PLAN_CASES):
+        size = key[1]*key[2]*4
+        for sample in range(3):
+            rows.append([*key, sample, (3 if key[4] & 1 else 5)*size, 3*size,
+                         0.1, 0.001 if key[4] & 2 else 0., 0.1, 0.01, 0.12, 0.13, 0.05])
+
+    def write_plan(samples):
+        with raw.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(PLAN_FIELDS)
+            writer.writerows(samples)
+
+    write_plan(rows)
+    groups, _ = read_execution_plan(raw)
+    summarize_phase_runs(root, "execution-plan", [groups, groups], PLAN_FIELDS, 2)
+    with (root / "execution-plan.summary.csv").open(newline="", encoding="utf-8") as stream:
+        summary = list(csv.DictReader(stream))
+    if len(summary) != len(PLAN_CASES) or any(int(row["samples"]) != 6 for row in summary):
+        raise AssertionError("incorrect execution plan summary")
+
+    invalid_scratch = rows[0].copy()
+    invalid_scratch[6] += 4
+    invalid_binding = rows[0].copy()
+    invalid_binding[9] = 0.001
+    invalid_wall = rows[0].copy()
+    invalid_wall[13] = 0.01
+    for samples in (rows[:-1], rows+[rows[0]], [invalid_scratch]+rows[1:],
+                    [invalid_binding]+rows[1:], [invalid_wall]+rows[1:]):
+        write_plan(samples)
+        try:
+            read_execution_plan(raw)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid execution plan evidence accepted")

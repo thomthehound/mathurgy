@@ -4024,6 +4024,51 @@ and 0.997x, 1.015x and 1.009x on D3D12. Submission overhead
 limits the complete latency gain, especially for small
 topologies.
 
-Retain the coalesced topology frontier. The complete
-native topology/value qualification and installed consumer
-qualification remain separate gates.
+Retain the coalesced topology frontier. Native topology/value,
+complete model, asynchronous and installed core, Vulkan and
+D3D12 consumer qualification subsequently pass.
+
+### Reusable branched execution plan control
+
+The `execution-plan` experiment records two successive pairs
+of independent dense contractions, each followed by an
+elementwise sum. The result feeds the next invocation.
+Use exact dyadic weights implementing a pairwise Hadamard
+transform, its inverse and a cyclic column permutation;
+independently verify every final element against the
+original resident input with the known repeated permutation.
+
+Compare four variants with the same six dispatches per
+invocation, identical dependency frontiers and dedicated
+persistent input, output and weights:
+
+| Variant | Recording | Logical scratch |
+| ---: | --- | ---: |
+| 0 | Direct typed operations | Five matrix slots |
+| 1 | Direct typed operations | Three matrix slots |
+| 2 | Prebound dispatch packets | Five matrix slots |
+| 3 | Prebound dispatch packets | Three matrix slots |
+
+The first two contraction results expire at the first
+sum. The second pair can overwrite those slots after
+that last consumer; it still requires genuine GPU
+read-to-write dependencies. Peak logical scratch
+liveness is three matrices in either storage plan.
+The compact plan reduces provisioned scratch by 40%;
+this is logical buffer capacity, not native heap size.
+Prebinding resolves the fixed matrices, dispatch grids,
+parameter words and resource ranges once for the initial
+and feedback invocations. It does not reuse a native
+command buffer, omit native validation or bypass resource
+state tracking.
+
+Measure 17x48, 257x96 and 1024x256 input matrices for
+1, 8 and 32 successive invocations within one submission.
+Report grouped scratch allocation, binding preparation,
+GPU time, host recording, submission/wait, total execution
+wall time and separate final readback/consumption.
+Resident input and coefficient allocation/upload are common
+to all variants and outside these intervals. Warm each
+prepared program with a distinct input before recording
+the timed recurrence. Rotate matched variant order across
+samples. Physical results are outstanding.

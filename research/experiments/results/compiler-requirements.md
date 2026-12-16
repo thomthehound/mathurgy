@@ -331,6 +331,31 @@ GPU process medians improve; throughput gains range from
 ready consumers together when dependencies permit, and retain
 distinct topology preparation and value-refresh lifetimes.
 
+## Reusable execution and storage plan controls
+
+Separate reusable numerical and binding decisions from
+invocation-specific resource effects. Bind fixed views,
+layout, launch geometry and immediate constants once where
+their identities and extents are invariant. Preserve the
+native synchronization and completion contract for every
+invocation; prebound parameters are not a recorded native
+command stream.
+
+Whole-program scratch reuse requires the last consumer of
+each logical value and the first producer of its replacement.
+It may trade writable storage lifetime against additional
+ordering constraints. Compare provisioned bytes and peak
+live bytes, keeping retained coefficients, inputs and outputs
+distinct from scratch. Include allocation and binding costs
+in the reuse crossover.
+
+The [branched execution control](gpu-foundation.md#reusable-branched-execution-plan-control)
+compares these choices independently under a fixed six-dispatch
+numerical program, with feedback, two producer frontiers and
+identical numerical results required. The control is an
+experimental manual lowering, not a compiler or native replay
+implementation. Physical results remain outstanding.
+
 ## Initial lowering scope
 
 Select a bounded, already qualified composition with multiple legitimate

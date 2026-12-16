@@ -1028,6 +1028,50 @@ def summarize_provisioned(stdout, directory, name):
     return groups
 
 
+PLAN_FIELDS = "operation,rows,cols,inner,variant,sample,scratch_bytes,live_scratch_bytes,scratch_alloc_ms,bind_ms,gpu_ms,record_ms,submit_wait_ms,wall_ms,readback_ms".split(",")
+PLAN_CASES = {("branched_contraction", rows, width, repeats, variant)
+              for rows, width in ((17, 48), (257, 96), (1024, 256))
+              for repeats in (1, 8, 32) for variant in range(4)}
+
+
+def read_execution_plan(stdout):
+    lines = stdout.read_text(encoding="utf-8").splitlines()
+    header = ",".join(PLAN_FIELDS)
+    if lines.count(header) != 1:
+        raise ValueError("missing or duplicate execution plan header")
+    data = lines[lines.index(header):]
+    groups = {}
+    for row in csv.DictReader(data):
+        if None in row or None in row.values():
+            raise ValueError("malformed execution plan sample")
+        key = (row["operation"], *(int(row[f]) for f in PLAN_FIELDS[1:5]))
+        sample = int(row["sample"])
+        sizes = tuple(int(row[f]) for f in PLAN_FIELDS[6:8])
+        times = tuple(float(row[f]) for f in PLAN_FIELDS[8:])
+        size = key[1]*key[2]*4
+        if (key not in PLAN_CASES or not 0 <= sample < SAMPLES
+                or sizes != ((3 if key[4] & 1 else 5)*size, 3*size)
+                or not all(math.isfinite(v) and v >= 0 for v in times)
+                or not (times[0] > 0 and times[2] > 0 and times[4] > 0 and times[6] > 0)
+                or (not key[4] & 2 and times[1] != 0)
+                or not math.isclose(times[5], times[3]+times[4], rel_tol=1e-6, abs_tol=1e-8)):
+            raise ValueError("invalid execution plan sample")
+        samples = groups.setdefault(key, {})
+        if sample in samples:
+            raise ValueError("duplicate execution plan sample")
+        samples[sample] = (*sizes, *times)
+    if set(groups) != PLAN_CASES or any(len(s) != SAMPLES for s in groups.values()):
+        raise ValueError("incomplete execution plan matrix")
+    return groups, data
+
+
+def summarize_execution_plan(stdout, directory, name):
+    groups, data = read_execution_plan(stdout)
+    (directory / (name + ".csv")).write_text("\n".join(data) + "\n", encoding="utf-8")
+    summarize_phase_runs(directory, name, [groups], PLAN_FIELDS, 2)
+    return groups
+
+
 INFLIGHT_FIELDS = "operation,rows,cols,inner,variant,sample,device_bytes,host_result_bytes,copy_bytes,host_result_placement,record_ms,submit_ms,wait_ms,wall_ms,host_read_ms".split(",")
 INFLIGHT_CASES = {
     (op, n, n if op == "matrix_chain" else 1, 8, capacity)
@@ -1147,7 +1191,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-gpu")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "provisioned-execution", "inflight-execution", "inflight-placement", "inflight-fusion", "overlap-stream", "sustained-gemm", "gemm-preparation", "dot", "wide-matrix", "wide-matrix-cooperative",
+    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "provisioned-execution", "execution-plan", "inflight-execution", "inflight-placement", "inflight-fusion", "overlap-stream", "sustained-gemm", "gemm-preparation", "dot", "wide-matrix", "wide-matrix-cooperative",
                                                 "significand-matrix", "significand-matrix-cooperative",
                                                 "significand-matrix-native", "significand-matrix-native-cooperative",
                                                 "significand53-matrix", "significand53-matrix-cooperative",
@@ -1173,6 +1217,7 @@ def main():
     selected_cases = foundation_cases(args.suite) if foundation else set()
     lifecycle = args.experiment == "sparse-lifecycle"
     provisioned = args.experiment == "provisioned-execution"
+    plan = args.experiment == "execution-plan"
     inflight_studies = {"inflight-execution": INFLIGHT_CASES,
                         "inflight-placement": INFLIGHT_PLACEMENT_CASES,
                         "inflight-fusion": INFLIGHT_FUSION_CASES,
@@ -1183,7 +1228,7 @@ def main():
     inflight_cases = inflight_studies.get(args.experiment)
     inflight_fields = {"sustained-gemm": SUSTAINED_FIELDS,
                        "gemm-preparation": GEMM_PREPARATION_FIELDS}.get(args.experiment, INFLIGHT_FIELDS)
-    matrix = not (foundation or lifecycle or provisioned or inflight or args.experiment == "dot")
+    matrix = not (foundation or lifecycle or provisioned or plan or inflight or args.experiment == "dot")
     cooperative = args.experiment.endswith("-cooperative")
     full = args.experiment.startswith("significand-")
     wide = args.experiment.startswith("significand53-")
@@ -1236,6 +1281,9 @@ def main():
         manifest["cases"] = sorted(LIFECYCLE_CASES)
     if provisioned:
         manifest["cases"] = sorted(PROVISION_CASES)
+    if plan:
+        manifest["cases"] = sorted(PLAN_CASES)
+        manifest["warmup_recordings_per_sample"] = 1
     if inflight:
         manifest["cases"] = sorted(inflight_cases)
     manifest_path = directory / "manifest.json"
@@ -1251,6 +1299,7 @@ def main():
                                                selected_cases if foundation_case_set is None else foundation_case_set) if foundation else
                           summarize_lifecycle(directory / result["stdout"], directory, name) if lifecycle else
                           summarize_provisioned(directory / result["stdout"], directory, name) if provisioned else
+                          summarize_execution_plan(directory / result["stdout"], directory, name) if plan else
                           summarize_inflight(directory / result["stdout"], directory, name, inflight_cases, backend, inflight_fields) if inflight else
                           summarize(directory / result["stdout"], directory, name, matrix, matrix_cases))
                 if foundation and args.suite in ("radix-trace", "radix-probe"):
@@ -1396,6 +1445,8 @@ def main():
                     summarize_lifecycle_runs(directory, backend, runs)
                 elif provisioned:
                     summarize_phase_runs(directory, backend, runs, PROVISION_FIELDS, 4)
+                elif plan:
+                    summarize_phase_runs(directory, backend, runs, PLAN_FIELDS, 2)
                 elif inflight:
                     summarize_phase_runs(directory, backend, runs, inflight_fields, 4)
                 else:
