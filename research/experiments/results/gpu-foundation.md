@@ -3787,5 +3787,64 @@ retains recording and admission waits. Medians of
 separate components need not sum exactly. Repeat the
 full sustained GEMM schedule matrix after the native
 synchronization corrections before changing submission
-mechanisms. Physical measurement of the split timing
-is outstanding.
+mechanisms. Physical measurement confirms the distinction.
+
+#### Sustained delivery after synchronization correction
+
+The repeated 2026-12-15 Release campaign passes all
+27 stages, 936 measured and 936 matching warm-up process
+samples. All 12 Vulkan processes use family 1, flags 14
+and 64-bit timestamps. Recomputed process and aggregate
+medians and extrema agree with the summaries. The timing
+components sum to the submit interval in every sample.
+
+Median resident wall time (ms), 128 independent GEMMs
+with batch size/admission depth:
+
+| GEMM side | Batch/depth | Vulkan initial | Vulkan corrected | D3D12 initial | D3D12 repeat |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 128 | 1/1 | 5.48105 | 4.99680 | 6.43390 | 6.37570 |
+| 128 | 1/4 | 2.17900 | 2.09950 | 1.80580 | 1.69600 |
+| 128 | 16/4 | 0.78845 | 0.18125 | 0.22430 | 0.22805 |
+| 128 | 128/1 | 0.76850 | 0.15580 | 0.16960 | 0.16825 |
+| 512 | 1/1 | 14.91765 | 14.08370 | 16.82590 | 16.85235 |
+| 512 | 1/4 | 7.81555 | 7.97825 | 9.61245 | 10.18220 |
+| 512 | 16/4 | 6.81260 | 6.09720 | 6.61820 | 6.65770 |
+| 512 | 128/1 | 6.88460 | 5.96095 | 6.41775 | 6.47505 |
+
+The fully batched small Vulkan population improves
+4.93x against the initial campaign, with repeat per-process
+medians of 0.15110–0.15650 ms. Relative to synchronous single-job
+delivery, full batching gives 32.07x/37.89x throughput on
+Vulkan/D3D12 for small GEMMs and 2.36x/2.60x for larger
+ones. With 16 jobs per submission and depth four, first
+retirement occurs at 0.06700/0.06390 ms rather than
+0.15575/0.16825 ms for full batching. The available
+latency/throughput tradeoff does not require peak clocks.
+
+Median submit components (ms), small GEMM population:
+
+| Batch/depth | Vulkan completion probe | Vulkan finish/enqueue | D3D12 completion probe | D3D12 finish/enqueue |
+| --- | ---: | ---: | ---: | ---: |
+| 1/4 | 0.00320 | 1.96420 | 0.01630 | 0.45015 |
+| 16/4 | 0.00010 | 0.12440 | 0.00130 | 0.02985 |
+| 128/1 | 0 | 0.01590 | 0 | 0.00480 |
+
+Across the measured matrix, the ratio of median completion
+probe time to median submit time is at most 0.54% Vulkan
+and 4.21% D3D12. The small-job Vulkan finish-and-enqueue
+cost is approximately 15.3 us per submission at depth four,
+versus 3.5 us on D3D12. These interval measurements include
+native recording finalization and enqueueing; they do not
+isolate individual driver calls. Both APIs record a median
+zero observed drains at depth four for the small single-job
+schedule. This is an observation at submission boundaries,
+not a physical occupancy measurement.
+
+The corrected full-batch small case reaches parity in
+resident wall and readback consumer intervals. Retain
+bounded asynchronous delivery for latency and admission,
+and amortize native submission when dependencies and
+consumer readiness permit. No further polling optimization
+is indicated by this campaign. The numerical schedule
+and synchronization audit remains separate.

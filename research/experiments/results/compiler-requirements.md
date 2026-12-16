@@ -209,11 +209,16 @@ ones by changing submission size and admission depth.
 A depth of four largely eliminates observed queue
 drainage at single-job submission boundaries without
 eliminating submission cost. Model these costs separately.
-The small batched GEMM discrepancy persists even when
-host submission is amortized. A 16-job batch provides
-nearly maximal throughput and substantially earlier
-first retirement on the measured fixture. Batching
-decisions must respect downstream consumer readiness
+After the native synchronization corrections, the repeated
+[delivery campaign](gpu-foundation.md#sustained-delivery-after-synchronization-correction)
+achieves 32.07x/37.89x small-GEMM throughput gains and
+2.36x/2.60x large-GEMM gains on Vulkan/D3D12 with full
+batching. The small fully batched discrepancy no longer
+persists. A 16-job batch trades some throughput for substantially
+earlier first retirement. Completion observation is a minor
+part of the submit interval; remaining finish-and-enqueue
+cost motivates amortization rather than additional polling.
+Batching decisions must respect downstream consumer readiness
 and latency as well as throughput; the calibrated
 batch and queue depth are workload- and target-dependent.
 
