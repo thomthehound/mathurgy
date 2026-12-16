@@ -3,8 +3,11 @@
 
 namespace mathurgy::qualification {
 
+enum class attention_study { full, single, frontier };
+
 template<class Device>
-void benchmark_attention(Device& device,const std::filesystem::path& shaders,bool single_only=false) {
+void benchmark_attention(Device& device,const std::filesystem::path& shaders,attention_study study) {
+    const bool single_only=study!=attention_study::full, frontier=study==attention_study::frontier;
     using gpu::memory;
     constexpr float guard=-12345.f;
     auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
@@ -73,7 +76,7 @@ void benchmark_attention(Device& device,const std::filesystem::path& shaders,boo
                 for (std::size_t i=expected.size();i<actual.size();++i)
                     if (actual[i]!=guard) throw std::runtime_error("attention benchmark guard mismatch");
             };
-            for (unsigned schedule=0;schedule<3;++schedule) {
+            if (!frontier) for (unsigned schedule=0;schedule<3;++schedule) {
                 auto probabilities=gpu::allocate<float>(device,schedule==0?pl.span_size():0,memory::device);
                 auto partials=gpu::allocate<float>(device,schedule==2?partial_layout.span_size():0,memory::device);
                 foundation_samples(device,schedule==0?"attention_materialized":schedule==1?"attention_tiled":"attention_split",
@@ -105,18 +108,15 @@ void benchmark_attention(Device& device,const std::filesystem::path& shaders,boo
                     workspaces.push_back(gpu::allocate<float>(device,partial_layout.span_size(),memory::device));
                     readbacks.push_back(gpu::allocate<float>(device,output.size(),memory::readback));
                 }
-                foundation_samples(device,"attention_split_batch",rows,cols,jobs,4*channels+mask,[&] {
+                const auto prepare=[&] {
                     device.begin();
                     for (unsigned i=0;i<jobs;++i) {
                         gpu::fill32(device,fill,outputs[i].view(),guard);
                         gpu::fill32(device,fill,workspaces[i].view(),guard);
                     }
                     device.submit();
-                },[&] {
-                    for (unsigned i=0;i<jobs;++i)
-                        gpu::attention_split(device,evaluate,merge,fill,scale,dq.matrix(ql),dk.matrix(kl),
-                            dv.matrix(vl),dm.view(),workspaces[i].matrix(partial_layout),outputs[i].matrix(ol));
-                },[&] {
+                };
+                const auto verify=[&] {
                     device.begin();
                     for (unsigned i=0;i<jobs;++i) gpu::copy(device,outputs[i].view(),readbacks[i].view());
                     device.submit();
@@ -125,7 +125,35 @@ void benchmark_attention(Device& device,const std::filesystem::path& shaders,boo
                         verify_output();
                     }
                     return 0u;
-                });
+                };
+                if (frontier) {
+                    using Buffer=std::remove_pointer_t<decltype(&output.native())>;
+                    std::vector<gpu::attention_split_job<Buffer>> chains;
+                    std::array<Buffer*,jobs> reads;
+                    for (unsigned i=0;i<jobs;++i) {
+                        chains.emplace_back(scale,dq.matrix(ql),dk.matrix(kl),dv.matrix(vl),
+                            dm.view(),workspaces[i].matrix(partial_layout),outputs[i].matrix(ol));
+                        reads[i]=&workspaces[i].native();
+                    }
+                    for (unsigned order=0;order<3;++order)
+                        foundation_samples(device,order==0?"attention_frontier_interleaved":
+                            order==1?"attention_frontier_grouped":"attention_frontier_batched",
+                            rows,cols,jobs,4*channels+mask,prepare,[&] {
+                                if (!order) for (const auto& chain:chains) {
+                                    chain.record_partials(device,evaluate);
+                                    chain.record_merge(device,merge,fill);
+                                } else {
+                                    for (const auto& chain:chains) chain.record_partials(device,evaluate);
+                                    if (order==2) device.prepare_reads(reads);
+                                    for (const auto& chain:chains) chain.record_merge(device,merge,fill);
+                                }
+                            },verify);
+                } else foundation_samples(device,"attention_split_batch",rows,cols,jobs,4*channels+mask,
+                    prepare,[&] {
+                        for (unsigned i=0;i<jobs;++i)
+                            gpu::attention_split(device,evaluate,merge,fill,scale,dq.matrix(ql),dk.matrix(kl),
+                                dv.matrix(vl),dm.view(),workspaces[i].matrix(partial_layout),outputs[i].matrix(ol));
+                    },verify);
             }
         }
     }

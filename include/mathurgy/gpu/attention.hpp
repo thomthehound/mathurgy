@@ -88,38 +88,66 @@ inline constexpr row_major_layout attention_partial_layout(std::uint32_t queries
     return {std::size_t(queries)*((keys+255)/256),std::size_t(channels)+2};
 }
 
+// A validated split-attention job can record its two dependent phases
+// separately. All borrowed allocations remain live through final completion.
+template<class Buffer>
+class attention_split_job {
+    float scale;
+    matrix_view<float,Buffer> queries, keys, values, partials, output;
+    buffer_view<std::uint32_t,Buffer> intervals;
+    std::uint32_t rows, channels, partitions;
+public:
+    attention_split_job(float scale,matrix_view<float,Buffer> queries,matrix_view<float,Buffer> keys,
+                        matrix_view<float,Buffer> values,buffer_view<std::uint32_t,Buffer> intervals,
+                        matrix_view<float,Buffer> partials,matrix_view<float,Buffer> output)
+        : scale(scale), queries(queries), keys(keys), values(values), partials(partials),
+          output(output), intervals(intervals) {
+        detail::validate_attention(scale,queries,keys,values,intervals,output);
+        const auto q=queries.layout(), k=keys.layout(), v=values.layout(), p=partials.layout();
+        rows=static_cast<std::uint32_t>(q.rows);
+        channels=static_cast<std::uint32_t>(v.cols);
+        partitions=static_cast<std::uint32_t>((k.rows+255)/256);
+        const auto required=attention_partial_layout(rows,static_cast<std::uint32_t>(k.rows),channels);
+        if (p.rows!=required.rows || p.cols!=required.cols)
+            throw std::invalid_argument("invalid attention partial layout");
+        validate_matrix_indexing(partials);
+    }
+
+    template<class Device,class Pipeline>
+    void record_partials(Device& device,Pipeline& evaluate) const {
+        if (!rows || !partitions) return;
+        const auto q=queries.layout(), k=keys.layout(), v=values.layout(), p=partials.layout();
+        const buffer_range<Buffer> reads[]{queries.bytes(),keys.bytes(),values.bytes(),intervals.bytes()},
+            writes[]{partials.bytes()};
+        device.dispatch(evaluate,{rows,(channels+127)/128,partitions},reads,writes,
+            {static_cast<std::uint32_t>(q.cols),channels,static_cast<std::uint32_t>(q.row_stride),
+             static_cast<std::uint32_t>(k.row_stride),static_cast<std::uint32_t>(v.row_stride),
+             static_cast<std::uint32_t>(p.row_stride),std::bit_cast<std::uint32_t>(scale),partitions});
+    }
+
+    // The partials producer must precede this consumer.
+    template<class Device,class Pipeline>
+    void record_merge(Device& device,Pipeline& merge,Pipeline& fill) const {
+        if (!rows) return;
+        if (!partitions) {
+            fill32(device,fill,output,0.f);
+            return;
+        }
+        const buffer_range<Buffer> reads[]{partials.bytes(),intervals.bytes()}, writes[]{output.bytes()};
+        device.dispatch(merge,{rows,(channels+127)/128},reads,writes,
+            {channels,partitions,static_cast<std::uint32_t>(partials.layout().row_stride),
+             static_cast<std::uint32_t>(output.layout().row_stride)});
+    }
+};
+
 template<class Device,class Pipeline,class Buffer>
 void attention_split(Device& device,Pipeline& evaluate,Pipeline& merge,Pipeline& fill,float scale,
                      matrix_view<float,Buffer> queries,matrix_view<float,Buffer> keys,
                      matrix_view<float,Buffer> values,buffer_view<std::uint32_t,Buffer> intervals,
                      matrix_view<float,Buffer> partials,matrix_view<float,Buffer> output) {
-    detail::validate_attention(scale,queries,keys,values,intervals,output);
-    const auto q=queries.layout(), k=keys.layout(), v=values.layout(),
-               p=partials.layout(), o=output.layout();
-    const auto partitions=static_cast<std::uint32_t>((k.rows+255)/256);
-    const auto required=attention_partial_layout(static_cast<std::uint32_t>(q.rows),
-        static_cast<std::uint32_t>(k.rows),static_cast<std::uint32_t>(v.cols));
-    if (p.rows!=required.rows || p.cols!=required.cols)
-        throw std::invalid_argument("invalid attention partial layout");
-    validate_matrix_indexing(partials);
-    if (!q.rows) return;
-    if (!k.rows) {
-        fill32(device,fill,output,0.f);
-        return;
-    }
-    const auto rows=static_cast<std::uint32_t>(q.rows);
-    const auto channels=static_cast<std::uint32_t>(v.cols);
-    const buffer_range<Buffer> reads[]{queries.bytes(),keys.bytes(),values.bytes(),intervals.bytes()},
-        writes[]{partials.bytes()};
-    device.dispatch(evaluate,{rows,(channels+127)/128,partitions},reads,writes,
-        {static_cast<std::uint32_t>(q.cols),channels,static_cast<std::uint32_t>(q.row_stride),
-         static_cast<std::uint32_t>(k.row_stride),static_cast<std::uint32_t>(v.row_stride),
-         static_cast<std::uint32_t>(p.row_stride),std::bit_cast<std::uint32_t>(scale),partitions});
-    const buffer_range<Buffer> merge_reads[]{partials.bytes(),intervals.bytes()},
-        merge_writes[]{output.bytes()};
-    device.dispatch(merge,{rows,(channels+127)/128},merge_reads,merge_writes,
-        {channels,partitions,static_cast<std::uint32_t>(p.row_stride),
-         static_cast<std::uint32_t>(o.row_stride)});
+    const attention_split_job job(scale,queries,keys,values,intervals,partials,output);
+    job.record_partials(device,evaluate);
+    job.record_merge(device,merge,fill);
 }
 
 }

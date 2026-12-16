@@ -293,7 +293,12 @@ neither fewer dispatches nor fewer barriers alone establish a better plan.
 The dependency frontier comparison demonstrates nonmonotonic costs at
 identical dispatch count and mathematical dependencies. Choose group
 width jointly with locality, readiness and synchronization scope;
-compare coalesced resource dependencies at fixed command ordering.
+the paired coalesced read-dependency control improves small GPU
+throughput 4.13x Vulkan and 3.67x D3D12 without reordering dispatches
+or weakening memory dependencies. Expose validated numerical phases
+and their dependent resource populations so native lowering can place
+one dependency frontier ahead of ready consumers. Preserve the
+interleaved path where latency or storage dominates.
 
 ## Initial lowering scope
 

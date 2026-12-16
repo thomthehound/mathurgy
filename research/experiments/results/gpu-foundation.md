@@ -3613,4 +3613,69 @@ at constant numerical work, storage and ordering.
 Retain the ordinary cases as paired controls. Width
 one measures the cost of explicit preparation without
 coalescing; widths eight and 64 test larger frontiers.
-The batched cases await physical qualification.
+
+#### Paired read frontier qualification
+
+The 2026-12-15 Release campaign passes all 27 stages,
+432 measured and 432 matching warm-up process samples.
+All 12 Vulkan benchmark processes use family 1, flags
+14 and 64-bit timestamps. Recomputed process and
+aggregate medians and extrema agree with the summaries.
+
+Median GPU interval (ms) at unchanged dispatch order:
+
+| GEMM side | Width | Vulkan individual | Vulkan batched | D3D12 individual | D3D12 batched |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 1 | 0.37156 | 0.37152 | 0.35604 | 0.35534 |
+| 128 | 8 | 0.37532 | 0.11402 | 0.37008 | 0.13576 |
+| 128 | 64 | 0.41644 | 0.10076 | 0.41766 | 0.11386 |
+| 512 | 1 | 7.38896 | 7.46208 | 8.26032 | 8.30854 |
+| 512 | 8 | 6.96216 | 6.11730 | 8.07440 | 7.00756 |
+| 512 | 64 | 8.03378 | 6.18690 | 8.48400 | 6.69884 |
+
+Median complete wall interval (ms):
+
+| GEMM side | Width | Vulkan individual | Vulkan batched | D3D12 individual | D3D12 batched |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 1 | 0.45210 | 0.45055 | 0.45850 | 0.45735 |
+| 128 | 8 | 0.44790 | 0.18295 | 0.46575 | 0.22005 |
+| 128 | 64 | 0.48755 | 0.16925 | 0.51075 | 0.19290 |
+| 512 | 1 | 7.69465 | 7.66475 | 8.50990 | 8.52400 |
+| 512 | 8 | 7.22485 | 6.39440 | 8.28885 | 7.17710 |
+| 512 | 64 | 8.22800 | 6.36155 | 8.70025 | 6.85605 |
+
+Width one remains comparable on both APIs. For 128-cubed
+width 64, the batched read dependencies improve GPU
+throughput by 4.13x Vulkan and 3.67x D3D12, and
+complete throughput by 2.88x and 2.65x respectively.
+At 512-cubed width 64 the GPU gains are 1.30x and
+1.27x. All actual intermediate-buffer dependencies
+remain present; the lowering combines 64 resource
+barriers into a single native call rather than placing
+64 separate calls between independent consumers.
+At 128-cubed, the wider batched frontier now wins
+on both APIs. At 512-cubed the batched width eight
+and 64 per-process GPU median ranges overlap.
+Group width is not a fixed native binding-slot limit.
+Do not infer a universal width optimum from this
+fixture. The original unfavorable width-64 result
+was strongly affected by individual barrier placement.
+
+#### Split-attention frontier control
+
+The `attention-frontier` foundation suite compares
+eight independent single-query split-attention jobs
+sharing resident query, key, value and interval data,
+with distinct partial and final allocations. All use
+4096 keys, 64 input channels and 64 output channels,
+and full, causal and window masks. Sixteen dispatches
+perform the same mathematical work under an interleaved
+schedule, a grouped schedule with ordinary dependencies,
+and the same grouped schedule with one prepared read
+frontier. All schedules use the same validated
+`attention_split_job` phase recorders, poisoned scratch
+and destinations, and independent FP64 reference
+verification and output guards. Validation and job
+preparation are outside the timed interval. Existing
+single-job attention retains its numerical contract.
+Physical measurement of this composition is outstanding.
