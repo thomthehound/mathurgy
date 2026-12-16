@@ -9,6 +9,7 @@
 #include <mathurgy/gpu/fourier.hpp>
 #include <complex>
 #include <mathurgy/gpu/csr.hpp>
+#include <mathurgy/gpu/index.hpp>
 #include <mathurgy/gpu/block_csr.hpp>
 #include <mathurgy/gpu/spatial.hpp>
 #include <mathurgy/gpu/sliced_csr.hpp>
@@ -2846,10 +2847,89 @@ void benchmark_copy_frontier(Device& device, const std::filesystem::path& shader
 }
 
 template<class Device>
+void benchmark_csr_topology_frontier(Device& device, const std::filesystem::path& shaders) {
+    using gpu::memory;
+    auto fill = device.create_pipeline(gpu::kernel::fill32, shaders);
+    auto iota = device.create_pipeline(gpu::kernel::iota_uint, shaders);
+    auto network = device.create_pipeline(gpu::kernel::sort_network_uint, shaders);
+    auto rank = device.create_pipeline(gpu::kernel::radix_rank_uint, shaders);
+    auto scan = device.create_pipeline(gpu::kernel::scan_uint, shaders);
+    auto add = device.create_pipeline(gpu::kernel::scan_add_uint, shaders);
+    auto scatter = device.create_pipeline(gpu::kernel::radix_scatter_uint, shaders);
+    auto make_offsets = device.create_pipeline(gpu::kernel::csr_offsets, shaders);
+    auto make_columns = device.create_pipeline(gpu::kernel::csr_transpose_rows, shaders);
+    struct shape { unsigned rows, cols, entries; };
+    for (auto [rows, cols, entries] : {shape{17,33,255}, shape{97,257,4097}, shape{513,1025,65537}}) {
+        std::vector<std::uint32_t> offsets(rows+1), columns(entries), order(entries),
+            source_rows(entries), expected_offsets(cols+1), expected_indices(entries);
+        for (unsigned i=0; i<entries; ++i) {
+            ++offsets[(i%3 ? rows/2 : (i*73u)%rows)+1];
+            columns[i] = i%3 ? cols/2 : (i*17u)%cols;
+            ++expected_offsets[columns[i]+1];
+        }
+        std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+        std::partial_sum(expected_offsets.begin(), expected_offsets.end(), expected_offsets.begin());
+        for (unsigned r=0; r<rows; ++r)
+            for (unsigned j=offsets[r]; j<offsets[r+1]; ++j) source_rows[j]=r;
+        std::iota(order.begin(), order.end(), 0u);
+        std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) { return columns[a]<columns[b]; });
+        for (unsigned i=0; i<entries; ++i) expected_indices[i]=source_rows[order[i]];
+        gpu::validate_csr(rows, cols, offsets, columns);
+        auto source_offsets = foundation_upload(device, offsets);
+        auto source_columns = foundation_upload(device, columns);
+        auto keys = gpu::allocate<std::uint32_t>(device, entries, memory::device);
+        auto permutation = gpu::allocate<std::uint32_t>(device, entries, memory::device);
+        auto out_offsets = gpu::allocate<std::uint32_t>(device, cols+1, memory::device);
+        auto out_indices = gpu::allocate<std::uint32_t>(device, entries, memory::device);
+        auto read_offsets = gpu::allocate<std::uint32_t>(device, cols+1, memory::readback);
+        auto read_indices = gpu::allocate<std::uint32_t>(device, entries, memory::readback);
+        auto read_order = gpu::allocate<std::uint32_t>(device, entries, memory::readback);
+        std::vector<std::uint32_t> actual_offsets(cols+1), actual_indices(entries), actual_order(entries);
+        std::optional<gpu::radix_sort_uint<Device>> radix;
+        if (entries>256) radix.emplace(device, entries);
+        using Buffer = std::remove_reference_t<decltype(keys.native())>;
+        Buffer* frontier[]{&keys.native(), &permutation.native(), &source_offsets.native()};
+        const gpu::buffer_range<Buffer> reads[]{source_offsets.view().bytes(), permutation.view().bytes()},
+            writes[]{out_indices.view().bytes()};
+        for (int sample=-1; sample<3; ++sample)
+            for (unsigned slot=0; slot<2; ++slot) {
+                const bool batched = (slot + unsigned(sample+1)) % 2 != 0;
+                device.begin();
+                gpu::fill32(device, fill, out_offsets.view(), UINT32_MAX);
+                gpu::fill32(device, fill, out_indices.view(), UINT32_MAX);
+                gpu::fill32(device, fill, permutation.view(), UINT32_MAX);
+                device.submit();
+                foundation_sample(device, "csr_topology_frontier", rows, cols, entries, batched?1u:0u, sample, [&] {
+                    gpu::copy(device, source_columns.view(), keys.view());
+                    gpu::iota_uint(device, iota, entries, permutation.native());
+                    if (entries<=256)
+                        gpu::sort_network_uint(device, network, entries, keys.native(), permutation.native());
+                    else radix->record(rank, scan, add, scatter, keys.native(), permutation.native(), cols-1);
+                    if (batched) device.prepare_reads(frontier);
+                    gpu::csr_offsets(device, make_offsets, cols, entries, keys.native(), out_offsets.native());
+                    device.dispatch(make_columns, {gpu::scan_tiles(entries)}, reads, writes, {rows, entries, 0, 0});
+                }, [&] {
+                    device.begin();
+                    gpu::copy(device, out_offsets.view(), read_offsets.view());
+                    gpu::copy(device, out_indices.view(), read_indices.view());
+                    gpu::copy(device, permutation.view(), read_order.view());
+                    device.submit();
+                    read_offsets.read(actual_offsets);
+                    read_indices.read(actual_indices);
+                    read_order.read(actual_order);
+                    if (actual_offsets!=expected_offsets || actual_indices!=expected_indices || actual_order!=order)
+                        throw std::runtime_error("CSR topology frontier mismatch");
+                    return 0u;
+                });
+            }
+    }
+}
+
+template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,49> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "attention-single", "attention-frontier", "graph-heads", "nonlinear",
+    constexpr std::array<std::string_view,50> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "attention-single", "attention-frontier", "graph-heads", "nonlinear",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
-        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "radix-trace", "radix-probe", "probe-gap", "probe-gap-fine", "probe-clock", "probe-clock-profiling", "probe-clock-peak", "probe-composition", "dependency-frontier", "copy-frontier", "bandwidth", "campaign"};
+        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "radix-trace", "radix-probe", "probe-gap", "probe-gap-fine", "probe-clock", "probe-clock-profiling", "probe-clock-peak", "probe-composition", "dependency-frontier", "copy-frontier", "csr-topology-frontier", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
@@ -2863,6 +2943,8 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         benchmark_dependency_frontier(device,shaders);
     } else if (suite == "copy-frontier") {
         benchmark_copy_frontier(device,shaders);
+    } else if (suite == "csr-topology-frontier") {
+        benchmark_csr_topology_frontier(device,shaders);
     } else if (suite == "fourier") {
         benchmark_fourier(device,shaders);
     } else if (suite == "real-fourier") {

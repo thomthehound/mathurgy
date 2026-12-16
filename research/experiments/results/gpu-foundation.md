@@ -3920,3 +3920,86 @@ exercises the frontier followed by an overwrite of a
 copied source. The complete optimizer uses a frontier
 for its three readback consumers. Physical qualification
 and performance measurement are outstanding.
+
+#### Copy-source frontier qualification
+
+The 2026-12-16 Release `copy-frontier` campaign passes
+all 27 stages, 288 measured and 288 matching warm-up
+process samples. All 12 Vulkan processes use family 1,
+flags 14 and 64-bit timestamps. Recomputed medians and
+extrema agree with the summaries; all copied results
+pass exact verification.
+
+GPU interval / complete submission wall interval (us):
+
+| Elements per result | Results | Vulkan individual | Vulkan coalesced | D3D12 individual | D3D12 coalesced |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4096 | 8 | 20.12 / 69.55 | 19.62 / 67.40 | 17.40 / 86.60 | 16.92 / 80.75 |
+| 4096 | 64 | 175.70 / 260.45 | 175.98 / 258.75 | 165.32 / 277.55 | 164.86 / 271.70 |
+| 262144 | 8 | 35.68 / 130.95 | 31.98 / 127.05 | 81.86 / 189.50 | 82.64 / 193.15 |
+| 262144 | 64 | 956.60 / 1131.20 | 870.92 / 1042.75 | 953.74 / 1142.80 | 874.12 / 1059.40 |
+
+For the 64 MiB result population, GPU throughput improves
+1.098x Vulkan and 1.091x D3D12; wall throughput improves
+1.085x and 1.079x respectively. All six paired process
+medians improve in both domains on both APIs. GPU
+process-median ranges are 945.68–959.28 / 867.12–877.04 us
+on Vulkan and 949.00–959.40 / 865.72–875.76 us on D3D12.
+The smaller 64-result case has nearly unchanged GPU time.
+The 8 MiB case contains distinct slow and fast timing
+populations on both APIs, with overlapping process ranges;
+its medians do not establish a reliable ordering preference.
+
+Retain explicit copy-source dependency preparation for
+ready output populations. The result supports coalescing
+source dependencies, not requiring an extra preparation
+call before every copy. CPU result consumption is outside
+the timed interval. Same-recording numerical work, copies,
+destinations and publication remain intact. The installed
+consumer exercises a full and a ranged readback from one
+prepared source, together with an independent reduction
+result. The asynchronous copy/overwrite qualification
+remains a separate physical gate.
+
+### Numerical schedule audit
+
+Review of the resident numerical recording paths and
+qualified schedule comparisons distinguishes genuine
+producer dependencies from avoidable scheduling constraints.
+
+| Domain | Retention basis and dependency structure |
+| --- | --- |
+| Dense contraction and factorization | Retain split transpose contraction for narrow output populations, direct and blocked GEMM, and measured triangular/Cholesky panel widths. Panel/update and factor/solve chains carry real data dependencies; reuse retained factorizations rather than repeat them. |
+| Sparse and irregular | Preserve explicit scalar, fixed-width, adaptive, sliced and packed schedules: row distribution and reuse determine costs. CSR topology preparation separates sorted-key offsets from permutation-derived column indices; coalesce these independent consumers. |
+| Scan, reduction and ordering | Keep hierarchical partial/merge, scan upsweep/downsweep and radix rank/prefix/scatter phases. The dependency edges are real; cross-workgroup serial/cooperative completion is not an adequate replacement for measured hierarchical reduction. Packed segmented schedules retain extent-dependent advantages. |
+| Fourier and spectral | Retain local, staged and tiled transforms according to extent, population and layout. The seven-pass Bluestein path was retired only after the faster of the two fused tiled/independent paths beat it across the measured matrix. Axis transforms and spectral multiplication carry real dependencies; layout selection and materialization remain explicit. |
+| Iterative and structured | Retain ordinary and qualified completion schedules for CG/PCG; full completion wins the measured budgets, while terminal indirect commands remain a distinct delivery cost. Prefer the measured parallel destination-owned periodic traversal over scalar traversal where applicable. |
+| Nonlinear composition | Retain measured fused vector/Burgers materialization reductions and explicit split attention; apply shared dependency frontiers to graph heads without changing arithmetic. |
+
+Relevant comparisons are retained above, including the
+corrected default-queue repeat. The audit does not establish
+universally optimal kernel or resource schedules. Independent
+populations of larger numerical programs remain a lowering
+and qualification problem rather than a reason to introduce
+unmeasured native scheduling machinery.
+
+#### CSR topology frontier control
+
+CSR transpose copies source column keys and initializes a
+stable permutation before sorting. The offsets producer reads
+sorted keys; transposed column construction reads the
+permutation and original row offsets. Neither requires the
+other's output. Prepare these read dependencies together
+before either final producer, without changing sort order,
+topology storage or numerical-value refresh.
+
+The `csr-topology-frontier` control compares the same
+key copy, iota, network or radix sort, offsets and transposed
+column dispatches with ordinary and coalesced read dependencies.
+The three shapes cover 255, 4097 and 65537 entries, with
+empty rows and duplicate keys. Compare exact offsets, indices
+and stable permutation to independent host references. Alternate
+matched case order across samples. Timed intervals include
+topology generation; consumer readback/validation is separate.
+Physical qualification and performance measurement remain
+outstanding.

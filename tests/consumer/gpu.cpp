@@ -92,6 +92,8 @@ int main(int argc, char** argv) {
             db.matrix({d.inner, d.cols}),
             dc.matrix({d.rows, d.cols}));
         sum.record(cg.reduce, fill, dc.view(), total.view());
+        decltype(&dc.native()) sources[]{&dc.native(), &total.native()};
+        device.prepare_copy_sources(sources);
         gpu::copy(device, dc.view(), read_matrix.view());
         gpu::copy(device, dc.view(1, 3), read_window.view());
         gpu::copy(device, total.view(), read_total.view());

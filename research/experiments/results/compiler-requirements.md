@@ -315,6 +315,13 @@ publication and actual GPU dependencies distinct. The qualified Vulkan
 readback change improves the small GEMM population's
 consumer cost 1.74x without modifying the copy count
 or the numerical execution schedule.
+Prepare the GPU read visibility of independent copy sources
+at a shared transfer frontier when their consumers are ready.
+The matched 64 MiB same-recording delivery control improves
+GPU throughput 1.098x Vulkan and 1.091x D3D12 at unchanged
+copy count, dispatch order, payload and storage. Smaller
+populations show little benefit; selection depends on cost,
+source readiness and destination effects, not a fixed rule.
 
 ## Initial lowering scope
 

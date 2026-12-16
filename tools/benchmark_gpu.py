@@ -251,6 +251,10 @@ ATTENTION_FRONTIER_CASES = {
     for mask in range(3)
 }
 
+CSR_TOPOLOGY_FRONTIER_CASES = {("csr_topology_frontier", rows, cols, entries, variant)
+                               for rows, cols, entries in ((17, 33, 255), (97, 257, 4097), (513, 1025, 65537))
+                               for variant in range(2)}
+
 COPY_FRONTIER_CASES = {("copy_frontier", elements, jobs, 0, variant)
                        for elements in (4096, 262144) for jobs in (8, 64) for variant in range(2)}
 
@@ -475,6 +479,7 @@ FOUNDATION_SUITES = {
     "probe-composition": {case[0] for case in PROBE_COMPOSITION_CASES},
     "dependency-frontier": {case[0] for case in DEPENDENCY_FRONTIER_CASES},
     "copy-frontier": {case[0] for case in COPY_FRONTIER_CASES},
+    "csr-topology-frontier": {case[0] for case in CSR_TOPOLOGY_FRONTIER_CASES},
     "bandwidth": {case[0] for case in BANDWIDTH_CASES},
     "complex": {case[0] for case in COMPLEX_CASES},
     "fourier": {case[0] for case in FOURIER_CASES},
@@ -536,6 +541,8 @@ def foundation_cases(suite):
         return DEPENDENCY_FRONTIER_CASES
     if suite == "copy-frontier":
         return COPY_FRONTIER_CASES
+    if suite == "csr-topology-frontier":
+        return CSR_TOPOLOGY_FRONTIER_CASES
     if suite == "attention-single":
         return ATTENTION_SINGLE_CASES
     if suite == "attention-frontier":
