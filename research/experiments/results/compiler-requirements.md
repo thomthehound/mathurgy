@@ -277,13 +277,19 @@ consumers and cross-target qualification; no database engine is
 required by the calibration contract.
 
 Native synchronization cost depends on execution scope as well as
-logical resource dependencies. The preparation control exposes a 4.61x
-resident delivery difference from changing only the prior writer stage
-for small independent GEMMs. Distinguish already completed work from
-pending producers and readers; import completed device visibility at
-a submission boundary instead of serializing independent dispatches.
-Preserve genuine memory dependencies and explicit host publication.
-Measure the native synchronization plan with equivalent numerical work.
+logical resource dependencies. Import completed device visibility once
+at a submission boundary and distinguish completed work from pending
+producers and readers. The qualified Vulkan correction improves small
+resident GEMM throughput 4.97x at unchanged dispatch count.
+
+Do not minimize dispatch count as an independent objective. Preserve
+parallel ready work, express true dependency edges, and avoid ordering
+unrelated work through broad execution scopes. Group compatible
+dependencies where profitable; retain genuine memory dependencies and
+explicit host publication. Dispatch decomposition, fusion, barrier
+placement and submission boundaries are independent schedule choices.
+Compare complete useful-work delivery, latency and storage costs;
+neither fewer dispatches nor fewer barriers alone establish a better plan.
 
 ## Initial lowering scope
 

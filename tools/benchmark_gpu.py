@@ -358,6 +358,11 @@ PROBE_COMPOSITION_CASES = {
     ("probe_recovery_trace", 512, gap, 32, 0) for gap in (0, 8000)
 }
 
+DEPENDENCY_FRONTIER_CASES = {
+    ("dependency_frontier", side, side, 64, width)
+    for side in (128, 512) for width in (1, 8, 64)
+}
+
 CONTRACTION_SCHEDULE_CASES = {
     ("gemm_schedule", m, n, k, tile) for op, m, n, k, _ in FOUNDATION_CASES
     if op == "gemm" for tile in (32, 64)
@@ -455,6 +460,7 @@ FOUNDATION_SUITES = {
     "probe-clock-profiling": {case[0] for case in PROBE_CLOCK_CASES},
     "probe-clock-peak": {case[0] for case in PROBE_CLOCK_CASES},
     "probe-composition": {case[0] for case in PROBE_COMPOSITION_CASES},
+    "dependency-frontier": {case[0] for case in DEPENDENCY_FRONTIER_CASES},
     "bandwidth": {case[0] for case in BANDWIDTH_CASES},
     "complex": {case[0] for case in COMPLEX_CASES},
     "fourier": {case[0] for case in FOURIER_CASES},
@@ -510,6 +516,8 @@ def foundation_cases(suite):
         return PROBE_CLOCK_CASES
     if suite == "probe-composition":
         return PROBE_COMPOSITION_CASES
+    if suite == "dependency-frontier":
+        return DEPENDENCY_FRONTIER_CASES
     if suite == "attention-single":
         return ATTENTION_SINGLE_CASES
     if suite in SPATIAL_TRANSITION_CASES:

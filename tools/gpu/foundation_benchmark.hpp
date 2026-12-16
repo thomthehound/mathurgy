@@ -2730,10 +2730,71 @@ void benchmark_probe_composition(Device& device,const std::filesystem::path& sha
 }
 
 template<class Device>
+void benchmark_dependency_frontier(Device& device,const std::filesystem::path& shaders) {
+    using gpu::memory;
+    constexpr unsigned jobs=64;
+    auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
+    auto gemm=gpu::make_gemm_pipelines(device,shaders,fill);
+    for (unsigned side:{128u,512u}) {
+        const row_major_layout layout{side,side};
+        const auto n=layout.span_size();
+        std::vector<float> a(n),b(n),actual(n);
+        float column_sum=0;
+        for (unsigned c=0;c<side;++c) column_sum+=float(int(c%7)-3);
+        for (unsigned r=0;r<side;++r) for (unsigned c=0;c<side;++c)
+            b[r*side+c]=float(int(c%7)-3);
+        auto db=foundation_upload(device,b);
+        std::vector<decltype(db)> inputs,intermediate,outputs,readbacks;
+        for (unsigned j=0;j<jobs;++j) {
+            for (unsigned r=0;r<side;++r)
+                for (unsigned c=0;c<side;++c)
+                    a[r*side+c]=float(int(r%5)-2+int(j));
+            inputs.push_back(foundation_upload(device,a));
+            intermediate.push_back(gpu::allocate<float>(device,n,memory::device));
+            outputs.push_back(gpu::allocate<float>(device,n,memory::device));
+            readbacks.push_back(gpu::allocate<float>(device,n,memory::readback));
+        }
+        for (unsigned width:{1u,8u,64u})
+            foundation_samples(device,"dependency_frontier",side,side,jobs,width,[&] {
+                device.begin();
+                for (unsigned j=0;j<jobs;++j) {
+                    gpu::fill32(device,fill,intermediate[j].view(),-12345.f);
+                    gpu::fill32(device,fill,outputs[j].view(),-12345.f);
+                }
+                device.submit();
+            },[&] {
+                // Advance a population of independent producers before its consumers.
+                for (unsigned first=0;first<jobs;first+=width) {
+                    for (unsigned j=first;j<first+width;++j)
+                        gpu::gemm(device,gemm,inputs[j].matrix(layout),db.matrix(layout),
+                                  intermediate[j].matrix(layout));
+                    for (unsigned j=first;j<first+width;++j)
+                        gpu::gemm(device,gemm,intermediate[j].matrix(layout),db.matrix(layout),
+                                  outputs[j].matrix(layout));
+                }
+            },[&] {
+                device.begin();
+                for (unsigned j=0;j<jobs;++j)
+                    gpu::copy(device,outputs[j].view(),readbacks[j].view());
+                device.submit();
+                for (unsigned j=0;j<jobs;++j) {
+                    readbacks[j].read(actual);
+                    for (unsigned r=0;r<side;++r) for (unsigned c=0;c<side;++c) {
+                        const float expected=side*float(int(r%5)-2+int(j))*column_sum*b[r*side+c];
+                        if (actual[r*side+c]!=expected)
+                            throw std::runtime_error("dependency frontier GEMM mismatch");
+                    }
+                }
+                return 0u;
+            });
+    }
+}
+
+template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,45> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "attention-single", "nonlinear",
+    constexpr std::array<std::string_view,46> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "attention-single", "nonlinear",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
-        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "radix-trace", "radix-probe", "probe-gap", "probe-gap-fine", "probe-clock", "probe-clock-profiling", "probe-clock-peak", "probe-composition", "bandwidth", "campaign"};
+        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "radix-trace", "radix-probe", "probe-gap", "probe-gap-fine", "probe-clock", "probe-clock-profiling", "probe-clock-peak", "probe-composition", "dependency-frontier", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
@@ -2743,6 +2804,8 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         benchmark_probe_gap(device,shaders,suite != "probe-gap",clock_probe);
     } else if (suite == "probe-composition") {
         benchmark_probe_composition(device,shaders);
+    } else if (suite == "dependency-frontier") {
+        benchmark_dependency_frontier(device,shaders);
     } else if (suite == "fourier") {
         benchmark_fourier(device,shaders);
     } else if (suite == "real-fourier") {

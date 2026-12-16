@@ -3492,6 +3492,72 @@ or in the current recording retain explicit dependency
 barriers. Host publication retains its explicit memory
 dependency. Repeated reads still advance last use,
 so a subsequent writer respects outstanding readers.
-Physical qualification of this synchronization change
-and repeat measurement of the same preparation control
-are outstanding.
+
+#### Completed-prefix synchronization qualification
+
+The repeated 2026-12-15 Release campaign passes all
+27 stages and 432 measured and 432 matching warm-up
+process samples. All 12 Vulkan processes use family 1,
+flags 14 and 64-bit timestamps. The asynchronous
+submission and completion-aware workspace-pool
+qualifications pass on both APIs, including the
+retired producer with multiple readers and a later
+overwrite. Vulkan host-visible GEMM/reduction passes
+both shapes and all three CPU/GPU access cycles.
+
+Median resident wall time (ms) for 128 independent
+GEMMs after the timeline change:
+
+| GEMM side | Batch/depth | Vulkan compute | Vulkan transfer | D3D12 compute | D3D12 transfer |
+| ---: | --- | ---: | ---: | ---: |
+| 128 | 1/4 | 2.10220 | 2.12350 | 1.74545 | 1.90960 |
+| 128 | 16/4 | 0.18200 | 0.18030 | 0.22915 | 0.22970 |
+| 128 | 128/1 | 0.15490 | 0.15720 | 0.16940 | 0.17085 |
+| 512 | 1/4 | 7.84050 | 8.12325 | 10.11985 | 10.07975 |
+| 512 | 16/4 | 6.09495 | 6.13970 | 6.65150 | 6.77050 |
+| 512 | 128/1 | 6.03885 | 6.10685 | 6.49850 | 6.62315 |
+
+For a full batch of 128-cubed compute-prepared GEMMs,
+resident delivery improves 4.97x (0.77005 to 0.15490 ms)
+on Vulkan with unchanged dispatch count, kernels and
+numerical work. The new compute and transfer process
+median ranges overlap (0.14960–0.16040 and
+0.15410–0.15900 ms). Compute preparation also falls
+from 0.21050 to 0.13565 ms; it remains faster than
+transfer preparation at 0.50775 ms. The 512-cubed
+compute-prepared full batch improves 1.12x.
+D3D12 resident results remain comparable. The
+preparation-dependent Vulkan disparity is resolved.
+
+At batch/depth 1/4 the 128-cubed Vulkan submit phase
+remains 1.976 ms for 128 submissions, compared with
+0.49115 ms on D3D12. Completed-prefix visibility
+addresses unnecessary device ordering, not this
+remaining host admission cost. No assumption about
+physical unit occupancy or clock frequency follows
+from these wall intervals.
+
+#### Dependency frontier control
+
+The `dependency-frontier` foundation suite records
+64 independent two-GEMM chains in one timed submission,
+each with distinct inputs, intermediate and final
+storage. Every schedule executes 128 GEMMs with the
+same pipeline, shapes, storage, numerical contract and
+fully verified destinations. Chain groups of 1, 8 or
+64 record all producers in a group before its consumers;
+`inner` is the number of chains and `variant` is the
+group width. The intermediate and final destinations
+are poisoned in a completed preparation submission.
+Measure 128- and 512-square problems. Preparation and
+readback verification are outside the timed numerical
+batch.
+
+The control examines dependency placement within an
+active recording independently of the completed-prefix
+correction. Each chain has a required RAW dependency.
+A native barrier's execution scope may nevertheless
+serialize unrelated work. Compare useful-work delivery
+at equal dispatch count and logical storage before
+changing in-recording synchronization. The physical
+comparison is outstanding.
