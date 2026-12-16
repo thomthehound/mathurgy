@@ -164,11 +164,15 @@ public:
         gemm_residual(device, kernels.residual, {rows, width, hidden}, activated, weights.contract.weight,
                       weights.contract.bias, a, c);
         normalize(c, weights.output_norm, a);
-        // Preserve normalized features for global pooling.
+        // Both heads consume normalized features and produce independent intermediates.
+        const column_mean_job pool(rows, width, a, pooled_workspace, pooled);
         linear(rows, width, width, a, weights.direction_in, b, activation::silu);
+        pool.record_partials(device, kernels.pool_partial);
+        buffer* head_inputs[]{&b, &pooled_workspace};
+        device.prepare_reads(head_inputs);
         gemm_three(device, kernels.three, rows, width, activation::tanh,
                    b, weights.direction_out.weight, weights.direction_out.bias, direction);
-        column_mean(device, kernels.pool_partial, kernels.pool_final, rows, width, a, pooled_workspace, pooled);
+        pool.record_final(device, kernels.pool_final);
         gemv_activation(device, kernels.vector, width, width, activation::silu,
                         pooled, weights.scale_in.weight, weights.scale_in.bias, pooled_hidden);
         gemm_three(device, kernels.three, 1, width, activation::identity,

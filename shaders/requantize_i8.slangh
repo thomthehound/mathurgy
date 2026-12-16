@@ -1,0 +1,21 @@
+uint requantize(int v,uint multiplier,uint shift,int zero_point,uint max_product_input)
+{
+    uint magnitude=v<0?0u-asuint(v):asuint(v);
+    // An overflowing product divided by at most 2^24 is >= 256:
+    // either sign must saturate even after the largest zero-point offset.
+    uint q=255;
+    if (magnitude<=max_product_input)
+    {
+        uint product=magnitude*multiplier;
+        q=product>>shift;
+        if (shift!=0)
+        {
+            uint midpoint=1u<<(shift-1);
+            uint remainder=product&((midpoint<<1)-1u);
+            q+=uint(remainder>midpoint || (remainder==midpoint && (q&1u)!=0));
+        }
+        q=min(q,255u);
+    }
+    int result=(v<0?-int(q):int(q))+zero_point;
+    return asuint(clamp(result,-128,127))&255u;
+}

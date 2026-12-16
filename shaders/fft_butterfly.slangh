@@ -1,0 +1,27 @@
+// Each invocation owns disjoint butterfly pairs at a given stage.
+#ifndef MATHURGY_FFT_TILE
+#define MATHURGY_FFT_TILE 1
+#endif
+groupshared float2 values[1024*MATHURGY_FFT_TILE];
+
+void fft_butterflies(uint lane, uint local_length, uint length, uint conjugate_root,
+                     uint transform=0u)
+{
+    GroupMemoryBarrierWithGroupSync();
+    for (uint width=2;width<=local_length;width*=2)
+    {
+        uint half_width=width/2;
+        for (uint i=lane;i<local_length/2;i+=128/MATHURGY_FFT_TILE)
+        {
+            uint j=i%half_width, a=(i/half_width)*width+j, b=a+half_width;
+            float2 w=roots[j*(length/width)];
+            w.y=asfloat(asuint(w.y)^conjugate_root);
+            a=a*MATHURGY_FFT_TILE+transform;
+            b=b*MATHURGY_FFT_TILE+transform;
+            float2 u=values[a], v=complex_product(values[b],w);
+            values[a]=u+v;
+            values[b]=u-v;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+}

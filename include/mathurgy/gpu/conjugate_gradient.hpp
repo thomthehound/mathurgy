@@ -60,12 +60,16 @@ struct cg_completion_pipelines {
     std::optional<cg_residual_completion<Pipeline>> update;
 };
 
-// FP32 conjugate gradient for a square SPD dense or CSR matrix. The matrix,
+// FP32 conjugate gradient for a square SPD linear operator, including dense
+// and CSR matrices. A positive-semidefinite operator requires the caller to
+// restrict the recurrence to its positive-definite subspace. The operator,
 // preconditioner and solution storage are borrowed; the matrix and inverse
 // diagonal remain immutable throughout the recurrence. The solution must not
 // alias the matrix or preconditioner. CSR topology is valid at ingestion.
 // The scalar CSR schedule uses csr_cg_scalar; other CSR schedules use
-// csr_spmv, and dense matrices use gemv_fp32.
+// csr_spmv, and dense matrices use gemv_fp32. A matrix-free operator supplies
+// rows(), cols(), dispatch_groups() and record(device,pipeline,input,output,args).
+// Its direct and indirect grids must agree; zero indirect X groups do no work.
 // Explicit completion pipelines select scalar CSR curvature fusion or
 // full iteration fusion. They must match the preconditioning mode and
 // the device's memory publication contract.
@@ -88,7 +92,7 @@ class conjugate_gradient {
     using vector = buffer_view<float, buffer>;
     using preconditioner_type = diagonal_preconditioner<Pipeline, buffer>;
     static constexpr bool dense = std::is_same_v<Matrix, matrix_view<float, buffer>>;
-    static_assert(dense || std::is_same_v<Matrix, csr_view<float, std::uint32_t, buffer>>);
+    static constexpr bool csr = std::is_same_v<Matrix, csr_view<float, std::uint32_t, buffer>>;
     using range = buffer_range<buffer>;
     std::uint32_t rows, tiles;
     csr_row_lanes row_lanes;
@@ -121,40 +125,53 @@ class conjugate_gradient {
             validate_matrix_indexing(a);
         } else {
             n = a.rows(); cols = a.cols();
-            if (!a.nnz() || a.nnz() > 65535u * 256)
-                throw std::invalid_argument("invalid CG CSR extent");
+            if constexpr (csr)
+                if (!a.nnz() || a.nnz() > 65535u * 256)
+                    throw std::invalid_argument("invalid CG CSR extent");
         }
-        if (!n || n > 65535 || cols != n || x.size() != n ||
+        // Dense and CSR retain their existing matrix execution domains.
+        constexpr auto max_rows=(dense || csr)?65535u:65535u*256;
+        if (!n || n > max_rows || cols != n || x.size() != n ||
             !std::isfinite(tolerance) || tolerance < 0 ||
             (preconditioner && preconditioner->inverse.size() != n))
             throw std::invalid_argument("invalid CG extent or squared tolerance");
         return static_cast<std::uint32_t>(n);
     }
 
-    static std::uint32_t matrix_groups(std::uint32_t n, csr_row_lanes schedule, bool fused) {
-        if (fused && (dense || schedule != csr_row_lanes::scalar))
+    static std::uint32_t matrix_groups(const Matrix& a, std::uint32_t n, csr_row_lanes schedule, bool fused) {
+        if (fused && (!csr || schedule != csr_row_lanes::scalar))
             throw std::invalid_argument("fused curvature requires scalar CSR");
-        if constexpr (dense) {
+        if constexpr (csr) {
+            return schedule == csr_row_lanes::scalar ? scan_tiles(n) : spmv_groups(n, schedule);
+        } else {
             if (schedule != csr_row_lanes::workgroup)
                 throw std::invalid_argument("CSR row schedule requires a CSR matrix");
-            return n;
-        } else return schedule == csr_row_lanes::scalar ? scan_tiles(n) : spmv_groups(n, schedule);
+            if constexpr (dense) return n;
+            else {
+                const auto count=a.dispatch_groups();
+                if (!count || count>65535)
+                    throw std::invalid_argument("invalid CG operator dispatch extent");
+                return count;
+            }
+        }
     }
 
     bool scalar_csr() const {
-        return !dense && row_lanes == csr_row_lanes::scalar;
+        return csr && row_lanes == csr_row_lanes::scalar;
     }
 
     void multiply(vector input, buffer* arguments = nullptr) {
         const auto output = view<float>(scratch[product_slot], 0, rows);
         if constexpr (dense)
             gemv(device, matvec, kernels.fill, matrix, input, output, matrix_op::none, arguments);
-        else
+        else if constexpr (csr)
             spmv(device, matvec, kernels.fill, matrix, input, output, arguments, row_lanes);
+        else
+            matrix.record(device,matvec,input,output,arguments);
     }
 
     void record_curvature() {
-        if constexpr (!dense) {
+        if constexpr (csr) {
             const range reads[]{matrix.offsets().bytes(), matrix.indices().bytes(), matrix.values().bytes(),
                                 range(scratch[direction_slot])},
                         writes[]{range(scratch[product_slot]), range(scratch[partials_slot]),
@@ -199,7 +216,7 @@ public:
                        const cg_completion_pipelines<Pipeline>* fused_iteration = nullptr)
         : device(d), kernels(p), matvec(matrix_vector), completion(fused_iteration),
           rows(extent(a, x, tolerance, diagonal)), tiles(scan_tiles(rows)),
-          row_lanes(schedule), matvec_groups(matrix_groups(rows, schedule, completion != nullptr)),
+          row_lanes(schedule), matvec_groups(matrix_groups(a, rows, schedule, completion != nullptr)),
           tolerance_squared(tolerance), matrix(a), solution(x), preconditioner(diagonal),
           scratch(allocate_scratch(d, rows, tiles, preconditioner.has_value())),
           row_args(d.allocate(sizeof(groups), memory::device, buffer_usage::indirect)),
@@ -210,7 +227,7 @@ public:
     void record_init(vector rhs) {
         if (rhs.size() != rows) throw std::invalid_argument("invalid CG right-hand side");
         if (scalar_csr()) {
-            if constexpr (!dense) {
+            if constexpr (csr) {
                 if (preconditioner) {
                     const range reads[]{matrix.offsets().bytes(),matrix.indices().bytes(),matrix.values().bytes(),
                                         solution.bytes(),rhs.bytes(),preconditioner->inverse.bytes()},
@@ -245,7 +262,7 @@ public:
         if (completion) record_curvature();
         else {
             if (scalar_csr()) {
-                if constexpr (!dense) {
+                if constexpr (csr) {
                     const range reads[]{matrix.offsets().bytes(),matrix.indices().bytes(),matrix.values().bytes(),
                                         range(scratch[direction_slot])},
                                 writes[]{range(scratch[product_slot]),range(scratch[partials_slot])};
@@ -288,7 +305,7 @@ public:
         const auto norm_partials = view<float>(scratch[partials_slot],0,tiles).bytes();
         const range partial_output[]{tiles == 1 ? total.bytes() : norm_partials};
         if (scalar_csr()) {
-            if constexpr (!dense) {
+            if constexpr (csr) {
                 const range reads[]{matrix.offsets().bytes(),matrix.indices().bytes(),matrix.values().bytes(),
                                     solution.bytes(),rhs.bytes()};
                 device.dispatch(kernels.csr_residual_sq,{tiles},reads,partial_output,{rows,0,0,0});
@@ -299,7 +316,7 @@ public:
             device.dispatch(kernels.squared_distance,{tiles},reads,partial_output,{rows,256,0,0});
         }
         if (tiles > 1)
-            reduce_blocks_32(device,kernels.reduce,tiles,256,norm_partials,total.bytes());
+            reduce_blocks_32(device,kernels.reduce,tiles,tiles,norm_partials,total.bytes());
     }
 
     // Copy the public state prefix after any recorded batch. The optional

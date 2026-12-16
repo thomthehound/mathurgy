@@ -543,18 +543,84 @@ void qualify_csr_cg_batch(Device& device,const std::filesystem::path& shaders) {
         auto rs=gpu::allocate<iteration_state>(device,count,memory::readback);
         std::vector<float> actual(data.rhs.size());
         std::vector<iteration_state> states(count);
-        for (bool preconditioned : {false,true}) for (unsigned budget : {0u,limit}) {
-            constexpr float tolerance=1e-10f;
-            device.begin(); gpu::copy(device,initial.view(),x.view());
+        constexpr float tolerance=1e-10f;
+        const auto record=[&](bool preconditioned,unsigned budget) {
             if (preconditioned)
                 gpu::record_csr_cg_batch<true>(device,pcg,o.view(),i.view(),v.view(),rhs.view(),x.view(),
                                                state.view(),tolerance,budget,inv.view());
             else
                 gpu::record_csr_cg_batch(device,cg,o.view(),i.view(),v.view(),rhs.view(),x.view(),
                                           state.view(),tolerance,budget);
+        };
+        const auto observe=[&] {
             gpu::copy(device,x.view(),rx.view()); gpu::copy(device,state.view(),rs.view());
             device.submit(); rx.read(actual); rs.read(states);
-            data.verify(n,actual,states,tolerance,budget,true);
+        };
+        for (bool preconditioned : {false,true}) {
+            for (unsigned budget : {0u,limit}) {
+                device.begin(); gpu::copy(device,initial.view(),x.view());
+                record(preconditioned,budget);
+                observe();
+                data.verify(n,actual,states,tolerance,budget,true);
+            }
+            if (n!=129 || !wide) continue;
+            // A new resident dispatch starts from the current iterate.
+            // Measure the replacement residual independently before continuing.
+            device.begin(); gpu::copy(device,initial.view(),x.view());
+            record(preconditioned,3);
+            observe();
+            const auto interrupted=actual;
+            const auto before=states;
+            if (std::none_of(before.begin()+2,before.end(),[](const auto& s) {
+                    return s.status==iteration_status::running && s.iterations==3;
+                }))
+                throw std::runtime_error("CSR restart fixture did not interrupt a running solve");
+            device.begin(); record(preconditioned,0); observe();
+            if (actual!=interrupted) throw std::runtime_error("CSR residual replacement changed iterate");
+            double max_norm_error=0.,max_recursive_gap=0.;
+            for (unsigned system=0;system<count;++system) {
+                const auto base=std::size_t(system)*n,first=std::size_t(system)*data.columns.size();
+                double squared=0.,rounding_squared=0.;
+                for (unsigned r=0;r<n;++r) {
+                    double ax=0.,magnitude=std::abs(double(data.rhs[base+r]));
+                    for (auto j=data.offsets[r];j<data.offsets[r+1];++j) {
+                        const double term=double(data.values[first+j])*actual[base+data.columns[j]];
+                        ax+=term; magnitude+=std::abs(term);
+                    }
+                    const double error=double(data.rhs[base+r])-ax;
+                    const double rounding=8*std::numeric_limits<float>::epsilon()*magnitude;
+                    squared+=error*error; rounding_squared+=rounding*rounding;
+                }
+                const auto& state=states[system];
+                const double norm=std::sqrt(squared),observed=std::sqrt(double(state.residual_squared));
+                const double error=std::abs(observed-norm);
+                const auto expected_status=state.residual_squared<=tolerance?
+                    iteration_status::residual_converged:iteration_status::running;
+                if (state.status!=expected_status || state.iterations || state.coefficient!=0.f ||
+                    !(error<=std::sqrt(rounding_squared)+16*std::numeric_limits<float>::epsilon()*norm))
+                    throw std::runtime_error("CSR restart residual or state mismatch");
+                max_norm_error=std::max(max_norm_error,error);
+                max_recursive_gap=std::max(max_recursive_gap,std::abs(observed-
+                    std::sqrt(double(before[system].residual_squared))));
+            }
+            device.begin(); record(preconditioned,limit); observe();
+            // Count iterations across both dispatches only for the host
+            // qualification; the published count is per recurrence.
+            unsigned min_steps=limit+3,max_steps=0;
+            for (unsigned system=2;system<count;++system) {
+                if (states[system].iterations>limit)
+                    throw std::runtime_error("CSR restarted solver exceeded budget");
+                states[system].iterations+=before[system].iterations;
+                min_steps=std::min(min_steps,states[system].iterations);
+                max_steps=std::max(max_steps,states[system].iterations);
+            }
+            data.verify(n,actual,states,tolerance,limit+3,true);
+            if (min_steps==max_steps)
+                throw std::runtime_error("CSR restart fixture did not exercise distinct convergence counts");
+            std::cout << (preconditioned?"PCG":"CG") << " residual replacement: " << count
+                      << " systems, maximum residual norm error " << max_norm_error
+                      << ", maximum recursive/recomputed norm gap " << max_recursive_gap
+                      << ", successful iteration range " << min_steps << '-' << max_steps << '\n';
         }
     }
     std::cout << "Batched resident CSR CG/PCG: independent coefficients, varied sparsity and conditioning, convergence, breakdown and zero budget passed\n";

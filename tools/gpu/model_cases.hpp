@@ -128,6 +128,8 @@ void qualify_model(Device& device, gpu::optimizer_pipelines<Pipeline> kernels) {
         device.begin();
         device.copy(hg, dg);
         model.record(dg, pg, pu, dp, log, next_pg, next_log, next_pu);
+        decltype(&next_pg) results[]{&next_pg, &next_pu, &next_log};
+        device.prepare_copy_sources(results);
         device.copy(next_pg, rg); device.copy(next_pu, ru); device.copy(next_log, rl);
         device.submit();
         rg.read(std::as_writable_bytes(std::span(actual_pg)));

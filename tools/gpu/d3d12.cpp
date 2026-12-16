@@ -1,11 +1,23 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
 #include <mathurgy/d3d12/runtime.hpp>
 #include "gemm_cases.hpp"
 #include "view_cases.hpp"
 #include "layout_cases.hpp"
 #include "linear_algebra_cases.hpp"
 #include "direct_solve_cases.hpp"
+#include "qr_cases.hpp"
+#include "eigen_cases.hpp"
+#include "precision_cases.hpp"
 #include "allocation_cases.hpp"
 #include "vector_cases.hpp"
+#include "complex_cases.hpp"
+#include "fourier_cases.hpp"
+#include "field_cases.hpp"
 #include "cg_cases.hpp"
 #include "host_visible_cases.hpp"
 #include "async_cases.hpp"
@@ -24,7 +36,9 @@
 #include "foundation_benchmark.hpp"
 #include "sparse_lifecycle.hpp"
 #include "provisioned_execution.hpp"
+#include "execution_plan.hpp"
 #include "inflight_execution.hpp"
+#include "overlap_stream_benchmark.hpp"
 #include "wide_matrix_cases.hpp"
 #include "sort_cases.hpp"
 #include "sparse_cases.hpp"
@@ -34,9 +48,57 @@
 #include "completion_cases.hpp"
 #include "reduce_by_key_cases.hpp"
 #include "indexed_cases.hpp"
+#include "attention_cases.hpp"
+#include "nonlinear_cases.hpp"
 #include "energy_cases.hpp"
+#include <cstdio>
+#include "spatial_hold.hpp"
+
+namespace {
+void spatial_context_prime(std::string_view mode,unsigned index,const char* hold=nullptr) {
+    using Microsoft::WRL::ComPtr;
+    const auto check=[](HRESULT result,const char* operation) {
+        if (FAILED(result))
+            throw std::runtime_error(std::string(operation)+": HRESULT "+
+                                     std::to_string(static_cast<unsigned>(result)));
+    };
+    if (mode=="process") return;
+    ComPtr<IDXGIFactory4> factory;
+    check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)),"CreateDXGIFactory1");
+    if (mode=="factory") return;
+    ComPtr<IDXGIAdapter1> adapter;
+    check(factory->EnumAdapters1(index,&adapter),"EnumAdapters1");
+    DXGI_ADAPTER_DESC1 desc{};
+    check(adapter->GetDesc1(&desc),"GetDesc1");
+    if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) throw std::runtime_error("physical adapter required");
+    std::cout << "D3D12 adapter " << index << ", vendor " << desc.VendorId
+              << ", device " << desc.DeviceId << '\n';
+    if (mode=="adapter") return;
+    ComPtr<ID3D12Device> device;
+    check(D3D12CreateDevice(adapter.Get(),D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(&device)),"D3D12CreateDevice");
+    ComPtr<ID3D12CommandQueue> queue;
+    if (mode!="device" && mode!="device-split") {
+        D3D12_COMMAND_QUEUE_DESC queue_desc{};
+        queue_desc.Type=mode=="queue-direct"?D3D12_COMMAND_LIST_TYPE_DIRECT:
+                        mode=="queue-copy"?D3D12_COMMAND_LIST_TYPE_COPY:D3D12_COMMAND_LIST_TYPE_COMPUTE;
+        check(device->CreateCommandQueue(&queue_desc,IID_PPV_ARGS(&queue)),"CreateCommandQueue");
+    }
+    if (hold) {
+        mathurgy::qualification::wait_spatial_release(hold);
+        if (mode=="queue-split" || mode=="device-split") {
+            queue.Reset();
+            std::cout << "spatial split,queue,PASS\n";
+            mathurgy::qualification::wait_spatial_release(hold);
+            device.Reset();
+            std::cout << "spatial split,device,PASS\n";
+            mathurgy::qualification::wait_spatial_release(hold);
+        }
+    }
+}
+}
 
 int main(int argc, char** argv) {
+    const auto host_placement=[](const mathurgy::d3d12::buffer&,bool direct) { return std::string(direct?"d3d12:write_back":"d3d12:readback"); };
     using namespace mathurgy;
     using namespace mathurgy::qualification;
     try {
@@ -81,6 +143,53 @@ int main(int argc, char** argv) {
             if (std::string_view(argv[1]) == "--bench-completion")
                 benchmark_completion(device, probe, argv[2]);
             else qualify_completion(device, probe);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--nonlinear") {
+            d3d12::device device(adapter_index(argv[3]));
+            qualify_nonlinear(device,argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--attention") {
+            d3d12::device device(adapter_index(argv[3]));
+            qualify_attention(device,argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--indexed") {
+            d3d12::device device(adapter_index(argv[3]));
+            const std::filesystem::path shaders(argv[2]);
+            auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
+            qualify_indexed(device,shaders,fill);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--precision") {
+            d3d12::device device(adapter_index(argv[3]));
+            qualify_precision(device,argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--eigen") {
+            d3d12::device device(adapter_index(argv[3]));
+            qualify_eigensystems(device, argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--qr") {
+            d3d12::device device(adapter_index(argv[3]));
+            qualify_qr(device, argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--field") {
+            d3d12::device device(adapter_index(argv[3]));
+            qualify_field(device, argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--fourier") {
+            d3d12::device device(adapter_index(argv[3]));
+            qualify_fourier(device, argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--complex") {
+            d3d12::device device(adapter_index(argv[3]));
+            qualify_complex(device, argv[2]);
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--list") {
@@ -135,13 +244,29 @@ int main(int argc, char** argv) {
                                   gpu::kernel::gemm_int15_dot4);
             return 0;
         }
+        if (argc == 4 && (std::string_view(argv[1]) == "--bench-sustained-gemm" ||
+                          std::string_view(argv[1]) == "--bench-gemm-preparation")) {
+            d3d12::device device(adapter_index(argv[3]),8);
+            benchmark_sustained_gemm(device,argv[2],host_placement,std::string_view(argv[1]) == "--bench-gemm-preparation");
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--bench-overlap-stream") {
+            d3d12::device device(adapter_index(argv[3]),8);
+            benchmark_overlap_stream(device,argv[2],host_placement);
+            return 0;
+        }
         if (argc == 4 && (std::string_view(argv[1]) == "--bench-inflight-execution" ||
                           std::string_view(argv[1]) == "--bench-inflight-placement" ||
                           std::string_view(argv[1]) == "--bench-inflight-fusion")) {
             d3d12::device device(adapter_index(argv[3]),8);
             const auto mode=std::string_view(argv[1]);
             benchmark_inflight(device,argv[2],mode=="--bench-inflight-fusion"?inflight_study::fusion:
-                mode=="--bench-inflight-placement"?inflight_study::placement:inflight_study::execution);
+                mode=="--bench-inflight-placement"?inflight_study::placement:inflight_study::execution,host_placement);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--bench-execution-plan") {
+            d3d12::device device(adapter_index(argv[3]));
+            benchmark_execution_plan(device,argv[2]);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-provisioned-execution") {
@@ -154,9 +279,57 @@ int main(int argc, char** argv) {
             benchmark_sparse_lifecycle(device);
             return 0;
         }
+        if ((argc == 5 || argc == 6 || argc == 7) && std::string_view(argv[1]) == "--bench-spatial-prime") {
+            FILE* output=nullptr;
+            if (freopen_s(&output,argv[4],"w",stdout)!=0)
+                throw std::runtime_error("cannot open spatial prime output");
+            const std::string_view mode=argc>=6?argv[5]:"sustained";
+            const bool split=mode=="device-split" || mode=="queue-split";
+            if ((argc==7 && !split && mode!="device" && mode!="queue") ||
+                (split && argc!=7))
+                throw std::invalid_argument("invalid retained intervention");
+            if (mode=="process" || mode=="factory" || mode=="adapter" || mode=="device" || mode=="queue" ||
+                mode=="queue-direct" || mode=="queue-copy" || split) {
+                spatial_context_prime(mode,adapter_index(argv[3]),argc==7?argv[6]:nullptr);
+            } else {
+                d3d12::device device(adapter_index(argv[3]));
+                if (mode=="sustained") {
+                    benchmark_foundation(device,argv[2],"spatial-regime");
+                } else if (mode=="empty") {
+                    device.begin(); device.submit();
+                } else if (mode=="setup" || mode=="dispatch") {
+                    auto fill=device.create_pipeline(gpu::kernel::fill32,argv[2]);
+                    auto output=gpu::allocate<float>(device,1,gpu::memory::host_visible);
+                    const std::array<float,1> seed{-12345.f};
+                    {
+                        auto mapped=output.template map<gpu::host_access::write>();
+                        mapped.write(seed);
+                    }
+                    if (mode=="dispatch") {
+                        device.begin();
+                        gpu::fill32(device,fill,output.view(),42.f);
+                        device.publish_host(output.native());
+                        device.submit();
+                        std::array<float,1> actual{};
+                        auto mapped=output.template map<gpu::host_access::read>();
+                        mapped.read(actual);
+                        if (actual[0]!=42.f) throw std::runtime_error("minimal intervention numerical mismatch");
+                    }
+                } else if (mode!="context") {
+                    throw std::invalid_argument("invalid spatial prime mode");
+                }
+            }
+            if (mode!="sustained") std::cout << "spatial prime," << mode << ",PASS\n";
+            std::cout.flush();
+            if (!std::cout) throw std::runtime_error("spatial prime output failed");
+            return 0;
+        }
         if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--bench-foundation") {
+            const std::string_view suite=argc==5?argv[4]:"all";
+            if (suite=="probe-clock-profiling" || suite=="probe-clock-peak")
+                throw std::invalid_argument("clock override requires Vulkan");
             d3d12::device device(adapter_index(argv[3]));
-            benchmark_foundation(device, argv[2], argc == 5 ? argv[4] : "all");
+            benchmark_foundation(device, argv[2], suite);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-dot") {
@@ -173,7 +346,7 @@ int main(int argc, char** argv) {
             d3d12::report_capabilities(adapter_index(argv[2]));
             return 0;
         }
-        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-d3d12 <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --memory <shader-directory> <adapter-index> <write-back|write-combine> | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --bench-significand53-matrix-native <shader-directory> <adapter-index> | --bench-significand53-matrix <shader-directory> <adapter-index> | --bench-significand-matrix-native <shader-directory> <adapter-index> | --bench-significand-matrix <shader-directory> <adapter-index> | --bench-wide-matrix <shader-directory> <adapter-index> | --bench-foundation <shader-directory> <adapter-index> [suite] | --bench-dot <shader-directory> <adapter-index> | --list | --capabilities <adapter-index>");
+        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-d3d12 <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --memory <shader-directory> <adapter-index> <write-back|write-combine> | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --bench-significand53-matrix-native <shader-directory> <adapter-index> | --bench-significand53-matrix <shader-directory> <adapter-index> | --bench-significand-matrix-native <shader-directory> <adapter-index> | --bench-significand-matrix <shader-directory> <adapter-index> | --bench-wide-matrix <shader-directory> <adapter-index> | --bench-foundation <shader-directory> <adapter-index> [suite] | --bench-dot <shader-directory> <adapter-index> | --bench-overlap-stream <shader-directory> <adapter-index> | --bench-sustained-gemm <shader-directory> <adapter-index> | --bench-gemm-preparation <shader-directory> <adapter-index> | --bench-execution-plan <shader-directory> <adapter-index> | --nonlinear <shader-directory> <adapter-index> | --attention <shader-directory> <adapter-index> | --indexed <shader-directory> <adapter-index> | --precision <shader-directory> <adapter-index> | --eigen <shader-directory> <adapter-index> | --qr <shader-directory> <adapter-index> | --field <shader-directory> <adapter-index> | --fourier <shader-directory> <adapter-index> | --complex <shader-directory> <adapter-index> | --list | --capabilities <adapter-index>");
         const std::filesystem::path shaders(argv[1]);
         d3d12::device device(adapter_index(argv[2]));
         auto pack_fp16 = device.create_pipeline(gpu::kernel::pack_fp16, shaders);
@@ -282,13 +455,20 @@ int main(int argc, char** argv) {
         auto fused_vector = device.create_pipeline(gpu::kernel::vector_combine_add_fp32, shaders);
         qualify_vector(device, combine, update, fused_vector, resident_combine, resident_update, fp32_dot, fp32_reduce, fill);
         qualify_binding_reuse(device, shaders, combine, update);
+        qualify_complex(device, shaders);
+        qualify_fourier(device, shaders);
+        qualify_field(device, shaders);
         auto scalar_cg = device.create_pipeline(gpu::kernel::csr_cg_scalar, shaders);
         qualify_cg(device, cg, spmv, gemv, scalar_cg);
         qualify_pcg(device, shaders, cg, spmv, gemv, scalar_cg);
         qualify_csr_cg_schedules(device, shaders, cg, scalar_cg);
         qualify_csr_cg_batch(device,shaders);
         qualify_direct_solve(device, shaders, fill);
+        qualify_qr(device, shaders);
+        qualify_eigensystems(device, shaders);
         qualify_indexed(device,shaders,fill);
+        qualify_attention(device,shaders);
+        qualify_nonlinear(device,shaders);
         qualify_graph(device, contraction, affine, activation, residual, mean);
         auto rms = device.create_pipeline(gpu::kernel::masked_rms, shaders);
         auto rms_final = device.create_pipeline(gpu::kernel::masked_rms_final, shaders);

@@ -3,6 +3,7 @@
 #include <mathurgy/gpu/kernels.hpp>
 #include <span>
 #include <algorithm>
+#include <limits>
 
 namespace mathurgy::gpu {
 
@@ -12,6 +13,15 @@ inline std::uint32_t indexed_identity(indexed_operation op) {
     switch (op) {
     case indexed_operation::sum: case indexed_operation::maximum: return 0;
     case indexed_operation::minimum: return UINT32_MAX;
+    }
+    throw std::invalid_argument("invalid indexed reduction operation");
+}
+
+inline float indexed_fp32_identity(indexed_operation op) {
+    switch (op) {
+    case indexed_operation::sum: return 0.f;
+    case indexed_operation::minimum: return std::numeric_limits<float>::infinity();
+    case indexed_operation::maximum: return -std::numeric_limits<float>::infinity();
     }
     throw std::invalid_argument("invalid indexed reduction operation");
 }
@@ -100,17 +110,21 @@ void indexed_accumulate(Device& device, Pipeline& atomic, indexed_operation op,
 // incidence indices within values. Values and topology are borrowed independently.
 // Each incidence contributes once; repeated source indices contribute repeatedly.
 // Select indexed_gather_uint or indexed_gather_fp32 to match T.
-// FP32 supports sum only: each lane sums its strided entries in incidence order,
-// then a fixed radix-2 tree combines lanes. Ordinary finite normal/zero arithmetic;
-// no overflow or nonzero subnormal intermediates. No exact or order-independent sum.
+// FP32 sum uses ordinary finite normal/zero arithmetic; no overflow or
+// nonzero subnormal intermediates. Each lane sums its strided entries in
+// incidence order, then a fixed radix-2 tree combines lanes.
+// FP32 extrema compare binary32 encodings in numerical order, including
+// subnormals, infinities and -0 < +0. NaNs are outside the input domain.
+// Empty min/max use +infinity/-infinity respectively.
 template<class Device, class Pipeline, class T, class Buffer>
     requires (std::is_same_v<T,std::uint32_t> || std::is_same_v<T,float>)
 void indexed_reduce(Device& device, Pipeline& gather, Pipeline& fill, indexed_operation op,
                     buffer_view<T, Buffer> values, buffer_view<std::uint32_t, Buffer> offsets,
                     buffer_view<std::uint32_t, Buffer> incidence, buffer_view<T, Buffer> output) {
-    const auto identity=indexed_identity(op);
-    if constexpr (std::is_same_v<T,float>)
-        if (op!=indexed_operation::sum) throw std::invalid_argument("FP32 indexed reduction requires sum");
+    const T identity=[&] {
+        if constexpr (std::is_same_v<T,float>) return indexed_fp32_identity(op);
+        else return indexed_identity(op);
+    }();
     // The tiled schedule can have more groups than the destination count.
     if (output.size()>65535u*256 || offsets.size()!=output.size()+1 ||
         incidence.size()>65535u*256 || values.size()>65535u*256 ||
@@ -118,7 +132,7 @@ void indexed_reduce(Device& device, Pipeline& gather, Pipeline& fill, indexed_op
         throw std::invalid_argument("invalid indexed reduction extent");
     if (!output.size()) return;
     if (!incidence.size()) {
-        fill32(device,fill,output,static_cast<T>(identity));
+        fill32(device,fill,output,identity);
         return;
     }
     const buffer_range<Buffer> reads[]{values.bytes(),offsets.bytes(),incidence.bytes()}, writes[]{output.bytes()};
@@ -142,9 +156,10 @@ void indexed_reduce_tiled(Device& device, Pipeline& gather, Pipeline& finish, Pi
                           buffer_view<std::uint32_t, Buffer> tile_offsets,
                           buffer_view<std::uint32_t, Buffer> destination_tiles,
                           buffer_view<T, Buffer> partial, buffer_view<T, Buffer> output) {
-    const auto identity=indexed_identity(op);
-    if constexpr (std::is_same_v<T,float>)
-        if (op!=indexed_operation::sum) throw std::invalid_argument("FP32 indexed reduction requires sum");
+    const T identity=[&] {
+        if constexpr (std::is_same_v<T,float>) return indexed_fp32_identity(op);
+        else return indexed_identity(op);
+    }();
     if (output.size()>65535 || destination_tiles.size()!=output.size()+1 ||
         tile_offsets.size()!=partial.size()+1 ||
         (bool(partial.size())!=bool(incidence.size())) ||
@@ -152,13 +167,136 @@ void indexed_reduce_tiled(Device& device, Pipeline& gather, Pipeline& finish, Pi
         throw std::invalid_argument("invalid indexed tile reduction extent");
     if (!output.size()) return;
     if (!partial.size()) {
-        fill32(device,fill,output,static_cast<T>(identity));
+        fill32(device,fill,output,identity);
         return;
     }
     indexed_reduce(device,gather,fill,op,values,tile_offsets,incidence,partial);
     const auto count=static_cast<std::uint32_t>(output.size());
     const buffer_range<Buffer> reads[]{partial.bytes(),destination_tiles.bytes()}, writes[]{output.bytes()};
     device.dispatch(finish,{count},reads,writes,{static_cast<std::uint32_t>(op),count,count,0});
+}
+
+// Value and original source index of each non-NaN FP32 extremum. Equal
+// encodings select the lowest source index, independent of incidence order.
+// Empty destinations publish the scalar identity and UINT32_MAX; a real
+// infinity wins over that empty identity. Writable ranges must be disjoint.
+template<class Device, class Pipeline, class Buffer>
+void indexed_arg_reduce(Device& device, Pipeline& gather, Pipeline& fill, indexed_operation op,
+                        buffer_view<float, Buffer> values,
+                        buffer_view<std::uint32_t, Buffer> offsets,
+                        buffer_view<std::uint32_t, Buffer> incidence,
+                        buffer_view<float, Buffer> output,
+                        buffer_view<std::uint32_t, Buffer> arguments) {
+    if (op!=indexed_operation::minimum && op!=indexed_operation::maximum)
+        throw std::invalid_argument("indexed argument reduction requires an extremum");
+    if (output.size()!=arguments.size() || output.size()>65535u*256 ||
+        offsets.size()!=output.size()+1 || incidence.size()>65535u*256 ||
+        values.size()>65535u*256 || (incidence.size() && (!output.size() || !values.size())))
+        throw std::invalid_argument("invalid indexed argument reduction extent");
+    if (!output.size()) return;
+    if (!incidence.size()) {
+        fill32(device,fill,output,indexed_fp32_identity(op));
+        fill32(device,fill,arguments,UINT32_MAX);
+        return;
+    }
+    const buffer_range<Buffer> reads[]{values.bytes(),offsets.bytes(),incidence.bytes()},
+        writes[]{output.bytes(),arguments.bytes()};
+    const auto count=static_cast<std::uint32_t>(output.size());
+    const groups grid=count<=65535u ? groups{count} : groups{256,(count+255)/256};
+    device.dispatch(gather,grid,reads,writes,{static_cast<std::uint32_t>(op),count,grid.x,0});
+}
+
+// Partial values and arguments are caller-owned, one pair per incidence tile.
+// Final publication retains original source indices, not tile ordinals.
+template<class Device, class Pipeline, class Buffer>
+void indexed_arg_reduce_tiled(Device& device, Pipeline& gather, Pipeline& finish, Pipeline& fill,
+                              indexed_operation op, buffer_view<float, Buffer> values,
+                              buffer_view<std::uint32_t, Buffer> incidence,
+                              buffer_view<std::uint32_t, Buffer> tile_offsets,
+                              buffer_view<std::uint32_t, Buffer> destination_tiles,
+                              buffer_view<float, Buffer> partial_values,
+                              buffer_view<std::uint32_t, Buffer> partial_arguments,
+                              buffer_view<float, Buffer> output,
+                              buffer_view<std::uint32_t, Buffer> arguments) {
+    if (op!=indexed_operation::minimum && op!=indexed_operation::maximum)
+        throw std::invalid_argument("indexed argument reduction requires an extremum");
+    if (output.size()!=arguments.size() || output.size()>65535 ||
+        destination_tiles.size()!=output.size()+1 ||
+        partial_values.size()!=partial_arguments.size() ||
+        tile_offsets.size()!=partial_values.size()+1 ||
+        (bool(partial_values.size())!=bool(incidence.size())) ||
+        (partial_values.size() && !output.size()))
+        throw std::invalid_argument("invalid indexed argument tile extent");
+    if (!output.size()) return;
+    if (!partial_values.size()) {
+        fill32(device,fill,output,indexed_fp32_identity(op));
+        fill32(device,fill,arguments,UINT32_MAX);
+        return;
+    }
+    indexed_arg_reduce(device,gather,fill,op,values,tile_offsets,incidence,partial_values,partial_arguments);
+    const auto count=static_cast<std::uint32_t>(output.size());
+    const buffer_range<Buffer> reads[]{partial_values.bytes(),destination_tiles.bytes(),partial_arguments.bytes()},
+        writes[]{output.bytes(),arguments.bytes()};
+    device.dispatch(finish,{count},reads,writes,{static_cast<std::uint32_t>(op),count,count,0});
+}
+
+// Componentwise FP32 sum of pitched rows over prepared incidence. Each
+// occurrence contributes once. Finite normal/zero arithmetic, no overflow
+// or nonzero subnormal intermediates. Empty rows overwrite with +0.
+// The producer owns topology invariants; writable views are disjoint.
+// Each component uses 32 strided lane sums followed by a fixed radix-2 tree.
+template<class Device, class Pipeline, class Buffer>
+void indexed_vector_sum(Device& device, Pipeline& gather, Pipeline& fill,
+                        matrix_view<float,Buffer> values,
+                        buffer_view<std::uint32_t,Buffer> offsets,
+                        buffer_view<std::uint32_t,Buffer> incidence,
+                        matrix_view<float,Buffer> output) {
+    const auto a=values.layout(), b=output.layout();
+    if (a.cols!=b.cols || b.cols>65535u*4 || b.rows>65535u*256 ||
+        a.rows>65535u*256 || offsets.size()!=b.rows+1 ||
+        incidence.size()>65535u*256 || (incidence.size() && (!a.rows || !b.rows)))
+        throw std::invalid_argument("invalid indexed vector sum extent");
+    validate_matrix_indexing(values); validate_matrix_indexing(output);
+    if (!b.rows || !b.cols) return;
+    if (!incidence.size()) {
+        fill32(device,fill,output,0.f);
+        return;
+    }
+    const auto rows=static_cast<std::uint32_t>(b.rows);
+    const auto columns=static_cast<std::uint32_t>((b.cols+3)/4);
+    const groups grid=rows<=65535u ? groups{rows,columns} : groups{256,columns,(rows+255)/256};
+    const buffer_range<Buffer> reads[]{values.bytes(),offsets.bytes(),incidence.bytes()}, writes[]{output.bytes()};
+    device.dispatch(gather,grid,reads,writes,{rows,static_cast<std::uint32_t>(b.cols),
+        static_cast<std::uint32_t>(a.row_stride),static_cast<std::uint32_t>(b.row_stride)});
+}
+
+// One caller-owned partial row per incidence tile. Both passes use the
+// componentwise sum tree; rounding may differ from the direct schedule.
+template<class Device, class Pipeline, class Buffer>
+void indexed_vector_sum_tiled(Device& device, Pipeline& gather, Pipeline& finish, Pipeline& fill,
+                              matrix_view<float,Buffer> values,
+                              buffer_view<std::uint32_t,Buffer> incidence,
+                              buffer_view<std::uint32_t,Buffer> tile_offsets,
+                              buffer_view<std::uint32_t,Buffer> destination_tiles,
+                              matrix_view<float,Buffer> partial,
+                              matrix_view<float,Buffer> output) {
+    const auto a=values.layout(), p=partial.layout(), b=output.layout();
+    if (a.cols!=b.cols || p.cols!=b.cols || b.cols>65535u*4 || b.rows>65535 ||
+        destination_tiles.size()!=b.rows+1 || tile_offsets.size()!=p.rows+1 ||
+        (bool(p.rows)!=bool(incidence.size())) || (p.rows && !b.rows))
+        throw std::invalid_argument("invalid indexed vector tile extent");
+    validate_matrix_indexing(output);
+    indexed_vector_sum(device,gather,fill,values,tile_offsets,incidence,partial);
+    if (!b.rows || !b.cols) return;
+    if (!p.rows) {
+        fill32(device,fill,output,0.f);
+        return;
+    }
+    const auto rows=static_cast<std::uint32_t>(b.rows);
+    const buffer_range<Buffer> reads[]{partial.bytes(),destination_tiles.bytes()}, writes[]{output.bytes()};
+    device.dispatch(finish,{rows,static_cast<std::uint32_t>((b.cols+3)/4)},reads,writes,
+        {rows,static_cast<std::uint32_t>(b.cols),static_cast<std::uint32_t>(p.row_stride),
+         static_cast<std::uint32_t>(b.row_stride)});
 }
 
 }

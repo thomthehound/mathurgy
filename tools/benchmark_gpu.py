@@ -8,6 +8,7 @@ import os
 import platform
 import statistics
 import subprocess
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -77,11 +78,306 @@ BANDWIDTH_CASES = {
     for n in (65536, 1048576, 8388608, 65535*256)
 }
 
+def fourier_blue_case(n, batches):
+    m = 1 << (2*n - 2).bit_length()
+    return ("fft_bluestein_local" if m <= 1024 else "fft_bluestein_fused", n, batches, m, 0)
+
+
+FOURIER_CASES = {
+    (op, n, batches, 0, 0)
+    for n in (32, 256, 512, 1024)
+    for batches in (1, 64)
+    for op in ("fft_radix2_local", "fft_mixed_local")
+} | {
+    ("fft_mixed_local", n, batches, 0, 0)
+    for n in (60, 125, 243, 625, 900, 1000)
+    for batches in (1, 64)
+} | {
+    fourier_blue_case(n, batches)
+    for n in (32, 256, 512, 1024, 60, 125, 243, 625, 900, 1000)
+    for batches in (1, 64)
+} | {
+    ("fft_mixed_staged", n, batches, first, 0)
+    for n, factors in ((2700, (45, 60)), (10125, (81, 125)), (96000, (256, 375)),
+                       (2048, (32,)), (65536, (256,)))
+    for batches in (1, 8) for first in factors
+} | {
+    (op, n, batches, first, 0)
+    for n, first in ((32, 4), (256, 16), (512, 16), (1024, 32))
+    for batches in (1, 64)
+    for op in ("fft_radix2_staged", "fft_radix2_tiled")
+} | {
+    (op, n, batches, first, 0)
+    for n, first in ((2048, 32), (65536, 256)) for batches in (1, 8)
+    for op in ("fft_radix2_staged", "fft_radix2_tiled")
+} | {
+    fourier_blue_case(n, batches)
+    for n in (2700, 10125, 96000, 127, 509, 521, 2053, 65521)
+    for batches in (1, 8)
+} | {
+    ("fft_mixed_staged", 1000000, 1, 1000, 0),
+    ("fft_mixed_staged", 1048576, 1, 1024, 0),
+    ("fft_radix2_staged", 1048576, 1, 1024, 0),
+    ("fft_radix2_tiled", 1048576, 1, 1024, 0),
+    fourier_blue_case(524287, 1)
+} | {
+    ("fft_bluestein_fused", n, batches, 1 << (2*n - 2).bit_length(), 0)
+    for n in (32, 60, 125, 243, 256, 512) for batches in (1, 64)
+} | {
+    ("fft_bluestein_fused", n, batches, 1 << (2*n - 2).bit_length(), 0)
+    for n in (127, 509) for batches in (1, 8)
+}
+
+FOURIER_CASES |= {
+    ("fft_bluestein_fused_tiled", n, batches, m, variant)
+    for op, n, batches, m, variant in FOURIER_CASES
+    if op == "fft_bluestein_fused"
+}
+
+# Variant 0 is unnormalized forward; variant 1 is length-normalized inverse.
+# Preparation cases time generation, upload and (for Bluestein) spectrum FFT.
+REAL_FOURIER_CASES = set()
+for n in (60, 256, 625, 1000):
+    REAL_FOURIER_CASES.add(("fft_prepare_full_roots", n, 1, 0, 0))
+    for batches in (1, 64):
+        for op in ("realbench_complex_local", "realbench_real_local"):
+            for direction in (0, 1):
+                REAL_FOURIER_CASES.add((op, n, batches, 0, direction))
+for n, full, packed in ((5400, 60, 45), (65536, 256, 128), (192000, 384, 256),
+                        (3375, 45, 0), (10125, 81, 0)):
+    REAL_FOURIER_CASES.add(("fft_prepare_full_roots", n, 1, full, 0))
+    for batches in (1, 8):
+        for direction in (0, 1):
+            REAL_FOURIER_CASES.add(("realbench_complex_staged", n, batches, full, direction))
+            REAL_FOURIER_CASES.add(("realbench_real_staged" if packed else "realbench_real_odd",
+                                    n, batches, packed or full, direction))
+for n in (127, 254, 509, 521, 1018, 1034, 4106, 65521, 131042, 524286, 524287):
+    m = 1 << (2*n - 2).bit_length()
+    REAL_FOURIER_CASES.add(("fft_prepare_bluestein", n, 1, m, 0))
+    for batches in ((1,) if n >= 524286 else (1, 8)):
+        for direction in (0, 1):
+            for domain in ("complex", "real"):
+                REAL_FOURIER_CASES.add((f"realbench_{domain}_blue_staged", n, batches, m, direction))
+                if m <= 1024:
+                    REAL_FOURIER_CASES.add((f"realbench_{domain}_blue_local", n, batches, m, direction))
+            if n % 2 == 0:
+                h = 1 << (n - 2).bit_length()
+                REAL_FOURIER_CASES.add(("fft_prepare_packed_blue", n, 1, h, 0))
+                for schedule in ("staged", "tiled"):
+                    REAL_FOURIER_CASES.add((f"realbench_packed_blue_{schedule}", n, batches, h, direction))
+                if h <= 1024:
+                    REAL_FOURIER_CASES.add(("realbench_packed_blue_local", n, batches, h, direction))
+
+# Variant encodes 8*batches + 4*direction + permutation mask.
+ND_FOURIER_CASES = {
+    (op, nz, ny, nx, 8*batches + 4*direction + schedule)
+    for nz, ny, nx, batches in (
+        (1,16,32,1),(1,16,32,64),(1,60,125,1),(1,60,125,8),
+        (1,256,256,1),(1,256,256,8),(1,1000,1024,1),
+        (8,12,15,1),(8,12,15,8),(32,40,60,1),(32,40,60,8),
+        (64,64,64,1),(64,64,64,4),(96,100,120,1),(96,100,120,2),(128,128,128,1)
+    )
+    for op in ("nd_fft_real", "nd_fft_complex")
+    for direction in (0,1)
+    for schedule in range(2 if nz == 1 else 4)
+}
+
+# Match the real forward grid matrix, timing a complete solve.
+POISSON_CASES = {
+    ("periodic_poisson", nz, ny, nx, 4*(variant//8)+variant%4)
+    for op,nz,ny,nx,variant in ND_FOURIER_CASES
+    if op == "nd_fft_real" and variant%8 < 4
+}
+
+PERIODIC_PAIR_CASES = {
+    (op, n, 10, n*(n-1)//2, variant)
+    for n in (64, 257, 1025) for variant in range(4)
+    for op in ("periodic_full", "periodic_atomic", "periodic_incidence")
+}
+
+SPATIAL_REGIME_CASES = {("spatial_regime", 192, 256, 16, variant) for variant in range(12)}
+SPATIAL_RECOVERY_CASES = {("spatial_recovery_probe",192,256,16,phase) for phase in range(9)}
+SPATIAL_MINIMAL_RECOVERY_CASES = {("spatial_recovery_minimal_probe",192,256,16,phase) for phase in range(10)}
+SPATIAL_CONTEXT_RECOVERY_CASES = {("spatial_recovery_context_probe",192,256,16,phase) for phase in range(12)}
+SPATIAL_QUEUE_MODES = ("device", "queue", "queue-direct", "queue-copy", "device",
+                       "queue-copy", "queue-direct", "queue", "device")
+SPATIAL_QUEUE_RECOVERY_CASES = {("spatial_recovery_queues_probe",192,256,16,phase)
+                                for phase in range(2*len(SPATIAL_QUEUE_MODES))}
+SPATIAL_LIFETIME_MODES = ("device", "queue", "queue", "device")
+SPATIAL_LIFETIME_RECOVERY_CASES = {("spatial_recovery_lifetime_probe",192,256,16,phase)
+                                   for phase in range(6*len(SPATIAL_LIFETIME_MODES))}
+SPATIAL_RELEASE_MODES = ("device-split", "queue-split", "queue-split", "device-split")
+SPATIAL_RELEASE_RECOVERY_CASES = {("spatial_recovery_release_probe",192,256,16,phase)
+                                  for phase in range(9*len(SPATIAL_RELEASE_MODES))}
+SPATIAL_TRANSITION_DEPTHS = (0, 1, 8, *(32 for _ in range(10)), 0, 0, 0)
+SPATIAL_TRANSITION_CASES = {
+    "spatial-transition-" + kind: {
+        ("spatial_transition_probe", 192, 256, 16, phase)
+        for phase in range(len(SPATIAL_TRANSITION_DEPTHS))
+    } | {
+        ("spatial_transition_" + kind, 192, 256, depth, phase)
+        for phase, depth in enumerate(SPATIAL_TRANSITION_DEPTHS) if depth
+    }
+    for kind in ("direct", "tiled")
+}
+
+NONLINEAR_CASES = {
+    ("boys_moments", n, order+1, 1, representation)
+    for n in (257, 4096, 65536) for order in (0, 8, 16)
+    for representation in range(3)
+} | {
+    ("burgers_evolution", n, 1, 32, schedule)
+    for n in (257, 4096, 65536) for schedule in range(2)
+}
+
+
+ATTENTION_CASES = {
+    (op, rows, keys, width, 4*channels+mask)
+    for rows, keys, width, channels in ((1, 4096, 64, 64), (64, 1024, 64, 64),
+                                        (256, 1024, 64, 64), (512, 512, 64, 64),
+                                        (1024, 1024, 64, 64), (257, 513, 33, 131))
+    for mask in range(3)
+    for op in ("attention_materialized", "attention_tiled", "attention_split")
+}
+
+
+ATTENTION_SINGLE_CASES = {case for case in ATTENTION_CASES if case[1] == 1} | {
+    ("attention_split_batch", 1, 4096, 8, 256+mask) for mask in range(3)
+}
+
+ATTENTION_FRONTIER_CASES = {
+    (op, 1, 4096, 8, 256+mask)
+    for op in ("attention_frontier_interleaved", "attention_frontier_grouped", "attention_frontier_batched")
+    for mask in range(3)
+}
+
+CSR_TOPOLOGY_FRONTIER_CASES = {("csr_topology_frontier", rows, cols, entries, variant)
+                               for rows, cols, entries in ((17, 33, 255), (97, 257, 4097), (513, 1025, 65537))
+                               for variant in range(2)}
+
+COPY_FRONTIER_CASES = {("copy_frontier", elements, jobs, 0, variant)
+                       for elements in (4096, 262144) for jobs in (8, 64) for variant in range(2)}
+
+GRAPH_HEAD_CASES = {("graph_heads", rows, width, 3, order)
+                    for rows in (17, 257, 4096) for width in (32, 96) for order in range(3)}
+
+PERIODIC_FULL_CASES = {
+    ("periodic_full_parallel", n, 10, n*(n-1)//2, variant)
+    for n in (64, 257, 1025) for variant in range(4)
+}
+
+DENSE_SOLVER_CASES = {
+    (op, 4*n, n, count, 5)
+    for n in (8,16,32) for count in (1,32,256)
+    for op in ("dense_qr_solve", "dense_qr_reuse")
+} | {
+    (op, n, n, count, 0)
+    for n in (8,16,32) for count in (1,32,256)
+    for op in ("dense_symmetric", "dense_hermitian", "dense_generalized")
+}
+
+PRECISION_CASES = {
+    (op, m, n, k, pattern)
+    for m,n,k in ((64,64,257), (192,128,1024), (512,512,256))
+    for pattern in (0,1)
+    for op in ("precision_fp32", "precision_fp32_blocked", "precision_compensated", "precision_fp64")
+}
+
+SPATIAL_CASES = {
+    (op, ny, nx, 16, groups*2+boundary)
+    for nx,ny in ((63,47), (256,192))
+    for groups in (1,4,16) for boundary in (0,1)
+    for op in ("spatial_halo", "spatial_direct", "spatial_tiled", "spatial_prepared",
+               "spatial_materialized", "spatial_i32", "spatial_quantize",
+               "spatial_quantized", "spatial_fused")
+}
+
+BLOCK_SPARSE_CASES = {
+    (op + suffix, m, n, m, 100*side+density)
+    for m,n in ((512, 32), (1024, 128))
+    for side in (4, 16) for density in (4, 16)
+    for op in ("block_dense", "block_csr_scalar", "block_csr_packed", "block_sparse")
+    for suffix in ("", "_refresh")
+}
+
+FIELD_POISSON_CASES = {
+    (op, n, n, n, variant)
+    for n in (16, 32, 64, 128)
+    for op in ("field_poisson_continuous", "field_poisson_discrete")
+    for variant in (0, 3)
+} | {
+    ("field_poisson_cg", n, n, n, 32) for n in (16, 32, 64, 128)
+} | {
+    ("field_poisson_csr", n, n, n, 32) for n in (16, 32)
+}
+
+COMPLEX_CASES = {
+    (op, n, 1, 0, variant)
+    for n in (1024, 65536, 1048576, 8388608)
+    for op in ("complex_sum", "complex_dot", "complex_dotc", "complex_norm_squared")
+    for variant in ((0, 1) if op == "complex_dot" else (0,))
+} | {
+    ("complex_gemm", n, n, n, 0) for n in (32, 128, 512, 1024)
+} | {
+    ("complex_gemv", m, n, 0, variant)
+    for m, n in ((32, 128), (256, 4096), (4096, 256), (2048, 2048))
+    for variant in (0, 1, 2)
+} | {
+    ("complex_gemm_batch", n, batches, n, variant)
+    for n in (4, 8, 16) for batches in (1, 32, 256) for variant in (0, 1)
+}
+
 RADIX_DIAGNOSTIC_CASES = {
     ("radix_repeat", 65536, 1, rotation, bits)
     for rotation in range(3) for bits in (8, 16, 32)
 } | {
     ("radix_pass", 65536, 1, shift, 16) for shift in (0, 4, 8, 12)
+}
+
+RADIX_TRACE_CASES = {
+    (op, 65536, 1, rotation, bits)
+    for op in ("radix_repeat", "radix_trace")
+    for rotation in range(3) for bits in (8, 16, 32)
+}
+
+RADIX_PROBE_CASES = {
+    (op, 65536, bits, rotation, variant)
+    for op in ("radix_probe", "radix_probe_trace")
+    for rotation in range(3) for bits in (8, 16, 32) for variant in range(3)
+}
+
+PROBE_GAP_CASES = {
+    (op, 65536, gap, bits, position)
+    for op in ("probe_gap", "probe_gap_trace")
+    for gap, bits in ((0, 0), (100, 0), (1000, 0), (4000, 0), (16000, 0),
+                      (64000, 0), (0, 8), (0, 16), (0, 32))
+    for position in (0, 1)
+}
+
+PROBE_GAP_FINE_CASES = {
+    (op, 65536, gap, method, position)
+    for op in ("probe_gap", "probe_gap_trace")
+    for gap in (100, 500, 1000, 2000, 3000, 4000, 6000, 8000, 12000, 16000, 32000)
+    for method in (1, 2) for position in (0, 1)
+}
+
+PROBE_CLOCK_CASES = {case for case in PROBE_GAP_FINE_CASES
+                     if case[2] in (1000, 2000, 3000, 8000) and case[3] == 1}
+
+PROBE_COMPOSITION_CASES = {
+    ("probe_composition", 128, 262144, count, mode)
+    for count in (2, 16, 64) for mode in range(5)
+} | {
+    ("probe_recovery", 512, gap, count, 0)
+    for count in (1, 8, 32) for gap in (0, 8000)
+} | {
+    ("probe_recovery_trace", 512, gap, 32, 0) for gap in (0, 8000)
+}
+
+DEPENDENCY_FRONTIER_CASES = {
+    (op, side, side, 64, width)
+    for op in ("dependency_frontier", "dependency_frontier_batched")
+    for side in (128, 512) for width in (1, 8, 64)
 }
 
 CONTRACTION_SCHEDULE_CASES = {
@@ -173,7 +469,42 @@ FOUNDATION_SUITES = {
     "prepared-sparse": {"spmv_prepared", "sliced_pack", "spmv_pack_sliced"},
     "segmented-schedules": {case[0] for case in SEGMENTED_SCHEDULE_CASES},
     "radix-diagnostic": {case[0] for case in RADIX_DIAGNOSTIC_CASES},
+    "radix-trace": {case[0] for case in RADIX_TRACE_CASES},
+    "radix-probe": {case[0] for case in RADIX_PROBE_CASES},
+    "probe-gap": {case[0] for case in PROBE_GAP_CASES},
+    "probe-gap-fine": {case[0] for case in PROBE_GAP_FINE_CASES},
+    "probe-clock": {case[0] for case in PROBE_CLOCK_CASES},
+    "probe-clock-profiling": {case[0] for case in PROBE_CLOCK_CASES},
+    "probe-clock-peak": {case[0] for case in PROBE_CLOCK_CASES},
+    "probe-composition": {case[0] for case in PROBE_COMPOSITION_CASES},
+    "dependency-frontier": {case[0] for case in DEPENDENCY_FRONTIER_CASES},
+    "copy-frontier": {case[0] for case in COPY_FRONTIER_CASES},
+    "csr-topology-frontier": {case[0] for case in CSR_TOPOLOGY_FRONTIER_CASES},
     "bandwidth": {case[0] for case in BANDWIDTH_CASES},
+    "complex": {case[0] for case in COMPLEX_CASES},
+    "fourier": {case[0] for case in FOURIER_CASES},
+    "real-fourier": {case[0] for case in REAL_FOURIER_CASES},
+    "nd-fourier": {case[0] for case in ND_FOURIER_CASES},
+    "poisson": {case[0] for case in POISSON_CASES},
+    "field-poisson": {case[0] for case in FIELD_POISSON_CASES},
+    "block-sparse": {case[0] for case in BLOCK_SPARSE_CASES},
+    "spatial": {case[0] for case in SPATIAL_CASES},
+    "precision": {case[0] for case in PRECISION_CASES},
+    "dense-solvers": {case[0] for case in DENSE_SOLVER_CASES},
+    "periodic-pairs": {case[0] for case in PERIODIC_PAIR_CASES},
+    "periodic-full-schedules": {"periodic_full", "periodic_full_parallel"},
+    "attention": {case[0] for case in ATTENTION_CASES},
+    "attention-single": {case[0] for case in ATTENTION_SINGLE_CASES},
+    "attention-frontier": {case[0] for case in ATTENTION_FRONTIER_CASES},
+    "graph-heads": {case[0] for case in GRAPH_HEAD_CASES},
+    "nonlinear": {case[0] for case in NONLINEAR_CASES},
+    "spatial-regime": {"spatial_regime"},
+    "spatial-recovery": {"spatial_recovery_probe"},
+    "spatial-recovery-minimal": {"spatial_recovery_minimal_probe"},
+    "spatial-recovery-context": {"spatial_recovery_context_probe"},
+    "spatial-recovery-queues": {"spatial_recovery_queues_probe"},
+    "spatial-recovery-lifetime": {"spatial_recovery_lifetime_probe"},
+    "spatial-recovery-release": {"spatial_recovery_release_probe"},
     "contraction-schedules": {case[0] for case in CONTRACTION_SCHEDULE_CASES},
     "iterative": {"cg", "pcg"},
     "iterative-phases": {case[0] for case in ITERATIVE_PHASE_CASES},
@@ -189,10 +520,40 @@ FOUNDATION_SUITES["campaign"] = set.union(*(FOUNDATION_SUITES[suite] for suite i
 FOUNDATION_SUITES.update({suite: {case[0] for case in cases} for suite, cases in COMPLETION_CASES.items()})
 
 
+FOUNDATION_SUITES.update({suite: {case[0] for case in cases}
+                          for suite, cases in SPATIAL_TRANSITION_CASES.items()})
+
+
 def foundation_cases(suite):
+    if suite == "radix-trace":
+        return RADIX_TRACE_CASES
+    if suite == "radix-probe":
+        return RADIX_PROBE_CASES
+    if suite == "probe-gap":
+        return PROBE_GAP_CASES
+    if suite == "probe-gap-fine":
+        return PROBE_GAP_FINE_CASES
+    if suite in ("probe-clock", "probe-clock-profiling", "probe-clock-peak"):
+        return PROBE_CLOCK_CASES
+    if suite == "probe-composition":
+        return PROBE_COMPOSITION_CASES
+    if suite == "dependency-frontier":
+        return DEPENDENCY_FRONTIER_CASES
+    if suite == "copy-frontier":
+        return COPY_FRONTIER_CASES
+    if suite == "csr-topology-frontier":
+        return CSR_TOPOLOGY_FRONTIER_CASES
+    if suite == "attention-single":
+        return ATTENTION_SINGLE_CASES
+    if suite == "attention-frontier":
+        return ATTENTION_FRONTIER_CASES
+    if suite == "graph-heads":
+        return GRAPH_HEAD_CASES
+    if suite in SPATIAL_TRANSITION_CASES:
+        return SPATIAL_TRANSITION_CASES[suite]
     if suite in COMPLETION_CASES:
         return COMPLETION_CASES[suite]
-    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES
+    cases = FOUNDATION_CASES | ITERATIVE_PHASE_CASES | IRREGULAR_CASES | SEGMENTED_SCHEDULE_CASES | CONTRACTION_SCHEDULE_CASES | RESIDENT_SOLVER_CASES | PREPARED_SPARSE_CASES | BATCHED_SOLVER_CASES | INDEXED_CASES | RADIX_DIAGNOSTIC_CASES | BANDWIDTH_CASES | COMPLEX_CASES | FOURIER_CASES | REAL_FOURIER_CASES | ND_FOURIER_CASES | POISSON_CASES | FIELD_POISSON_CASES | BLOCK_SPARSE_CASES | SPATIAL_CASES | PRECISION_CASES | DENSE_SOLVER_CASES | PERIODIC_PAIR_CASES | PERIODIC_FULL_CASES | ATTENTION_CASES | NONLINEAR_CASES | SPATIAL_REGIME_CASES | SPATIAL_RECOVERY_CASES | SPATIAL_MINIMAL_RECOVERY_CASES | SPATIAL_CONTEXT_RECOVERY_CASES | SPATIAL_QUEUE_RECOVERY_CASES | SPATIAL_LIFETIME_RECOVERY_CASES | SPATIAL_RELEASE_RECOVERY_CASES
     return {case for case in cases if case[0] in FOUNDATION_SUITES[suite]}
 
 
@@ -321,7 +682,9 @@ def read_foundation(stdout, cases):
         gpu, record, submit, wall = timings
         expected_iterations = (
             1 <= iterations <= key[3] if key[0] in ("cg", "pcg", "cg_resident", "pcg_resident", "cg_budget", "pcg_budget")
+            else 1 <= iterations <= key[4] if key[0] in ("field_poisson_cg", "field_poisson_csr")
             else key[2] <= iterations <= key[2] * key[3] if key[0] in ("cg_batch", "pcg_batch")
+            else key[3] <= iterations <= 32 * key[3] if key[0] in ("dense_symmetric", "dense_hermitian", "dense_generalized")
             else iterations == (1 if key[0] in ("cg_step", "pcg_step") else 0))
         if (key not in cases or not 0 <= sample < SAMPLES
                 or not all(map(math.isfinite, timings))
@@ -345,6 +708,90 @@ def summarize_foundation(stdout, directory, name, cases):
     return groups
 
 
+def validate_radix_trace(stderr, groups, suite):
+    probe = suite == "radix-probe"
+    prefix = "radix_probe_intervals," if probe else "radix_trace_intervals,"
+    if probe:
+        expected = {
+            (rotation, bits, variant, sample): (
+                ("radix_probe_trace", 65536, bits, rotation, variant),
+                4 + 4 * (variant != 0) + (3 * (bits // 4) if variant != 2 else 0))
+            for rotation in range(3) for bits in (8, 16, 32)
+            for variant in range(3) for sample in range(-1, SAMPLES)}
+        key_size = 4
+    else:
+        expected = {
+            (rotation, bits, sample): (
+                ("radix_trace", 65536, 1, rotation, bits), 3 * (bits // 4) + 1)
+            for rotation in range(3) for bits in (8, 16, 32)
+            for sample in range(-1, SAMPLES)}
+        key_size = 3
+    for line in stderr.read_text(encoding="utf-8").splitlines():
+        if not line.startswith(prefix):
+            continue
+        fields = line.split(",")
+        key = tuple(map(int, fields[1:1 + key_size]))
+        total, *intervals = map(float, fields[1 + key_size:])
+        if key not in expected:
+            raise ValueError("unexpected or duplicate radix timestamp trace")
+        case, count = expected.pop(key)
+        if (len(intervals) != count or not math.isfinite(total) or total <= 0
+                or not all(math.isfinite(t) and t >= 0 for t in intervals)
+                or not math.isclose(sum(intervals), total, rel_tol=1e-9, abs_tol=1e-9)):
+            raise ValueError("invalid radix timestamp trace")
+        if key[-1] >= 0 and not math.isclose(
+                total, groups[case][key[-1]][0], rel_tol=1e-9, abs_tol=1e-9):
+            raise ValueError("radix trace differs from measured interval")
+    if expected:
+        raise ValueError("incomplete radix timestamp trace")
+
+
+def validate_probe_gap(stderr, groups, cases):
+    expected = {(case, sample) for case in cases for sample in range(-1, SAMPLES)}
+    for line in stderr.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("probe_gap_intervals,"):
+            continue
+        fields = line.split(",")
+        gap, bits, position, traced, sample = map(int, fields[1:6])
+        preceding, actual_gap, prepare, total, *intervals = map(float, fields[6:])
+        case = ("probe_gap_trace" if traced else "probe_gap", 65536, gap, bits, position)
+        key = (case, sample)
+        if (traced not in (0, 1) or key not in expected
+                or not all(math.isfinite(t) and t >= 0 for t in (preceding, actual_gap, prepare, *intervals))
+                or not math.isfinite(total) or total <= 0
+                or len(intervals) != (8 if traced else 0)
+                or (traced and not math.isclose(sum(intervals), total, rel_tol=1e-9, abs_tol=1e-9))):
+            raise ValueError("invalid probe-gap timing")
+        if sample >= 0 and not math.isclose(
+                total, groups[case][sample][0], rel_tol=1e-9, abs_tol=1e-9):
+            raise ValueError("probe-gap total differs from measured interval")
+        expected.remove(key)
+    if expected:
+        raise ValueError("incomplete probe-gap timing")
+
+
+def validate_probe_recovery(stderr, groups):
+    expected = {(gap, 32, sample) for gap in (0, 8000) for sample in range(-1, SAMPLES)}
+    for line in stderr.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("probe_recovery_intervals,"):
+            continue
+        fields = line.split(",")
+        gap, count, sample = map(int, fields[1:4])
+        actual_gap, total, *intervals = map(float, fields[4:])
+        key = (gap, count, sample)
+        if (key not in expected or not math.isfinite(actual_gap) or actual_gap < gap / 1000
+                or not math.isfinite(total) or total <= 0
+                or len(intervals) != 7 or not all(math.isfinite(t) and t >= 0 for t in intervals)
+                or not math.isclose(sum(intervals), total, rel_tol=1e-9, abs_tol=1e-9)):
+            raise ValueError("invalid recovery trace")
+        case = ("probe_recovery_trace", 512, gap, count, 0)
+        if sample >= 0 and not math.isclose(total, groups[case][sample][0], rel_tol=1e-9, abs_tol=1e-9):
+            raise ValueError("recovery trace differs from measured interval")
+        expected.remove(key)
+    if expected:
+        raise ValueError("incomplete recovery trace")
+
+
 def summarize_foundation_runs(directory, name, runs):
     with (directory / (name + ".summary.csv")).open("w", newline="", encoding="utf-8") as out:
         writer = csv.writer(out)
@@ -363,6 +810,59 @@ def summarize_foundation_runs(directory, name, runs):
                              min(v[4] for v in all_samples), max(v[4] for v in all_samples)))
 
 
+def write_foundation_run_order(directory, manifest, groups_by_stage):
+    with (directory / "foundation-run-order.csv").open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow(("stage_order", "backend", "phase", "run", "started_utc", "process_wall_s",
+                         "case_order", *FOUNDATION_FIELDS[:5],
+                         "gpu_median_ms", "record_median_ms", "submit_wait_median_ms",
+                         "wall_median_ms", "gpu_sample_min_ms", "gpu_sample_max_ms"))
+        for ordinal, stage in enumerate(manifest["stages"], 1):
+            name = stage["name"]
+            if name not in groups_by_stage:
+                continue
+            backend, phase, run = name.split("-")
+            groups = groups_by_stage[name]
+            for case_order, (key, samples) in enumerate(groups.items(), 1):
+                timings = list(samples.values())
+                writer.writerow((ordinal, backend, phase, int(run), stage["started_utc"], stage["wall_s"],
+                                 case_order, *key,
+                                 *(statistics.median(v[i] for v in timings) for i in range(4)),
+                                 min(v[0] for v in timings), max(v[0] for v in timings)))
+
+
+@contextmanager
+def performance_trace(directory, command):
+    if command is None:
+        yield None
+        return
+    stop = directory / "performance-counters.stop"
+    trace = directory / "performance-counters.jsonl"
+    stderr = directory / "performance-counters.stderr.log"
+    command = [*command, str(stop)]
+    result = {"name": "performance-trace", "command": command, "stdout": trace.name,
+              "stderr": stderr.name, "passed": False}
+    with trace.open("wb") as out, stderr.open("wb") as err:
+        process = subprocess.Popen(command, stdout=out, stderr=err)
+        try:
+            yield result
+        finally:
+            stop.touch()
+            try:
+                process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+                result["error"] = "performance counter collection failed to stop"
+            finally:
+                stop.unlink()
+            result["returncode"] = process.returncode
+    if "error" not in result:
+        result["passed"] = process.returncode == 0 and trace.stat().st_size > 0
+        if not result["passed"]:
+            result["error"] = "performance counter collection failed; see trace logs"
+
+
 def compare_foundation(directory, baseline, backend, manifest, runs):
     previous = json.loads((baseline / "manifest.json").read_text(encoding="utf-8"))
     if not previous["complete"] or not previous["passed"] or previous["experiment"] != "foundation":
@@ -370,6 +870,10 @@ def compare_foundation(directory, baseline, backend, manifest, runs):
     for field in ("host", "configuration", "adapter", "warmup_submissions_per_case", "measured_submissions_per_case"):
         if previous[field] != manifest[field]:
             raise ValueError("baseline configuration mismatch: " + field)
+    if previous.get("warmup_processes_per_run", 0) != manifest.get("warmup_processes_per_run", 0):
+        raise ValueError("baseline process warm-up policy differs")
+    if backend == "vk" and previous.get("gpu_timestamp_boundaries", {}).get(backend) != manifest["gpu_timestamp_boundaries"][backend]:
+        raise ValueError("baseline Vulkan timestamp boundary convention differs")
     capabilities = backend + "-capabilities.stdout.log"
     if (baseline / capabilities).read_text(encoding="utf-8") != (directory / capabilities).read_text(encoding="utf-8"):
         raise ValueError("baseline capability report differs: " + backend)
@@ -524,6 +1028,50 @@ def summarize_provisioned(stdout, directory, name):
     return groups
 
 
+PLAN_FIELDS = "operation,rows,cols,inner,variant,sample,scratch_bytes,live_scratch_bytes,scratch_alloc_ms,bind_ms,gpu_ms,record_ms,submit_wait_ms,wall_ms,readback_ms".split(",")
+PLAN_CASES = {("branched_contraction", rows, width, repeats, variant)
+              for rows, width in ((17, 48), (257, 96), (1024, 256))
+              for repeats in (1, 8, 32) for variant in range(4)}
+
+
+def read_execution_plan(stdout):
+    lines = stdout.read_text(encoding="utf-8").splitlines()
+    header = ",".join(PLAN_FIELDS)
+    if lines.count(header) != 1:
+        raise ValueError("missing or duplicate execution plan header")
+    data = lines[lines.index(header):]
+    groups = {}
+    for row in csv.DictReader(data):
+        if None in row or None in row.values():
+            raise ValueError("malformed execution plan sample")
+        key = (row["operation"], *(int(row[f]) for f in PLAN_FIELDS[1:5]))
+        sample = int(row["sample"])
+        sizes = tuple(int(row[f]) for f in PLAN_FIELDS[6:8])
+        times = tuple(float(row[f]) for f in PLAN_FIELDS[8:])
+        size = key[1]*key[2]*4
+        if (key not in PLAN_CASES or not 0 <= sample < SAMPLES
+                or sizes != ((3 if key[4] & 1 else 5)*size, 3*size)
+                or not all(math.isfinite(v) and v >= 0 for v in times)
+                or not (times[0] > 0 and times[2] > 0 and times[4] > 0 and times[6] > 0)
+                or (not key[4] & 2 and times[1] != 0)
+                or not math.isclose(times[5], times[3]+times[4], rel_tol=1e-6, abs_tol=1e-8)):
+            raise ValueError("invalid execution plan sample")
+        samples = groups.setdefault(key, {})
+        if sample in samples:
+            raise ValueError("duplicate execution plan sample")
+        samples[sample] = (*sizes, *times)
+    if set(groups) != PLAN_CASES or any(len(s) != SAMPLES for s in groups.values()):
+        raise ValueError("incomplete execution plan matrix")
+    return groups, data
+
+
+def summarize_execution_plan(stdout, directory, name):
+    groups, data = read_execution_plan(stdout)
+    (directory / (name + ".csv")).write_text("\n".join(data) + "\n", encoding="utf-8")
+    summarize_phase_runs(directory, name, [groups], PLAN_FIELDS, 2)
+    return groups
+
+
 INFLIGHT_FIELDS = "operation,rows,cols,inner,variant,sample,device_bytes,host_result_bytes,copy_bytes,host_result_placement,record_ms,submit_ms,wait_ms,wall_ms,host_read_ms".split(",")
 INFLIGHT_CASES = {
     (op, n, n if op == "matrix_chain" else 1, 8, capacity)
@@ -545,9 +1093,33 @@ INFLIGHT_FUSION_CASES = {
 }
 
 
-def read_inflight(stdout, cases=INFLIGHT_CASES):
+OVERLAP_STREAM_CASES = {
+    (op, length, length//4, 128, capacity)
+    for length in (256, 4096, 65536) for capacity in (1, 2, 4)
+    for op in ("overlap_stream", "overlap_stream_direct")
+}
+
+
+SUSTAINED_FIELDS = INFLIGHT_FIELDS + ["readback_ms", "first_retirement_ms", "drained_submissions",
+                                     "ready_probe_ms", "submit_call_ms"]
+SUSTAINED_CASES = {
+    ("sustained_gemm", n, n, batch, capacity)
+    for n in (128, 512) for batch in (1, 4, 16, 128)
+    for capacity in (1, 2, 4, 8) if capacity <= 128//batch
+}
+
+
+GEMM_PREPARATION_FIELDS = SUSTAINED_FIELDS + ["prepare_ms"]
+GEMM_PREPARATION_CASES = {
+    (op, n, n, batch, capacity)
+    for op in ("sustained_gemm", "sustained_gemm_transfer")
+    for n in (128, 512) for batch, capacity in ((1, 4), (16, 4), (128, 1))
+}
+
+
+def read_inflight(stdout, cases, backend, fields=INFLIGHT_FIELDS):
     lines = stdout.read_text(encoding="utf-8").splitlines()
-    header = ",".join(INFLIGHT_FIELDS)
+    header = ",".join(fields)
     if lines.count(header) != 1:
         raise ValueError("missing or duplicate in-flight header")
     data = lines[lines.index(header):]
@@ -555,23 +1127,47 @@ def read_inflight(stdout, cases=INFLIGHT_CASES):
     for row in csv.DictReader(data):
         if None in row or None in row.values():
             raise ValueError("malformed in-flight sample")
-        key = (row["operation"], *(int(row[f]) for f in INFLIGHT_FIELDS[1:5]))
+        key = (row["operation"], *(int(row[f]) for f in fields[1:5]))
+        if key not in cases:
+            raise ValueError("unexpected in-flight case")
         sample = int(row["sample"])
-        sizes = tuple(int(row[f]) for f in INFLIGHT_FIELDS[6:9])
+        sizes = tuple(int(row[f]) for f in fields[6:9])
         placement = row["host_result_placement"]
         direct = key[0].endswith("_direct")
         slots = 1 if key[0].endswith("_fused_direct") else 2
-        if placement.startswith("vk:"):
-            if not 0 <= int(placement[3:]) < 32:
+        if backend == "vk":
+            if not placement.startswith("vk:") or not 0 <= int(placement[3:]) < 32:
                 raise ValueError("invalid Vulkan memory type")
-        elif placement != ("d3d12:write_back" if direct else "d3d12:readback"):
+        elif backend != "d3d12" or placement != ("d3d12:write_back" if direct else "d3d12:readback"):
             raise ValueError("invalid host result placement")
-        times = tuple(float(row[f]) for f in INFLIGHT_FIELDS[10:])
-        size = key[1]*key[2]*4
-        if (key not in cases or not 0 <= sample < SAMPLES
-                or sizes != ((3+slots*key[4])*size, 8*size, 0 if direct else 8*size)
+        times = tuple(float(row[f]) for f in fields[10:])
+        if key[0] in ("sustained_gemm", "sustained_gemm_transfer"):
+            size = key[1]*key[2]*4
+            preparation = fields == GEMM_PREPARATION_FIELDS
+            expected_sizes = ((130+int(preparation))*size, 128*size, 128*size)
+            submissions = 128//key[3]
+            if (not times[5] > 0 or not 0 < times[6] <= times[3]
+                    or not times[7].is_integer() or not 0 <= times[7] < submissions
+                    or (key[4] == 1 and times[7] != submissions-1)
+                    or (submissions == 1 and times[8] != 0)
+                    or times[9] <= 0 or not math.isclose(times[8]+times[9], times[1],
+                                                        rel_tol=1e-9, abs_tol=1e-9)
+                    or (preparation and times[10] <= 0)):
+                raise ValueError("invalid sustained GEMM admission evidence")
+        elif key[0] in ("overlap_stream", "overlap_stream_direct"):
+            length, hop, frames, capacity = key[1:]
+            frame_bytes, result_bytes = 8*length, 8*hop
+            expected_sizes = (2*frame_bytes + capacity*(frame_bytes + (0 if direct else result_bytes)),
+                              capacity*result_bytes,
+                              2*frames*frame_bytes + (0 if direct else 2*(frames+3)*result_bytes))
+        else:
+            size = key[1]*key[2]*4
+            expected_sizes = ((3+slots*key[4])*size, 8*size, 0 if direct else 8*size)
+        if (not 0 <= sample < SAMPLES
+                or sizes != expected_sizes
                 or not all(math.isfinite(v) and v >= 0 for v in times)
-                or times[3] <= 0 or sum(times[:3]) > times[3]+1e-8):
+                or times[3] <= 0 or sum(times[:3]) > times[3]+1e-8
+                or (key[0].startswith("overlap_stream") and sum(times[:3])+times[4] > times[3]+1e-8)):
             raise ValueError("invalid in-flight sample")
         samples = groups.setdefault(key, {})
         if sample in samples:
@@ -584,10 +1180,10 @@ def read_inflight(stdout, cases=INFLIGHT_CASES):
     return groups, data
 
 
-def summarize_inflight(stdout, directory, name, cases):
-    groups, data = read_inflight(stdout, cases)
+def summarize_inflight(stdout, directory, name, cases, backend, fields=INFLIGHT_FIELDS):
+    groups, data = read_inflight(stdout, cases, backend, fields)
     (directory / (name + ".csv")).write_text("\n".join(data) + "\n", encoding="utf-8")
-    summarize_phase_runs(directory, name, [groups], INFLIGHT_FIELDS, 4)
+    summarize_phase_runs(directory, name, [groups], fields, 4)
     return groups
 
 
@@ -595,7 +1191,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-gpu")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "provisioned-execution", "inflight-execution", "inflight-placement", "inflight-fusion", "dot", "wide-matrix", "wide-matrix-cooperative",
+    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "provisioned-execution", "execution-plan", "inflight-execution", "inflight-placement", "inflight-fusion", "overlap-stream", "sustained-gemm", "gemm-preparation", "dot", "wide-matrix", "wide-matrix-cooperative",
                                                 "significand-matrix", "significand-matrix-cooperative",
                                                 "significand-matrix-native", "significand-matrix-native-cooperative",
                                                 "significand53-matrix", "significand53-matrix-cooperative",
@@ -604,11 +1200,16 @@ def main():
     parser.add_argument("--adapter", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=1800)
     parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--no-run-warmup", action="store_true", help="omit the matching warm-up process before each collected run")
+    parser.add_argument("--trace", action="store_true", help="diagnostic Windows GPU engine and CPU counter sampling")
+    parser.add_argument("--prime-d3d12", action="store_true", help="run two D3D12 spatial-regime processes immediately before each Vulkan spatial transition sequence")
     parser.add_argument("--suite", choices=FOUNDATION_SUITES, default="all", help="foundation workload group")
     parser.add_argument("--baseline", type=Path, help="successful foundation evidence directory to compare")
     args = parser.parse_args()
     if args.adapter < 0 or args.timeout < 1 or args.runs < 1:
         parser.error("adapter must be nonnegative; timeout and runs must be positive")
+    if args.trace and os.name != "nt":
+        parser.error("--trace requires Windows performance counters")
     foundation = args.experiment == "foundation"
     if not foundation and (args.suite != "all" or args.baseline):
         parser.error("--suite and --baseline require the foundation experiment")
@@ -616,17 +1217,41 @@ def main():
     selected_cases = foundation_cases(args.suite) if foundation else set()
     lifecycle = args.experiment == "sparse-lifecycle"
     provisioned = args.experiment == "provisioned-execution"
+    plan = args.experiment == "execution-plan"
     inflight_studies = {"inflight-execution": INFLIGHT_CASES,
                         "inflight-placement": INFLIGHT_PLACEMENT_CASES,
-                        "inflight-fusion": INFLIGHT_FUSION_CASES}
+                        "inflight-fusion": INFLIGHT_FUSION_CASES,
+                        "overlap-stream": OVERLAP_STREAM_CASES,
+                        "sustained-gemm": SUSTAINED_CASES,
+                        "gemm-preparation": GEMM_PREPARATION_CASES}
     inflight = args.experiment in inflight_studies
     inflight_cases = inflight_studies.get(args.experiment)
-    matrix = not (foundation or lifecycle or provisioned or inflight or args.experiment == "dot")
+    inflight_fields = {"sustained-gemm": SUSTAINED_FIELDS,
+                       "gemm-preparation": GEMM_PREPARATION_FIELDS}.get(args.experiment, INFLIGHT_FIELDS)
+    matrix = not (foundation or lifecycle or provisioned or plan or inflight or args.experiment == "dot")
     cooperative = args.experiment.endswith("-cooperative")
     full = args.experiment.startswith("significand-")
     wide = args.experiment.startswith("significand53-")
     native = args.experiment.endswith(("-native", "-native-cooperative"))
     args.backend = args.backend or ("vk" if cooperative else "both")
+    if foundation and args.suite in ("probe-clock-profiling", "probe-clock-peak") and args.backend != "vk":
+        parser.error("clock override suites require --backend vk")
+    if args.prime_d3d12 and (not foundation or args.suite not in SPATIAL_TRANSITION_CASES or
+                             args.backend != "vk" or not args.no_run_warmup or args.baseline):
+        parser.error("--prime-d3d12 requires a Vulkan spatial transition suite, --no-run-warmup and no baseline")
+    recovery = foundation and args.suite in ("spatial-recovery", "spatial-recovery-minimal",
+                                             "spatial-recovery-context", "spatial-recovery-queues", "spatial-recovery-lifetime",
+                                             "spatial-recovery-release")
+    recovery_modes = {
+        "spatial-recovery-minimal": ("context", "empty", "setup", "dispatch"),
+        "spatial-recovery-context": ("process", "factory", "adapter", "device", "queue", "context"),
+        "spatial-recovery-queues": SPATIAL_QUEUE_MODES,
+        "spatial-recovery-lifetime": SPATIAL_LIFETIME_MODES,
+        "spatial-recovery-release": SPATIAL_RELEASE_MODES,
+    }.get(args.suite, ())
+    sustained_primes = {"spatial-recovery": 4, "spatial-recovery-minimal": 2}.get(args.suite, 0)
+    if recovery and (os.name != "nt" or args.backend != "vk" or not args.no_run_warmup or args.baseline):
+        parser.error("spatial-recovery requires Windows, --backend vk, --no-run-warmup and no baseline")
     if cooperative and args.backend != "vk":
         parser.error("cooperative matrix experiments require Vulkan cooperative INT8")
     build = args.build_dir.resolve()
@@ -640,10 +1265,15 @@ def main():
     manifest = {"started_utc": stamp, "revision": revision, "worktree_changes": dirty,
                 "host": platform.platform(), "build_directory": str(build), "configuration": "Release",
                 "adapter": args.adapter, "backend": args.backend, "experiment": args.experiment, "runs": args.runs,
-                "warmup_submissions_per_case": 1, "measured_submissions_per_case": SAMPLES,
-                "stages": [], "complete": False}
+                "warmup_processes_per_run": int(not args.no_run_warmup),
+                "warmup_submissions_per_case": 0 if recovery or foundation and args.suite in SPATIAL_TRANSITION_CASES else 1,
+                "measured_submissions_per_case": SAMPLES,
+                "gpu_timestamp_boundaries": {"vk": "all_commands/all_commands", "d3d12": "end_query/end_query"},
+                "stages": [], "complete": False, "performance_trace": args.trace}
     if foundation:
         manifest["suite"] = args.suite
+        if args.suite in SPATIAL_TRANSITION_CASES:
+            manifest["d3d12_prime_processes_per_run"] = 2 if args.prime_d3d12 else 0
         manifest["cases"] = sorted(selected_cases)
         if args.baseline:
             manifest["baseline"] = str(args.baseline.resolve())
@@ -651,22 +1281,33 @@ def main():
         manifest["cases"] = sorted(LIFECYCLE_CASES)
     if provisioned:
         manifest["cases"] = sorted(PROVISION_CASES)
+    if plan:
+        manifest["cases"] = sorted(PLAN_CASES)
+        manifest["warmup_recordings_per_sample"] = 1
     if inflight:
         manifest["cases"] = sorted(inflight_cases)
     manifest_path = directory / "manifest.json"
     write_json(manifest_path, manifest)
     print("Evidence:", directory, flush=True)
 
-    def stage(name, command, benchmark=False, matrix_cases=()):
+    def stage(name, command, benchmark=False, matrix_cases=(), backend=None, foundation_case_set=None):
         groups = None
         result = run_stage(name, command, directory, args.timeout, os.environ.copy())
         if benchmark and result["passed"]:
             try:
-                groups = (summarize_foundation(directory / result["stdout"], directory, name, selected_cases) if foundation else
+                groups = (summarize_foundation(directory / result["stdout"], directory, name,
+                                               selected_cases if foundation_case_set is None else foundation_case_set) if foundation else
                           summarize_lifecycle(directory / result["stdout"], directory, name) if lifecycle else
                           summarize_provisioned(directory / result["stdout"], directory, name) if provisioned else
-                          summarize_inflight(directory / result["stdout"], directory, name, inflight_cases) if inflight else
+                          summarize_execution_plan(directory / result["stdout"], directory, name) if plan else
+                          summarize_inflight(directory / result["stdout"], directory, name, inflight_cases, backend, inflight_fields) if inflight else
                           summarize(directory / result["stdout"], directory, name, matrix, matrix_cases))
+                if foundation and args.suite in ("radix-trace", "radix-probe"):
+                    validate_radix_trace(directory / result["stderr"], groups, args.suite)
+                if foundation and args.suite in ("probe-gap", "probe-gap-fine", "probe-clock", "probe-clock-profiling", "probe-clock-peak"):
+                    validate_probe_gap(directory / result["stderr"], groups, selected_cases)
+                if foundation and args.suite == "probe-composition":
+                    validate_probe_recovery(directory / result["stderr"], groups)
                 result["samples"] = name + ".csv"
                 result["summary"] = name + ".summary.csv"
             except (OSError, ValueError, KeyError) as exc:
@@ -686,8 +1327,19 @@ def main():
         executables = {b: str(build / "Release" / ("mathurgy-qualify-" + b + ".exe"))
                        for b in backends}
         results = {b: [] for b in backends}
+        groups_by_stage = {}
         for backend in backends:
             stage(backend + "-capabilities", [executables[backend], "--capabilities", str(args.adapter)])
+        if args.prime_d3d12 or recovery:
+            prime_exe = str(build / "Release" / "mathurgy-qualify-d3d12.exe")
+            if not stage("d3d12-capabilities", [prime_exe, "--capabilities", str(args.adapter)])[0]:
+                manifest.update(complete=True, passed=False)
+                write_json(manifest_path, manifest)
+                raise SystemExit("D3D12 prime capability probe failed; see " + str(manifest_path))
+        if recovery and not stage("power-plan", ["powercfg.exe", "/getactivescheme"])[0]:
+            manifest.update(complete=True, passed=False)
+            write_json(manifest_path, manifest)
+            raise SystemExit("Power plan query failed; see " + str(manifest_path))
         if completion:
             for backend in backends:
                 stage(backend + "-qualify-" + completion,
@@ -704,16 +1356,79 @@ def main():
                 manifest.update(complete=True, passed=False)
                 write_json(manifest_path, manifest)
                 raise SystemExit("Physical qualification failed; see " + str(manifest_path))
-        for run in range(args.runs):
-            order = backends if run % 2 == 0 else backends[::-1]
-            for backend in order:
-                cases = SIGNIFICAND53_CASES.union(SIGNIFICAND53_NATIVE_CASES if native else ()) if wide else SIGNIFICAND_CASES.union(NATIVE_CASES if native else ()) if full else MATRIX_CASES.union(
-                    FUSED_CASES if cooperative else DOT4_CASES if matrix and backend == "d3d12" else ())
-                passed, groups = stage(f"{backend}-run-{run + 1}",
-                    [executables[backend], "--bench-" + (completion_benchmark or args.experiment),
-                     str(build / "shaders"), str(args.adapter), *([args.suite] if foundation and not completion else [])], True, cases)
-                if passed:
-                    results[backend].append(groups)
+        trace_command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+                         str(ROOT / "tools/trace_gpu.ps1"), "-StopFile"] if args.trace else None
+        with performance_trace(directory, trace_command) as trace_result:
+            for run in range(args.runs):
+                if args.prime_d3d12:
+                    for prime in range(2):
+                        name = f"d3d12-prime-{2*run+prime+1}"
+                        passed, groups = stage(name, [prime_exe, "--bench-foundation",
+                            str(build / "shaders"), str(args.adapter), "spatial-regime"],
+                            True, backend="d3d12", foundation_case_set=SPATIAL_REGIME_CASES)
+                        if not passed:
+                            manifest.update(complete=True, passed=False)
+                            write_json(manifest_path, manifest)
+                            raise SystemExit("D3D12 prime failed; see " + str(manifest_path))
+                        groups_by_stage[name] = groups
+                order = backends if run % 2 == 0 else backends[::-1]
+                for backend in order:
+                    cases = SIGNIFICAND53_CASES.union(SIGNIFICAND53_NATIVE_CASES if native else ()) if wide else SIGNIFICAND_CASES.union(NATIVE_CASES if native else ()) if full else MATRIX_CASES.union(
+                        FUSED_CASES if cooperative else DOT4_CASES if matrix and backend == "d3d12" else ())
+                    command = [executables[backend], "--bench-" + (completion_benchmark or args.experiment),
+                               str(build / "shaders"), str(args.adapter), *([args.suite] if foundation and not completion else [])]
+                    if not args.no_run_warmup:
+                        name = f"{backend}-warmup-{run + 1}"
+                        passed, groups = stage(name, command, True, cases, backend)
+                        if not passed:
+                            manifest.update(complete=True, passed=False)
+                            write_json(manifest_path, manifest)
+                            raise SystemExit("Benchmark warm-up failed; see " + str(manifest_path))
+                        if foundation:
+                            groups_by_stage[name] = groups
+                    name = f"{backend}-run-{run + 1}"
+                    if recovery:
+                        intervention_dir = directory / (name + "-interventions")
+                        intervention_dir.mkdir()
+                        command = [executables[backend], "--bench-" + args.suite,
+                                   str(build / "shaders"), str(args.adapter), str(intervention_dir)]
+                    passed, groups = stage(name, command, True, cases, backend)
+                    if recovery and passed:
+                        result = {"name": name + "-interventions", "passed": True}
+                        try:
+                            for i, mode in enumerate(recovery_modes, 1):
+                                log = intervention_dir / f"d3d12-prime-{i}.stdout.log"
+                                expected = [f"spatial prime,{mode},PASS"]
+                                if mode in SPATIAL_RELEASE_MODES:
+                                    expected[:0] = ["spatial split,queue,PASS", "spatial split,device,PASS"]
+                                if log.read_text(encoding="utf-8").splitlines()[-len(expected):] != expected:
+                                    raise ValueError("missing successful spatial intervention: " + mode)
+                            for i in range(len(recovery_modes)+1, len(recovery_modes)+sustained_primes+1):
+                                prime_name = f"d3d12-prime-{i}"
+                                summarize_foundation(intervention_dir / (prime_name + ".stdout.log"),
+                                                     intervention_dir, prime_name, SPATIAL_REGIME_CASES)
+                            with (intervention_dir / "interventions.csv").open(newline="", encoding="utf-8") as stream:
+                                rows = list(csv.DictReader(stream))
+                            if ([int(row["cycle"]) for row in rows] != list(range(len(recovery_modes)+sustained_primes//2)) or
+                                not all(math.isfinite(float(row["wall_ms"])) and float(row["wall_ms"]) > 0 for row in rows)):
+                                raise ValueError("invalid spatial recovery intervention timings")
+                            result["directory"] = intervention_dir.name
+                        except (OSError, ValueError, KeyError) as exc:
+                            result.update(passed=False, error=str(exc))
+                            passed = False
+                        manifest["stages"].append(result)
+                        write_json(manifest_path, manifest)
+                        print(result["name"] + (": PASS" if passed else ": FAIL (see manifest)"), flush=True)
+                    if passed:
+                        results[backend].append(groups)
+                        if foundation:
+                            groups_by_stage[name] = groups
+        if trace_result is not None:
+            manifest["stages"].append(trace_result)
+            write_json(manifest_path, manifest)
+            print("performance-trace: " + ("PASS" if trace_result["passed"] else "FAIL (see trace logs)"), flush=True)
+        if foundation and groups_by_stage:
+            write_foundation_run_order(directory, manifest, groups_by_stage)
         for backend, runs in results.items():
             if len(runs) == args.runs:
                 if foundation:
@@ -730,8 +1445,10 @@ def main():
                     summarize_lifecycle_runs(directory, backend, runs)
                 elif provisioned:
                     summarize_phase_runs(directory, backend, runs, PROVISION_FIELDS, 4)
+                elif plan:
+                    summarize_phase_runs(directory, backend, runs, PLAN_FIELDS, 2)
                 elif inflight:
-                    summarize_phase_runs(directory, backend, runs, INFLIGHT_FIELDS, 4)
+                    summarize_phase_runs(directory, backend, runs, inflight_fields, 4)
                 else:
                     summarize_runs(directory, backend, runs, matrix)
     manifest["complete"] = True

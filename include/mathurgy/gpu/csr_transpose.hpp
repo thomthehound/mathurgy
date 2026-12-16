@@ -73,6 +73,9 @@ public:
             sort_network_uint(device, network, entries, scratch.keys.native(), permutation.native());
         else
             scratch.radix->record(rank, scan, add, scatter, scratch.keys.native(), permutation.native(), source_cols - 1);
+        buffer* topology_reads[]{&scratch.keys.native(), &permutation.native(),
+                                 source_offsets.bytes().allocation_ptr()};
+        device.prepare_reads(topology_reads);
         csr_offsets(device, make_offsets, source_cols, entries, scratch.keys.native(), offsets.native());
         const buffer_range<buffer> reads[]{source_offsets.bytes(), permutation.view().bytes()},
                                    writes[]{indices.view().bytes()};

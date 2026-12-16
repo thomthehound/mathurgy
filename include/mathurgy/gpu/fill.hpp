@@ -5,8 +5,9 @@
 namespace mathurgy::gpu {
 namespace detail {
 
-// Immediate 32-bit pattern, over the logical elements only. Zero columns
-// select contiguous indexing; a nonzero column count describes pitched rows.
+// Immediate repeated 32-bit pattern over logical elements. The pipeline
+// determines element width. Zero columns select contiguous indexing;
+// a nonzero column count describes pitched rows.
 template<class Device, class Pipeline, class Buffer>
 void fill_words(Device& device, Pipeline& pipeline, buffer_range<Buffer> output,
                 std::uint32_t count, std::uint32_t value,
