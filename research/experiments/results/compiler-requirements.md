@@ -276,6 +276,15 @@ The representation and search strategy remain open pending concrete
 consumers and cross-target qualification; no database engine is
 required by the calibration contract.
 
+Native synchronization cost depends on execution scope as well as
+logical resource dependencies. The preparation control exposes a 4.61x
+resident delivery difference from changing only the prior writer stage
+for small independent GEMMs. Distinguish already completed work from
+pending producers and readers; import completed device visibility at
+a submission boundary instead of serializing independent dispatches.
+Preserve genuine memory dependencies and explicit host publication.
+Measure the native synchronization plan with equivalent numerical work.
+
 ## Initial lowering scope
 
 Select a bounded, already qualified composition with multiple legitimate

@@ -3445,3 +3445,53 @@ wall interval is reported separately. This isolates
 the prior writer stage as a candidate cause of the
 remaining small-GEMM discrepancy; preparation duration
 and memory activity may also affect clock state.
+
+#### GEMM preparation dependency results
+
+The 2026-12-15 Release campaign passes all 27 stages,
+432 measured and 432 matching warm-up process samples.
+All 12 Vulkan processes use queue family 1, flags 14
+and 64-bit timestamps.
+
+Median resident wall time (ms) for 128 independent
+GEMMs following completed compute or transfer preparation:
+
+| GEMM side | Batch/depth | Vulkan compute | Vulkan transfer | D3D12 compute | D3D12 transfer |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 128 | 1/4 | 2.13140 | 2.40375 | 1.80465 | 2.04855 |
+| 128 | 16/4 | 0.78975 | 0.19330 | 0.23395 | 0.23335 |
+| 128 | 128/1 | 0.77005 | 0.16710 | 0.17080 | 0.17115 |
+| 512 | 1/4 | 7.88090 | 7.80850 | 10.05970 | 9.93055 |
+| 512 | 16/4 | 6.83525 | 6.07055 | 6.71865 | 6.89920 |
+| 512 | 128/1 | 6.75385 | 6.04090 | 6.68340 | 6.60110 |
+
+Transfer preparation reduces fully batched 128-cubed
+Vulkan resident time by 4.61x, to parity with D3D12.
+The Vulkan per-process medians span 0.7488–0.7744 ms
+for compute and 0.1659–0.1687 ms for transfer.
+Preparation itself takes 0.21050/0.88655 ms, so copying
+is not a general improvement to complete delivery.
+The same preparation change has negligible effect on
+the fully batched small D3D12 workload. At one dispatch
+per submission, host submission remains material.
+
+The difference is consistent with repeated compute-stage
+execution dependencies between independent dispatches.
+A resource-specific memory barrier restricts memory
+access scope but does not restrict its execution scope
+to that resource. The earlier compute writes have
+already completed; ordering each independent dispatch
+against preceding compute work in the new batch is
+unnecessary.
+
+The Vulkan queue uses a single timeline for completion
+and device visibility. A recording imports the required
+completed prefix once with an already satisfied queue
+wait. Accesses to buffers used in unretired submissions
+or in the current recording retain explicit dependency
+barriers. Host publication retains its explicit memory
+dependency. Repeated reads still advance last use,
+so a subsequent writer respects outstanding readers.
+Physical qualification of this synchronization change
+and repeat measurement of the same preparation control
+are outstanding.

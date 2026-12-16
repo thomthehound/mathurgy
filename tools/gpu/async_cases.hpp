@@ -98,6 +98,44 @@ void qualify_async(Device& device, const std::filesystem::path& shaders) {
             throw std::runtime_error("asynchronous numerical composition mismatch");
         previous = s3;
     }
-    std::cout << "Asynchronous submission: 12 batches, cross-submission dependencies, context reuse and exact results\n";
+    // A retired producer is shared by independently submitted readers.
+    // An overwrite must still respect the most recent reader.
+    const auto expected_first = prepare(ha, 17);
+    const auto expected_second = prepare(ha_next, 19);
+    auto dc_next = device.allocate(dc.size(), memory::device);
+    auto dc_final = device.allocate(dc.size(), memory::device);
+    device.begin();
+    device.copy(ha, da); device.copy(hb, db);
+    device.submit();
+
+    device.begin();
+    gpu::gemm(device, gemm, d, da, db, dc);
+    device.copy(dc, first);
+    const auto s1 = device.submit_async();
+
+    device.begin();
+    gpu::gemm(device, gemm, d, da, db, dc_next);
+    device.copy(dc_next, second);
+    const auto s2 = device.submit_async();
+
+    device.begin();
+    device.copy(ha_next, da);
+    gpu::gemm(device, gemm, d, da, db, dc_final);
+    device.copy(dc_final, rewritten);
+    const auto s3 = device.submit_async();
+    device.wait(s3);
+    if (!(previous < s1 && s1 < s2 && s2 < s3) ||
+        !device.ready(s1) || !device.ready(s2) || !device.ready(s3))
+        throw std::runtime_error("retired producer submission mismatch");
+    std::vector<float> observed_first(expected_first.size()),
+                       observed_second(expected_first.size()),
+                       observed_rewritten(expected_second.size());
+    first.read(std::as_writable_bytes(std::span(observed_first)));
+    second.read(std::as_writable_bytes(std::span(observed_second)));
+    rewritten.read(std::as_writable_bytes(std::span(observed_rewritten)));
+    if (observed_first != expected_first || observed_second != expected_first ||
+        observed_rewritten != expected_second)
+        throw std::runtime_error("retired producer dependency mismatch");
+    std::cout << "Asynchronous submission: 16 batches, cross-submission dependencies, context reuse and exact results\n";
 }
 }

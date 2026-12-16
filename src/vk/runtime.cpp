@@ -174,12 +174,17 @@ struct buffer::implementation {
     gpu::buffer_usage usage;
     VkPipelineStageFlags2 writer_stage = 0, reader_stages = 0;
     VkAccessFlags2 writer_access = 0, reader_access = 0;
+    std::uint64_t last_use = 0;
     bool host_mapped = false;
 
     implementation(VkDevice device, std::size_t size, gpu::memory type, gpu::buffer_usage purpose)
         : storage(device), bytes(size), kind(type), usage(purpose) {}
 
-    void use(std::vector<VkBufferMemoryBarrier2>& barriers, VkPipelineStageFlags2 next_stage, VkAccessFlags2 next_access) {
+    void use(std::vector<VkBufferMemoryBarrier2>& barriers, std::uint64_t submission,
+             std::uint64_t completed, std::uint64_t& visibility,
+             VkPipelineStageFlags2 next_stage, VkAccessFlags2 next_access) {
+        const auto previous_use = last_use;
+        last_use = submission;
         constexpr VkAccessFlags2 writes = VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
         const bool writing = (next_access & writes) != 0;
         // A read/write binding does not itself make its writes visible to later readers.
@@ -188,7 +193,11 @@ struct buffer::implementation {
             return;
         const auto source_access = writing ? writer_access | reader_access : writer_access;
         const auto source_stage = writing ? writer_stage | reader_stages : writer_stage;
-        if (source_access) {
+        if (source_access && next_stage != VK_PIPELINE_STAGE_2_HOST_BIT && previous_use <= completed) {
+            // Import completed device accesses through an already satisfied timeline wait.
+            // The wait covers the batch and later submissions without serializing its dispatches.
+            if (previous_use > visibility) visibility = completed;
+        } else if (source_access) {
             VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
             barrier.srcStageMask = source_stage;
             barrier.srcAccessMask = source_access;
@@ -262,6 +271,7 @@ struct device::implementation {
     instance api;
     VkDevice device{};
     VkQueue queue{};
+    VkSemaphore timeline{};
     PFN_vkCmdPushDescriptorSetKHR push_descriptors{};
     PFN_vkSetGpaDeviceClockModeAMD set_clock_mode{};
     bool clock_override = false;
@@ -270,7 +280,6 @@ struct device::implementation {
         VkDevice device;
         VkCommandPool command_pool{};
         VkCommandBuffer commands{};
-        VkFence fence{};
         VkQueryPool timestamps{};
         std::uint64_t submission = 0;
         unsigned timestamp_capacity = 0;
@@ -280,7 +289,6 @@ struct device::implementation {
         explicit context(VkDevice d) : device(d) {}
         ~context() {
             if (timestamps) vkDestroyQueryPool(device, timestamps, nullptr);
-            if (fence) vkDestroyFence(device, fence, nullptr);
             if (command_pool) vkDestroyCommandPool(device, command_pool, nullptr);
         }
     };
@@ -288,11 +296,16 @@ struct device::implementation {
     context* active = nullptr;
     std::uint64_t submitted = 0;
     mutable std::uint64_t completed = 0;
+    std::uint64_t visible = 0, recording_visibility = 0;
     uint32_t timestamp_bits{};
     float timestamp_period{};
     VkDeviceSize storage_limit{}, storage_offset_alignment{};
     unsigned binding_limit{}, parameter_limit{};
     std::vector<VkBufferMemoryBarrier2> barriers;
+
+    void use(buffer::implementation& storage, VkPipelineStageFlags2 stage, VkAccessFlags2 access) {
+        storage.use(barriers, submitted + 1, completed, recording_visibility, stage, access);
+    }
 
     void flush_barriers() {
         if (barriers.empty()) return;
@@ -336,6 +349,7 @@ struct device::implementation {
         }
         contexts.clear();
         layouts.clear();
+        if (timeline) vkDestroySemaphore(device, timeline, nullptr);
         vkDestroyDevice(device, nullptr);
     }
 
@@ -429,6 +443,7 @@ struct device::implementation {
         VkPhysicalDeviceVulkan11Features enabled11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
         VkPhysicalDeviceVulkan12Features enabled12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
         VkPhysicalDeviceVulkan13Features enabled13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        enabled12.timelineSemaphore = VK_TRUE;
         enabled13.synchronization2 = VK_TRUE;
         VkPhysicalDeviceVulkan13Features subgroup_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
         VkPhysicalDeviceFeatures2 available_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
@@ -452,10 +467,8 @@ struct device::implementation {
             enabled12.vulkanMemoryModelDeviceScope = VK_TRUE;
         }
         enabled12.pNext = &enabled13;
-        void* shader_features = memory_model == shader_memory::device_scope ?
-            static_cast<void*>(&enabled12) : &enabled13;
-        info.pNext = core_push ? static_cast<const void*>(&enabled14) : shader_features;
-        if (core_push) enabled14.pNext = shader_features;
+        info.pNext = core_push ? static_cast<const void*>(&enabled14) : &enabled12;
+        if (core_push) enabled14.pNext = &enabled12;
         VkPhysicalDeviceCooperativeMatrixFeaturesKHR enabled_matrix{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
         if (cooperative) {
             const bool fp16 = matrix == matrix_arithmetic::fp16;
@@ -532,6 +545,11 @@ struct device::implementation {
             core_push ? "vkCmdPushDescriptorSet" : "vkCmdPushDescriptorSetKHR"));
         if (!push_descriptors) throw std::runtime_error("push descriptor command unavailable");
         vkGetDeviceQueue(device, family, 0, &queue);
+        VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+        type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+        VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        semaphore.pNext = &type;
+        check(vkCreateSemaphore(device, &semaphore, nullptr, &timeline), "vkCreateSemaphore");
 
         contexts.reserve(in_flight);
         for (unsigned i = 0; i < in_flight; ++i) {
@@ -544,13 +562,8 @@ struct device::implementation {
             alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
             alloc_info.commandBufferCount = 1;
             check(vkAllocateCommandBuffers(device, &alloc_info, &ctx->commands), "vkAllocateCommandBuffers");
-            VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-            check(vkCreateFence(device, &fence_info, nullptr, &ctx->fence), "vkCreateFence");
             contexts.push_back(std::move(ctx));
         }
-    }
-    context& pending(std::uint64_t submission) const {
-        return *contexts[(submission - 1) % contexts.size()];
     }
     void require_recording() const {
         if (!recording) throw std::logic_error("no active recording");
@@ -882,6 +895,7 @@ bool device::try_begin_timestamps(unsigned count) {
     check(vkBeginCommandBuffer(impl->active->commands, &begin), "vkBeginCommandBuffer");
     impl->bound_pipeline = VK_NULL_HANDLE;
     impl->bound_layout = VK_NULL_HANDLE;
+    impl->recording_visibility = impl->visible;
     impl->recording = true;
     ctx.timestamp_count = count;
     ctx.next_timestamp = 2;
@@ -971,13 +985,13 @@ void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> de
         source.size() % 4 || s.kind == gpu::memory::readback || d.kind == gpu::memory::upload ||
         s.host_mapped || d.host_mapped)
         throw std::invalid_argument("invalid copy");
-    s.use(impl->barriers, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-    d.use(impl->barriers, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    impl->use(s, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    impl->use(d, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     impl->flush_barriers();
     const VkBufferCopy region{source.offset(), destination.offset(), source.size()};
     vkCmdCopyBuffer(impl->active->commands, s.storage.handle, d.storage.handle, 1, &region);
     if (d.kind == gpu::memory::readback) {
-        d.use(impl->barriers, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+        impl->use(d, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
         impl->flush_barriers();
     }
 }
@@ -1029,7 +1043,7 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
             if constexpr (std::is_same_v<Binding, buffer*>) return x.bytes;
             else return b.size();
         }();
-        x.use(impl->barriers, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, access);
+        impl->use(x, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, access);
         auto& previous = impl->bound_buffers[slot];
         const auto offset = range_offset(b);
         if (new_layout || previous.buffer != x.storage.handle ||
@@ -1046,7 +1060,7 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
     };
     for (const auto& b : reads) bind(b, VK_ACCESS_2_SHADER_READ_BIT);
     for (const auto& b : writes) bind(b, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
-    if (arguments) arguments->impl->use(impl->barriers, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+    if (arguments) impl->use(*arguments->impl, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
     impl->flush_barriers();
     if (impl->bound_pipeline != p.state) {
         vkCmdBindPipeline(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.state);
@@ -1111,7 +1125,7 @@ void device::publish_host(buffer& storage) {
     auto& x = *storage.impl;
     if (x.storage.device != impl->device || x.kind != gpu::memory::host_visible || x.host_mapped)
         throw std::invalid_argument("invalid host publication");
-    x.use(impl->barriers, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_HOST_WRITE_BIT);
+    impl->use(x, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_HOST_WRITE_BIT);
     impl->flush_barriers();
 }
 
@@ -1123,11 +1137,28 @@ std::uint64_t device::submit_async() {
         vkCmdWriteTimestamp2(ctx.commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, ctx.timestamps, 1);
     }
     check(vkEndCommandBuffer(impl->active->commands), "vkEndCommandBuffer");
-    check(vkResetFences(impl->device, 1, &impl->active->fence), "vkResetFences");
-    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &impl->active->commands;
-    check(vkQueueSubmit(impl->queue, 1, &submit, impl->active->fence), "vkQueueSubmit");
+    VkCommandBufferSubmitInfo commands{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+    commands.commandBuffer = impl->active->commands;
+    commands.deviceMask = 1;
+    VkSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+    signal.semaphore = impl->timeline;
+    signal.value = impl->submitted + 1;
+    signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    submit.commandBufferInfoCount = 1;
+    submit.pCommandBufferInfos = &commands;
+    submit.signalSemaphoreInfoCount = 1;
+    submit.pSignalSemaphoreInfos = &signal;
+    VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+    if (impl->recording_visibility > impl->visible) {
+        wait.semaphore = impl->timeline;
+        wait.value = impl->recording_visibility;
+        wait.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        submit.waitSemaphoreInfoCount = 1;
+        submit.pWaitSemaphoreInfos = &wait;
+    }
+    check(vkQueueSubmit2(impl->queue, 1, &submit, VK_NULL_HANDLE), "vkQueueSubmit2");
+    impl->visible = impl->recording_visibility;
     impl->active->submission = ++impl->submitted;
     impl->recording = false;
     return impl->submitted;
@@ -1137,17 +1168,18 @@ bool device::ready(std::uint64_t submission) const {
     if (!submission || submission > impl->submitted)
         throw std::invalid_argument("invalid submission number");
     if (submission <= impl->completed) return true;
-    const auto status = vkGetFenceStatus(impl->device, impl->pending(submission).fence);
-    if (status == VK_NOT_READY) return false;
-    check(status, "vkGetFenceStatus");
-    impl->completed = submission;
-    return true;
+    check(vkGetSemaphoreCounterValue(impl->device, impl->timeline, &impl->completed),
+          "vkGetSemaphoreCounterValue");
+    return submission <= impl->completed;
 }
 
 void device::wait(std::uint64_t submission) {
     if (ready(submission)) return;
-    const auto fence = impl->pending(submission).fence;
-    check(vkWaitForFences(impl->device, 1, &fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+    VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+    wait.semaphoreCount = 1;
+    wait.pSemaphores = &impl->timeline;
+    wait.pValues = &submission;
+    check(vkWaitSemaphores(impl->device, &wait, UINT64_MAX), "vkWaitSemaphores");
     impl->completed = submission;
 }
 
