@@ -48,6 +48,8 @@ void qualify_async(Device& device, const std::filesystem::path& shaders) {
         const auto expected_second = prepare(ha_next, pass + 2);
         if (!device.try_begin()) throw std::runtime_error("second recording context unavailable");
         gpu::reduce_blocks_32(device, reduce, d.rows * d.cols, 256, dc, total);
+        decltype(&dc) sources[]{&dc, &total};
+        device.prepare_copy_sources(sources);
         device.copy(dc, first);
         device.copy(total, read_total);
         // The product has been read as an SRV and a copy source after

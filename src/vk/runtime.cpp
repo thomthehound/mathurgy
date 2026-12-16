@@ -311,6 +311,12 @@ struct device::implementation {
             throw std::invalid_argument("invalid compute buffer");
     }
 
+    void validate_copy_source(const buffer* b) const {
+        if (!b || b->impl->storage.device != device ||
+            b->impl->kind == gpu::memory::readback || b->impl->host_mapped)
+            throw std::invalid_argument("invalid copy source");
+    }
+
     void use(buffer::implementation& storage, VkPipelineStageFlags2 stage, VkAccessFlags2 access) {
         storage.use(barriers, submitted + 1, completed, recording_visibility, stage, access);
     }
@@ -988,10 +994,10 @@ void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> de
     if (!source.size()) return;
     auto& s = *source.allocation().impl;
     auto& d = *destination.allocation().impl;
-    if (s.storage.device != impl->device || d.storage.device != s.storage.device || &s == &d ||
+    impl->validate_copy_source(&source.allocation());
+    if (d.storage.device != impl->device || &s == &d ||
         source.offset() % 4 || destination.offset() % 4 ||
-        source.size() % 4 || s.kind == gpu::memory::readback || d.kind == gpu::memory::upload ||
-        s.host_mapped || d.host_mapped)
+        source.size() % 4 || d.kind == gpu::memory::upload || d.host_mapped)
         throw std::invalid_argument("invalid copy");
     // Readback allocations are only GPU copy destinations; publish each once after its final write.
     if (d.kind == gpu::memory::readback && d.last_use != impl->submitted + 1)
@@ -1009,6 +1015,16 @@ void device::prepare_reads(std::span<buffer* const> reads) {
     for (auto* b : reads) {
         impl->validate_compute_buffer(b);
         impl->use(*b->impl, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    }
+    impl->flush_barriers();
+}
+
+void device::prepare_copy_sources(std::span<buffer* const> sources) {
+    impl->require_recording();
+    if (sources.size() > UINT32_MAX) throw std::length_error("copy source frontier limit");
+    for (auto* b : sources) {
+        impl->validate_copy_source(b);
+        impl->use(*b->impl, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
     }
     impl->flush_barriers();
 }

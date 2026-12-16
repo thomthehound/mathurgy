@@ -2796,10 +2796,60 @@ void benchmark_dependency_frontier(Device& device,const std::filesystem::path& s
 }
 
 template<class Device>
+void benchmark_copy_frontier(Device& device, const std::filesystem::path& shaders) {
+    using gpu::memory;
+    auto fill = device.create_pipeline(gpu::kernel::fill32, shaders);
+    for (unsigned elements : {4096u, 262144u})
+        for (unsigned jobs : {8u, 64u}) {
+            using Storage = decltype(gpu::allocate<float>(device, elements, memory::device));
+            std::vector<Storage> outputs, readbacks;
+            outputs.reserve(jobs);
+            readbacks.reserve(jobs);
+            for (unsigned j = 0; j < jobs; ++j) {
+                outputs.push_back(gpu::allocate<float>(device, elements, memory::device));
+                readbacks.push_back(gpu::allocate<float>(device, elements, memory::readback));
+            }
+            std::vector<decltype(&outputs.front().native())> sources;
+            sources.reserve(jobs);
+            for (auto& output : outputs) sources.push_back(&output.native());
+            std::vector<float> actual(elements);
+            device.begin();
+            for (auto& output : outputs) gpu::fill32(device, fill, output.view(), -12345.f);
+            device.prepare_copy_sources(sources);
+            for (unsigned j = 0; j < jobs; ++j)
+                gpu::copy(device, outputs[j].view(), readbacks[j].view());
+            device.submit();
+
+            unsigned epoch = 0;
+            for (int sample = -1; sample < 3; ++sample)
+                for (unsigned slot = 0; slot < 2; ++slot) {
+                    // Alternate the matched cases to reduce predecessor effects.
+                    const bool batched = (slot + unsigned(sample + 1)) % 2 != 0;
+                    ++epoch;
+                    foundation_sample(device, "copy_frontier", elements, jobs, 0, batched ? 1u : 0u, sample, [&] {
+                        for (unsigned j = 0; j < jobs; ++j)
+                            gpu::fill32(device, fill, outputs[j].view(), float(epoch * jobs + j));
+                        if (batched) device.prepare_copy_sources(sources);
+                        for (unsigned j = 0; j < jobs; ++j)
+                            gpu::copy(device, outputs[j].view(), readbacks[j].view());
+                    }, [&] {
+                        for (unsigned j = 0; j < jobs; ++j) {
+                            readbacks[j].read(actual);
+                            const float expected = float(epoch * jobs + j);
+                            if (!std::all_of(actual.begin(), actual.end(), [expected](float value) { return value == expected; }))
+                                throw std::runtime_error("copy frontier result mismatch");
+                        }
+                        return 0u;
+                    });
+                }
+        }
+}
+
+template<class Device>
 void benchmark_foundation(Device& device, const std::filesystem::path& shaders, std::string_view suite = "all") {
-    constexpr std::array<std::string_view,48> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "attention-single", "attention-frontier", "graph-heads", "nonlinear",
+    constexpr std::array<std::string_view,49> suites{"all", "vector", "ordering", "gemm", "gemv", "sparse", "complex", "fourier", "real-fourier", "nd-fourier", "poisson", "field-poisson", "block-sparse", "spatial", "spatial-regime", "spatial-transition-direct", "spatial-transition-tiled", "precision", "dense-solvers", "periodic-pairs", "periodic-full-schedules", "attention", "attention-single", "attention-frontier", "graph-heads", "nonlinear",
         "iterative", "direct", "iterative-phases", "sparse-irregular", "segmented-schedules",
-        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "radix-trace", "radix-probe", "probe-gap", "probe-gap-fine", "probe-clock", "probe-clock-profiling", "probe-clock-peak", "probe-composition", "dependency-frontier", "bandwidth", "campaign"};
+        "contraction-schedules", "resident-solvers", "prepared-sparse", "batched-solvers", "indexed-reductions", "radix-diagnostic", "radix-trace", "radix-probe", "probe-gap", "probe-gap-fine", "probe-clock", "probe-clock-profiling", "probe-clock-peak", "probe-composition", "dependency-frontier", "copy-frontier", "bandwidth", "campaign"};
     if (std::find(suites.begin(),suites.end(),suite)==suites.end())
         throw std::invalid_argument("invalid foundation benchmark suite");
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
@@ -2811,6 +2861,8 @@ void benchmark_foundation(Device& device, const std::filesystem::path& shaders, 
         benchmark_probe_composition(device,shaders);
     } else if (suite == "dependency-frontier") {
         benchmark_dependency_frontier(device,shaders);
+    } else if (suite == "copy-frontier") {
+        benchmark_copy_frontier(device,shaders);
     } else if (suite == "fourier") {
         benchmark_fourier(device,shaders);
     } else if (suite == "real-fourier") {

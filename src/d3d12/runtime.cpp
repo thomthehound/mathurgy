@@ -210,6 +210,12 @@ struct device::implementation {
             throw std::invalid_argument("invalid compute buffer");
     }
 
+    void validate_copy_source(const buffer* b) const {
+        if (!b || b->impl->owner != device.Get() ||
+            b->impl->kind == gpu::memory::readback || b->impl->host_mapped)
+            throw std::invalid_argument("invalid copy source");
+    }
+
     implementation(IDXGIAdapter1* adapter, unsigned in_flight) : contexts(in_flight) {
         if (!in_flight) throw std::invalid_argument("zero recording contexts");
         check(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)), "D3D12CreateDevice");
@@ -569,10 +575,10 @@ void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> de
     if (!source.size()) return;
     auto& s = *source.allocation().impl;
     auto& d = *destination.allocation().impl;
-    if (s.owner != impl->device.Get() || d.owner != s.owner || &s == &d ||
+    impl->validate_copy_source(&source.allocation());
+    if (d.owner != impl->device.Get() || &s == &d ||
         source.offset() % 4 || destination.offset() % 4 ||
-        source.size() % 4 || s.kind == gpu::memory::readback || d.kind == gpu::memory::upload ||
-        s.host_mapped || d.host_mapped)
+        source.size() % 4 || d.kind == gpu::memory::upload || d.host_mapped)
         throw std::invalid_argument("invalid copy");
     D3D12_RESOURCE_BARRIER barriers[2];
     unsigned count = 0;
@@ -591,6 +597,20 @@ void device::prepare_reads(std::span<buffer* const> reads) {
         impl->validate_compute_buffer(b);
         b->impl->transition(impl->read_barriers.data(), count, impl->fence_value + 1,
                             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+    if (count) impl->active->commands->ResourceBarrier(count, impl->read_barriers.data());
+}
+
+void device::prepare_copy_sources(std::span<buffer* const> sources) {
+    impl->require_recording();
+    if (sources.size() > UINT32_MAX) throw std::length_error("copy source frontier limit");
+    impl->read_barriers.resize(sources.size());
+    unsigned count = 0;
+    for (auto* b : sources) {
+        impl->validate_copy_source(b);
+        if (b->impl->kind != gpu::memory::upload)
+            b->impl->transition(impl->read_barriers.data(), count, impl->fence_value + 1,
+                                D3D12_RESOURCE_STATE_COPY_SOURCE);
     }
     if (count) impl->active->commands->ResourceBarrier(count, impl->read_barriers.data());
 }

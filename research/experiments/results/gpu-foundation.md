@@ -3848,3 +3848,75 @@ and amortize native submission when dependencies and
 consumer readiness permit. No further polling optimization
 is indicated by this campaign. The numerical schedule
 and synchronization audit remains separate.
+
+#### Independent graph-head frontier
+
+The 2026-12-15 Release `graph-heads` campaign passes
+all 27 stages, 648 measured and 648 matching warm-up
+process samples. All 12 Vulkan processes use family 1,
+flags 14 and 64-bit timestamps. Recomputed medians and
+extrema agree with the summaries.
+
+The common affine normalization, direction contraction
+and column-mean reduction use five dispatches and unchanged
+live storage and numerical work. The matched schedules retain
+the original interleaved order, advance both initial head
+consumers before their final consumers, and coalesce the
+grouped schedule's two intermediate read dependencies.
+Every result passes the independent FP64 reference.
+
+GPU interval / complete wall interval (us):
+
+| Rows x width | Vulkan interleaved | Vulkan grouped | Vulkan coalesced | D3D12 interleaved | D3D12 grouped | D3D12 coalesced |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 17 x 32 | 5.82 / 45.05 | 5.72 / 43.90 | 5.08 / 42.30 | 5.62 / 55.35 | 5.98 / 54.40 | 4.96 / 53.40 |
+| 17 x 96 | 8.56 / 47.50 | 8.50 / 46.75 | 7.72 / 46.40 | 9.14 / 67.60 | 8.54 / 66.60 | 7.88 / 66.95 |
+| 257 x 32 | 6.84 / 44.20 | 6.76 / 43.45 | 6.12 / 41.50 | 6.82 / 55.65 | 7.30 / 55.40 | 5.84 / 54.15 |
+| 257 x 96 | 9.22 / 49.60 | 9.26 / 50.30 | 8.96 / 45.05 | 9.98 / 71.15 | 9.88 / 73.80 | 8.68 / 65.50 |
+| 4096 x 32 | 18.92 / 83.55 | 18.56 / 66.45 | 17.34 / 63.55 | 65.40 / 176.15 | 18.30 / 82.45 | 17.16 / 79.90 |
+| 4096 x 96 | 40.54 / 135.30 | 38.64 / 90.15 | 37.72 / 86.35 | 37.04 / 155.00 | 33.94 / 102.70 | 32.46 / 93.20 |
+
+At unchanged grouped dispatch order the coalesced frontier
+improves median GPU throughput in every case (1.024–1.126x
+Vulkan and 1.046–1.250x D3D12). Complete wall medians
+improve in eleven of twelve grouped comparisons. The
+257 x 96 Vulkan ranges overlap; small differences are not
+conclusive in isolation.
+
+The 4096-row interleaved controls contain distinct fast and
+slow process/sample populations. For D3D12 at width 32,
+the interleaved GPU process medians span 18.24–84.60 us;
+the grouped and coalesced ranges are 18.24–18.36 and
+17.12–17.20 us. At width 96, the corresponding Vulkan
+ranges are 39.08–148.20, 38.08–39.32 and 37.08–38.00 us.
+The original control is consistently recorded first for
+each shape. The slow population and wall interval
+improvements cannot be attributed exclusively to frontier
+placement. The matched grouped/coalesced comparison
+supports retaining the new graph-head recording order;
+complete optimizer physical qualification remains separate.
+
+#### Copy-source frontier control
+
+Independent device outputs produced in one recording
+can be consumed by a population of native copies.
+Preparing their copy-read visibility in a single
+frontier expresses the same source dependencies before
+the first consumer. Destinations retain their native
+write dependencies and readback publication; later
+writes to a prepared source still require ordering.
+
+The `copy-frontier` control records 8 or 64 independent
+fills followed by the same number of native copies
+to readback, at 4096 or 262144 FP32 elements per
+output. Compare ordinary per-copy source transitions
+against a prepared source frontier at identical dispatch
+and copy ordering, storage and byte count. Poison the
+initial output population, vary exact per-sample results
+and verify every host result. Alternate matched case
+order across samples; source preparation is inside the
+timed submission. The existing asynchronous qualification
+exercises the frontier followed by an overwrite of a
+copied source. The complete optimizer uses a frontier
+for its three readback consumers. Physical qualification
+and performance measurement are outstanding.

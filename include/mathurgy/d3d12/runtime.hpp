@@ -99,6 +99,9 @@ public:
     // Batch the dependencies for a population of upcoming compute reads.
     // Allocations remain live through submission completion; dispatch still binds them normally.
     void prepare_reads(std::span<buffer* const> reads);
+    // Batch source visibility before independent upcoming copies.
+    // Allocations remain live through submission completion; copies retain their destination dependencies.
+    void prepare_copy_sources(std::span<buffer* const> sources);
     // Read-only buffers may repeat; writable buffers may not alias other bindings.
     void dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,
                   std::span<buffer* const> writes, gpu::constants constants);
