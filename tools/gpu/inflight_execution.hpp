@@ -174,4 +174,103 @@ void benchmark_inflight(Device& device, const std::filesystem::path& shaders, in
     }
 }
 
+
+template<class Device,class Placement>
+void benchmark_sustained_gemm(Device& device,const std::filesystem::path& shaders,Placement host_placement) {
+    using gpu::memory;
+    using clock=std::chrono::steady_clock;
+    using Buffer=decltype(device.allocate(std::size_t{},memory::device));
+    constexpr unsigned jobs=128;
+    const auto ms=[](auto duration) { return std::chrono::duration<double,std::milli>(duration).count(); };
+    auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
+    auto gemm=gpu::make_gemm_pipelines(device,shaders,fill);
+    std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
+              << "operation,rows,cols,inner,variant,sample,device_bytes,host_result_bytes,copy_bytes,host_result_placement,record_ms,submit_ms,wait_ms,wall_ms,host_read_ms,readback_ms,first_retirement_ms,drained_submissions\n";
+
+    for (unsigned side:{128u,512u}) {
+        const row_major_layout layout{side,side};
+        const std::size_t n=layout.span_size(),bytes=n*sizeof(float);
+        std::vector<float> a(n),b(n),expected(n),actual(n);
+        for (unsigned r=0;r<side;++r) for (unsigned c=0;c<side;++c) {
+            a[r*side+c]=float(int(r%5)-2);
+            b[r*side+c]=float(int(c%7)-3);
+            expected[r*side+c]=side*a[r*side+c]*b[r*side+c];
+        }
+        auto da=device.allocate(bytes,memory::device),db=device.allocate(bytes,memory::device);
+        {
+            auto upload=device.allocate(bytes,memory::upload);
+            for (unsigned i=0;i<2;++i) {
+                upload.write(std::as_bytes(std::span(i?b:a)));
+                device.begin(); device.copy(upload,i?db:da); device.submit();
+            }
+        }
+        std::vector<Buffer> outputs,readbacks;
+        outputs.reserve(jobs); readbacks.reserve(jobs);
+        for (unsigned j=0;j<jobs;++j) {
+            outputs.push_back(device.allocate(bytes,memory::device));
+            readbacks.push_back(device.allocate(bytes,memory::readback));
+        }
+        const auto placement=host_placement(readbacks.front(),false);
+        const auto mat=[&](Buffer& storage) { return gpu::matrix<float>(storage,layout); };
+        for (unsigned batch:{1u,4u,16u,128u}) for (unsigned capacity:{1u,2u,4u,8u}) {
+            const unsigned submissions=jobs/batch;
+            if (capacity>submissions) continue;
+            for (unsigned sample=0;sample<4;++sample) {
+                device.begin();
+                for (auto& output:outputs)
+                    gpu::fill32(device,fill,gpu::view<float>(output,0,n),-12345.f);
+                device.submit();
+
+                std::array<std::uint64_t,jobs> completions{};
+                clock::duration recording{},submitting{},waiting{},first_retirement{};
+                unsigned drained=0;
+                const auto start=clock::now();
+                const auto wait=[&](unsigned submission) {
+                    const auto phase=clock::now();
+                    device.wait(completions[submission]);
+                    const auto complete=clock::now();
+                    waiting+=complete-phase;
+                    if (!submission) first_retirement=complete-start;
+                };
+                for (unsigned s=0;s<submissions;++s) {
+                    if (s>=capacity) wait(s-capacity);
+                    const auto phase=clock::now();
+                    device.begin();
+                    for (unsigned j=s*batch;j<(s+1)*batch;++j)
+                        gpu::gemm(device,gemm,mat(da),mat(db),mat(outputs[j]));
+                    const auto recorded=clock::now();
+                    // A signaled previous submission at this boundary means
+                    // no previously submitted work remains on this queue.
+                    if (s && device.ready(completions[s-1])) ++drained;
+                    completions[s]=device.submit_async();
+                    const auto submitted=clock::now();
+                    recording+=recorded-phase;
+                    submitting+=submitted-recorded;
+                }
+                if (submissions==capacity) wait(0);
+                if (submissions>1) wait(submissions-1);
+                const auto completed=clock::now();
+                // Readback is a separate consumer of all resident outputs.
+                device.begin();
+                for (unsigned j=0;j<jobs;++j) device.copy(outputs[j],readbacks[j]);
+                device.submit();
+                const auto copied=clock::now();
+                clock::duration host_read{};
+                for (auto& readback:readbacks) {
+                    const auto phase=clock::now();
+                    readback.read(std::as_writable_bytes(std::span(actual)));
+                    host_read+=clock::now()-phase;
+                    if (actual!=expected) throw std::runtime_error("sustained GEMM mismatch");
+                }
+                if (sample)
+                    std::cout << "sustained_gemm," << side << ',' << side << ',' << batch << ',' << capacity << ',' << sample-1
+                              << ',' << (2+jobs)*bytes << ',' << jobs*bytes << ',' << jobs*bytes << ',' << placement
+                              << ',' << ms(recording) << ',' << ms(submitting) << ',' << ms(waiting)
+                              << ',' << ms(completed-start) << ',' << ms(host_read)
+                              << ',' << ms(copied-completed) << ',' << ms(first_retirement) << ',' << drained << '\n';
+            }
+        }
+    }
+}
+
 }

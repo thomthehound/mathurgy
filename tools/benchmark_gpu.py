@@ -1019,9 +1019,17 @@ OVERLAP_STREAM_CASES = {
 }
 
 
-def read_inflight(stdout, cases, backend):
+SUSTAINED_FIELDS = INFLIGHT_FIELDS + ["readback_ms", "first_retirement_ms", "drained_submissions"]
+SUSTAINED_CASES = {
+    ("sustained_gemm", n, n, batch, capacity)
+    for n in (128, 512) for batch in (1, 4, 16, 128)
+    for capacity in (1, 2, 4, 8) if capacity <= 128//batch
+}
+
+
+def read_inflight(stdout, cases, backend, fields=INFLIGHT_FIELDS):
     lines = stdout.read_text(encoding="utf-8").splitlines()
-    header = ",".join(INFLIGHT_FIELDS)
+    header = ",".join(fields)
     if lines.count(header) != 1:
         raise ValueError("missing or duplicate in-flight header")
     data = lines[lines.index(header):]
@@ -1029,9 +1037,11 @@ def read_inflight(stdout, cases, backend):
     for row in csv.DictReader(data):
         if None in row or None in row.values():
             raise ValueError("malformed in-flight sample")
-        key = (row["operation"], *(int(row[f]) for f in INFLIGHT_FIELDS[1:5]))
+        key = (row["operation"], *(int(row[f]) for f in fields[1:5]))
+        if key not in cases:
+            raise ValueError("unexpected in-flight case")
         sample = int(row["sample"])
-        sizes = tuple(int(row[f]) for f in INFLIGHT_FIELDS[6:9])
+        sizes = tuple(int(row[f]) for f in fields[6:9])
         placement = row["host_result_placement"]
         direct = key[0].endswith("_direct")
         slots = 1 if key[0].endswith("_fused_direct") else 2
@@ -1040,8 +1050,16 @@ def read_inflight(stdout, cases, backend):
                 raise ValueError("invalid Vulkan memory type")
         elif backend != "d3d12" or placement != ("d3d12:write_back" if direct else "d3d12:readback"):
             raise ValueError("invalid host result placement")
-        times = tuple(float(row[f]) for f in INFLIGHT_FIELDS[10:])
-        if key[0] in ("overlap_stream", "overlap_stream_direct"):
+        times = tuple(float(row[f]) for f in fields[10:])
+        if key[0] == "sustained_gemm":
+            size = key[1]*key[2]*4
+            expected_sizes = (130*size, 128*size, 128*size)
+            submissions = 128//key[3]
+            if (not times[5] > 0 or not 0 < times[6] <= times[3]
+                    or not times[7].is_integer() or not 0 <= times[7] < submissions
+                    or (key[4] == 1 and times[7] != submissions-1)):
+                raise ValueError("invalid sustained GEMM admission evidence")
+        elif key[0] in ("overlap_stream", "overlap_stream_direct"):
             length, hop, frames, capacity = key[1:]
             frame_bytes, result_bytes = 8*length, 8*hop
             expected_sizes = (2*frame_bytes + capacity*(frame_bytes + (0 if direct else result_bytes)),
@@ -1050,7 +1068,7 @@ def read_inflight(stdout, cases, backend):
         else:
             size = key[1]*key[2]*4
             expected_sizes = ((3+slots*key[4])*size, 8*size, 0 if direct else 8*size)
-        if (key not in cases or not 0 <= sample < SAMPLES
+        if (not 0 <= sample < SAMPLES
                 or sizes != expected_sizes
                 or not all(math.isfinite(v) and v >= 0 for v in times)
                 or times[3] <= 0 or sum(times[:3]) > times[3]+1e-8
@@ -1067,10 +1085,10 @@ def read_inflight(stdout, cases, backend):
     return groups, data
 
 
-def summarize_inflight(stdout, directory, name, cases, backend):
-    groups, data = read_inflight(stdout, cases, backend)
+def summarize_inflight(stdout, directory, name, cases, backend, fields=INFLIGHT_FIELDS):
+    groups, data = read_inflight(stdout, cases, backend, fields)
     (directory / (name + ".csv")).write_text("\n".join(data) + "\n", encoding="utf-8")
-    summarize_phase_runs(directory, name, [groups], INFLIGHT_FIELDS, 4)
+    summarize_phase_runs(directory, name, [groups], fields, 4)
     return groups
 
 
@@ -1078,7 +1096,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-gpu")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "provisioned-execution", "inflight-execution", "inflight-placement", "inflight-fusion", "overlap-stream", "dot", "wide-matrix", "wide-matrix-cooperative",
+    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "provisioned-execution", "inflight-execution", "inflight-placement", "inflight-fusion", "overlap-stream", "sustained-gemm", "dot", "wide-matrix", "wide-matrix-cooperative",
                                                 "significand-matrix", "significand-matrix-cooperative",
                                                 "significand-matrix-native", "significand-matrix-native-cooperative",
                                                 "significand53-matrix", "significand53-matrix-cooperative",
@@ -1107,9 +1125,11 @@ def main():
     inflight_studies = {"inflight-execution": INFLIGHT_CASES,
                         "inflight-placement": INFLIGHT_PLACEMENT_CASES,
                         "inflight-fusion": INFLIGHT_FUSION_CASES,
-                        "overlap-stream": OVERLAP_STREAM_CASES}
+                        "overlap-stream": OVERLAP_STREAM_CASES,
+                        "sustained-gemm": SUSTAINED_CASES}
     inflight = args.experiment in inflight_studies
     inflight_cases = inflight_studies.get(args.experiment)
+    inflight_fields = SUSTAINED_FIELDS if args.experiment == "sustained-gemm" else INFLIGHT_FIELDS
     matrix = not (foundation or lifecycle or provisioned or inflight or args.experiment == "dot")
     cooperative = args.experiment.endswith("-cooperative")
     full = args.experiment.startswith("significand-")
@@ -1178,7 +1198,7 @@ def main():
                                                selected_cases if foundation_case_set is None else foundation_case_set) if foundation else
                           summarize_lifecycle(directory / result["stdout"], directory, name) if lifecycle else
                           summarize_provisioned(directory / result["stdout"], directory, name) if provisioned else
-                          summarize_inflight(directory / result["stdout"], directory, name, inflight_cases, backend) if inflight else
+                          summarize_inflight(directory / result["stdout"], directory, name, inflight_cases, backend, inflight_fields) if inflight else
                           summarize(directory / result["stdout"], directory, name, matrix, matrix_cases))
                 if foundation and args.suite in ("radix-trace", "radix-probe"):
                     validate_radix_trace(directory / result["stderr"], groups, args.suite)
@@ -1324,7 +1344,7 @@ def main():
                 elif provisioned:
                     summarize_phase_runs(directory, backend, runs, PROVISION_FIELDS, 4)
                 elif inflight:
-                    summarize_phase_runs(directory, backend, runs, INFLIGHT_FIELDS, 4)
+                    summarize_phase_runs(directory, backend, runs, inflight_fields, 4)
                 else:
                     summarize_runs(directory, backend, runs, matrix)
     manifest["complete"] = True

@@ -3319,3 +3319,35 @@ recorded batches and bounded asynchronous submission
 under ordinary clock policy. Independent verified output,
 complete resident delivery time and host admission
 behavior are the selection evidence.
+
+#### Sustained resident GEMM delivery control
+
+The `sustained-gemm` experiment uses 128 independently
+allocated, poisoned and verified destinations for either
+128- or 512-cubed GEMM with two shared resident operands.
+All schedules execute the same 128 dispatches. The CSV
+`inner` field is dispatches per submission (1, 4, 16 or
+128); `variant` is the admission limit in outstanding
+submissions (1, 2, 4 or 8, bounded by the submission
+count). A depth of one waits for each preceding batch;
+larger depths wait only at the explicit admission
+boundary and final retirement. No host verification
+occurs between numerical submissions.
+
+Resident wall time includes recording, nonblocking
+completion queries, submission and retirement. The
+`drained_submissions` count excludes the first submission
+and records whether the preceding submission has
+completed when the next batch has finished recording.
+It identifies observed queue drainage with known
+remaining work, not the duration of hardware inactivity
+or occupancy of physical execution units. The query
+cost is included in submission time. First-retirement
+latency is the host-observed time at the first explicit
+wait, not an isolated dispatch duration. Transfer and
+host-read times for the independent verification
+consumer are separate from resident wall time. Logical
+device and readback storage is fixed across schedules;
+the admission limit bounds command contexts, not the
+number of retained outputs. Measure under default clock
+policy with no external activity intervention.
