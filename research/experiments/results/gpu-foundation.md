@@ -3123,8 +3123,92 @@ restarting short submissions without assuming a clock
 ramp threshold. Compare default-policy recovery and
 controlled-peak composition separately. The latter may
 use a non-submitting Vulkan holder for both backends.
-Neither the composition nor the recovery results are
-yet qualified.
+The default-policy composition and recovery campaign
+is qualified below. The matched controlled-peak campaign
+remains outstanding.
+
+#### Default-policy composition and recovery results
+
+The 2026-12-15 Release campaign passes all 27 stages:
+828 measured submissions and 828 matching warm-up process
+submissions across both APIs. All 12 Vulkan processes
+select family 1, flags 14, 64-bit timestamps. Recomputed
+per-process and aggregate medians agree with the CSV
+summaries. All 192 recovery traces, including in-process
+warm-ups, reconstruct their endpoint intervals.
+
+Median GPU / wall intervals (us), 18 measured samples
+per case and backend with completion-stage timestamps:
+
+| 128-cubed GEMMs, independent destinations | Vulkan | D3D12 |
+| ---: | ---: | ---: |
+| 2 | 11.96 / 58.55 | 6.56 / 58.10 |
+| 16 | 87.34 / 141.75 | 16.96 / 81.50 |
+| 64 | 340.10 / 402.95 | 54.36 / 127.00 |
+
+At batch count 64 (64 of each operation in the mixed
+cases), median GPU and wall intervals (us):
+
+| Composition | Vulkan GPU / wall | D3D12 GPU / wall |
+| --- | ---: | ---: |
+| Independent copies | 394.90 / 549.90 | 356.00 / 545.05 |
+| Alternating GEMM/copy | 1140.42 / 1332.15 | 480.64 / 677.90 |
+| Grouped GEMM/copy | 948.52 / 1180.40 | 581.66 / 780.60 |
+| Dependent copy chain | 440.48 / 594.60 | 405.24 / 579.75 |
+
+Independent GEMM/copy compositions do not consistently
+benefit from mixing the operations. Vulkan's alternating
+sequence exceeds the sum of the separate batch GPU
+medians by 55%. The 64-operation mixed and copy cases
+have substantial run-to-run variation. Summing separately
+measured medians does not establish concurrent execution
+cost or engine overlap.
+
+Median GPU intervals (us) for independent 512-cubed
+GEMMs with prepared storage:
+
+| Batch | VK 0 ms gap | VK 8 ms gap | DX 0 ms gap | DX 8 ms gap |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 50.56 | 246.86 | 64.32 | 310.82 |
+| 8 | 402.80 | 1537.38 | 409.24 | 1379.92 |
+| 32 | 2257.32 | 2373.24 | 1909.80 | 2714.32 |
+
+The separate 32-GEMM recovery traces give median interval
+cost per GEMM (us), with each interval normalized by
+its number of dispatches before taking the median across
+18 measured samples per case:
+
+| Dispatch indices | VK 0 ms | VK 8 ms | DX 0 ms | DX 8 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 247.20 | 248.68 | 377.24 | 378.80 |
+| 2 | 240.52 | 241.76 | 181.98 | 185.30 |
+| 3-4 | 119.55 | 174.00 | 167.63 | 252.60 |
+| 5-8 | 50.18 | 50.36 | 47.15 | 47.57 |
+| 9-16 | 50.27 | 50.20 | 47.16 | 47.15 |
+| 17-32 | 50.32 | 50.29 | 47.92 | 47.88 |
+
+The late intervals have converged under both gap
+conditions. Every measured interval covering dispatches
+17-32 lies between 50.18 and 50.45 us per GEMM on Vulkan,
+and 47.75 and 49.76 us on D3D12. Slow initial intervals
+occur even with no deliberate gap; the preparation,
+recording and preceding verification still involve
+host-mediated work. The recovery trace does not measure
+clock transitions directly or establish GPU occupancy.
+Its interval boundaries and the endpoint-only control
+remain separate measurements.
+
+Small independent resident GEMMs retain a substantial
+Vulkan/D3D12 disparity, while the later large GEMM
+intervals converge to similar costs. Compare these
+same workloads under the controlled peak policy before
+attributing the disparities to the lowering, scheduling
+or clock state. For execution qualification, compare
+equivalent useful work with synchronous delivery,
+composed resident batches and bounded asynchronous
+admission under the default policy; quantify sustained
+throughput and ready-work starvation separately from
+individual queue intervals.
 
 #### Single-query attention isolation
 
