@@ -3124,8 +3124,8 @@ ramp threshold. Compare default-policy recovery and
 controlled-peak composition separately. The latter may
 use a non-submitting Vulkan holder for both backends.
 The default-policy composition and recovery campaign
-is qualified below. The matched controlled-peak campaign
-remains outstanding.
+and matched controlled-peak composition campaigns are
+qualified below.
 
 #### Default-policy composition and recovery results
 
@@ -3200,15 +3200,61 @@ remain separate measurements.
 
 Small independent resident GEMMs retain a substantial
 Vulkan/D3D12 disparity, while the later large GEMM
-intervals converge to similar costs. Compare these
-same workloads under the controlled peak policy before
-attributing the disparities to the lowering, scheduling
-or clock state. For execution qualification, compare
+intervals converge to similar costs. The controlled peak comparison below separates these
+measurements from the idle-recovery penalty. For execution qualification, compare
 equivalent useful work with synchronous delivery,
 composed resident batches and bounded asynchronous
 admission under the default policy; quantify sustained
 throughput and ready-work starvation separately from
 individual queue intervals.
+
+#### Controlled-peak composition and recovery results
+
+The subsequent two Release campaigns pass all 54 stages,
+with 1260 measured and 1260 matching warm-up process
+submissions across both APIs. All 24 Vulkan processes
+report family 1, flags 14, 64-bit timestamps. Recomputed
+per-process and aggregate medians agree with the CSV
+summaries; all 192 recovery traces reconstruct their
+endpoint. The external peak-clock holder is the requested
+test condition; its state is not independently recorded
+in these campaign manifests.
+
+Median GPU / wall intervals (us) for independent
+128-cubed GEMMs:
+
+| Batch | Vulkan peak | D3D12 peak |
+| ---: | ---: | ---: |
+| 2 | 11.92 / 50.05 | 6.56 / 55.20 |
+| 16 | 87.28 / 142.65 | 17.34 / 78.00 |
+| 64 | 340.22 / 403.40 | 55.86 / 124.05 |
+
+The small GEMM disparity persists under peak policy.
+At count 64 the separate copy, alternating and grouped
+GPU intervals (Vulkan/D3D12, us) are 293.96/299.10,
+692.66/331.96 and 642.14/358.22, respectively. Vulkan's
+alternating interval exceeds the sum of the separate
+batch medians by 9.2%, versus 55% under default policy.
+This control does not establish copy/compute overlap.
+
+Median GPU intervals (us) for 512-cubed GEMMs:
+
+| Batch | VK 0 ms | VK 8 ms | DX 0 ms | DX 8 ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 52.28 | 52.16 | 65.52 | 65.94 |
+| 8 | 413.50 | 414.90 | 424.68 | 425.28 |
+| 32 | 1661.20 | 1655.94 | 1622.40 | 1610.20 |
+
+In the separate no-gap/8-ms recovery traces the first
+dispatch intervals are 72.38/72.20 us (Vulkan) and
+103.36/104.42 us (D3D12), compared with default-policy
+247.20/248.68 and 377.24/378.80 us. The median normalized interval
+per GEMM in the final 16 dispatches remains close to
+the default late-interval costs (51.03/50.94 and
+48.47/48.55 us). Peak removes the substantial idle
+recovery penalty; residual intra-submission interval
+variation remains. Sustained default-policy demand
+already reaches comparable late-interval throughput.
 
 #### Single-query attention isolation
 
@@ -3233,3 +3279,43 @@ merge are candidate costs, not established causes of the
 measured discrepancy. Compare the unchanged schedules
 under the completion-stage timestamp convention and
 matched clock policy before specializing the shader.
+
+#### Single-query attention peak results
+
+Median GPU / wall intervals (us) for full attention,
+one query, 4096 keys, 64 channels:
+
+| Schedule | Vulkan | D3D12 |
+| --- | ---: | ---: |
+| Materialized | 173.36 / 226.25 | 155.76 / 223.40 |
+| Tiled | 743.42 / 815.10 | 822.46 / 901.45 |
+| Split-key | 52.40 / 108.90 | 5.60 / 115.05 |
+| Eight independent split-key jobs | 326.26 / 381.00 | 294.24 / 406.95 |
+
+Full and causal masks agree closely for this single query.
+Eight-job split-key GPU intervals correspond to 40.78 us
+(Vulkan) and 36.78 us (D3D12) per verified output.
+The eight-job D3D12 interval is 52.5 times its single-job
+interval, while the Vulkan ratio is 6.23. Complete wall
+cost per job falls to 47.63/50.87 us, from 108.90/115.05
+us for synchronous single-job delivery. The window-mask
+split-key single/eight-job GPU intervals are
+13.98/84.86 us (Vulkan) and 2.08/72.66 us (D3D12);
+eight-job wall intervals are 141.60/143.25 us.
+
+Single-job D3D12 completion-stage timing is not a reliable
+estimate for scaling this attention schedule. The native
+single-job intervals alone cannot identify isolated
+shader cost, overlapped scheduling or timestamp
+attribution. The batched and complete wall measurements
+establish near-parity on this fixture. Retain the
+single-job observation for investigation and do not
+specialize the shader to match it. The residual small
+GEMM discrepancy remains a separate measured case.
+
+The next execution control compares identical resident
+numerical jobs using synchronous submission, larger
+recorded batches and bounded asynchronous submission
+under ordinary clock policy. Independent verified output,
+complete resident delivery time and host admission
+behavior are the selection evidence.
