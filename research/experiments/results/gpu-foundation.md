@@ -3351,3 +3351,97 @@ device and readback storage is fixed across schedules;
 the admission limit bounds command contexts, not the
 number of retained outputs. Measure under default clock
 policy with no external activity intervention.
+
+#### Sustained resident GEMM delivery results
+
+The 2026-12-15 Release campaign passes all 27 stages,
+936 measured and 936 matching warm-up process samples
+across the two APIs, each containing 128 verified GEMMs.
+All 12 Vulkan processes use queue family 1, flags 14,
+64-bit timestamps. Recomputed per-process medians and
+aggregate medians and extrema of process medians agree
+with the supplied summaries. Clock policy is the
+requested ordinary condition and is not recorded by
+the campaign itself.
+
+Median resident wall time (ms) for 128 independent
+GEMMs, excluding the separately timed readback consumer:
+
+| GEMM side | Batch/depth | Vulkan | D3D12 |
+| ---: | --- | ---: | ---: |
+| 128 | 1/1 | 5.48105 | 6.43390 |
+| 128 | 1/4 | 2.17900 | 1.80580 |
+| 128 | 4/4 | 0.92530 | 0.47935 |
+| 128 | 16/4 | 0.78845 | 0.22430 |
+| 128 | 128/1 | 0.76850 | 0.16960 |
+| 512 | 1/1 | 14.91765 | 16.82590 |
+| 512 | 1/4 | 7.81555 | 9.61245 |
+| 512 | 4/4 | 7.04780 | 7.60925 |
+| 512 | 16/4 | 6.81260 | 6.61820 |
+| 512 | 128/1 | 6.88460 | 6.41775 |
+
+The 128-cubed full batch improves throughput by 7.13x
+(Vulkan) and 37.94x (D3D12), with identical mathematical
+work and retained device storage. For 512-cubed the
+best observed schedules improve throughput by 2.19x
+(16/4 Vulkan) and 2.62x (128/1 D3D12). Depth alone
+improves throughput, but at batch size one the Vulkan
+submit phase remains about 2 ms per 128 submissions
+for either matrix size and depth four. The D3D12 phase
+is about 0.50/0.57 ms. At size 128 depth four, all
+18 measured samples on Vulkan have zero observed
+pre-submission drains; D3D12 has at most one. Depth one
+requires all 127 inter-submission drains by construction.
+A zero count establishes that no completed preceding
+submission is observed at the sampled boundary; it does
+not prove continuous shader activity within the queue.
+
+For 128-cubed GEMMs the 16/4 schedule reaches 6.16/1.75 us
+per result resident wall cost (Vulkan/D3D12), compared with
+6.00/1.33 us for 128/1. Host-observed first retirement
+is 140.65/64.10 us versus 768.50/169.60 us, respectively.
+The 512-cubed 16/4 schedule delivers the population in
+6.81/6.62 ms while first retirement occurs at 0.99/0.98 ms.
+Do not delay a ready dependent consumer solely to make
+a maximal batch.
+
+Logical resident bytes are identical within each side:
+8,519,680 or 136,314,880, respectively, plus 8,388,608
+or 134,217,728 readback bytes, excluding native allocation
+and recording-context overhead. At 128/1, the median
+readback and host-read times are 0.80/0.17 ms on Vulkan
+and 0.49/0.18 ms on D3D12 for side 128. The 512-cubed
+population has 2.11/3.55 and 1.65/3.57 ms respectively.
+Readback is a distinct consumer and can dominate small
+resident numerical work.
+
+The remaining small-GEMM discrepancy persists in
+resident wall delivery even with a full batch. One
+specific difference in the native implementations is
+the prior output write: each destination was poisoned
+by a compute dispatch in a completed preparation
+submission. Vulkan tracks this writer across submission
+boundaries and records a compute-to-compute buffer
+barrier at the next use of each destination; D3D12
+starts the next recording from decayed buffer states.
+The Vulkan per-dispatch barrier can introduce execution
+dependencies between otherwise independent dispatches.
+Compare compute and native transfer preparation with
+identical poisoned destinations and numerical work
+before changing native synchronization. The transfer
+variant is diagnostic, not a requirement for production
+initialization.
+
+#### GEMM preparation dependency control
+
+The `gemm-preparation` experiment compares the same
+resident GEMM workload in schedules 1/4, 16/4 and 128/1
+with compute-filled or transfer-copied poison values.
+The latter copies from one resident matrix seeded
+before the campaign. Both use the same allocation
+population, completed preparation submission, numerical
+dispatches and exact output verification. The preparation
+wall interval is reported separately. This isolates
+the prior writer stage as a candidate cause of the
+remaining small-GEMM discrepancy; preparation duration
+and memory activity may also affect clock state.

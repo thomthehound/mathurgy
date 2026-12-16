@@ -3,6 +3,7 @@
 #include <mathurgy/gpu/vector.hpp>
 #include <mathurgy/gpu/storage.hpp>
 #include <mathurgy/gpu/workspace_pool.hpp>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -176,7 +177,7 @@ void benchmark_inflight(Device& device, const std::filesystem::path& shaders, in
 
 
 template<class Device,class Placement>
-void benchmark_sustained_gemm(Device& device,const std::filesystem::path& shaders,Placement host_placement) {
+void benchmark_sustained_gemm(Device& device,const std::filesystem::path& shaders,Placement host_placement,bool compare_preparation=false) {
     using gpu::memory;
     using clock=std::chrono::steady_clock;
     using Buffer=decltype(device.allocate(std::size_t{},memory::device));
@@ -185,7 +186,8 @@ void benchmark_sustained_gemm(Device& device,const std::filesystem::path& shader
     auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
     auto gemm=gpu::make_gemm_pipelines(device,shaders,fill);
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
-              << "operation,rows,cols,inner,variant,sample,device_bytes,host_result_bytes,copy_bytes,host_result_placement,record_ms,submit_ms,wait_ms,wall_ms,host_read_ms,readback_ms,first_retirement_ms,drained_submissions\n";
+              << "operation,rows,cols,inner,variant,sample,device_bytes,host_result_bytes,copy_bytes,host_result_placement,record_ms,submit_ms,wait_ms,wall_ms,host_read_ms,readback_ms,first_retirement_ms,drained_submissions"
+              << (compare_preparation?",prepare_ms\n":"\n");
 
     for (unsigned side:{128u,512u}) {
         const row_major_layout layout{side,side};
@@ -197,11 +199,18 @@ void benchmark_sustained_gemm(Device& device,const std::filesystem::path& shader
             expected[r*side+c]=side*a[r*side+c]*b[r*side+c];
         }
         auto da=device.allocate(bytes,memory::device),db=device.allocate(bytes,memory::device);
+        std::optional<Buffer> poison;
         {
             auto upload=device.allocate(bytes,memory::upload);
             for (unsigned i=0;i<2;++i) {
                 upload.write(std::as_bytes(std::span(i?b:a)));
                 device.begin(); device.copy(upload,i?db:da); device.submit();
+            }
+            if (compare_preparation) {
+                poison.emplace(device.allocate(bytes,memory::device));
+                std::fill(actual.begin(),actual.end(),-12345.f);
+                upload.write(std::as_bytes(std::span(actual)));
+                device.begin(); device.copy(upload,*poison); device.submit();
             }
         }
         std::vector<Buffer> outputs,readbacks;
@@ -212,14 +221,19 @@ void benchmark_sustained_gemm(Device& device,const std::filesystem::path& shader
         }
         const auto placement=host_placement(readbacks.front(),false);
         const auto mat=[&](Buffer& storage) { return gpu::matrix<float>(storage,layout); };
-        for (unsigned batch:{1u,4u,16u,128u}) for (unsigned capacity:{1u,2u,4u,8u}) {
+        for (unsigned batch:{1u,4u,16u,128u}) for (unsigned capacity:{1u,2u,4u,8u}) for (bool transfer:{false,true}) {
             const unsigned submissions=jobs/batch;
-            if (capacity>submissions) continue;
+            if (capacity>submissions || (transfer && !compare_preparation)) continue;
+            if (compare_preparation && !((capacity==4 && (batch==1 || batch==16)) || (batch==128 && capacity==1))) continue;
             for (unsigned sample=0;sample<4;++sample) {
+                const auto prepare_start=clock::now();
                 device.begin();
-                for (auto& output:outputs)
-                    gpu::fill32(device,fill,gpu::view<float>(output,0,n),-12345.f);
+                for (auto& output:outputs) {
+                    if (transfer) device.copy(*poison,output);
+                    else gpu::fill32(device,fill,gpu::view<float>(output,0,n),-12345.f);
+                }
                 device.submit();
+                const auto prepare_ms=ms(clock::now()-prepare_start);
 
                 std::array<std::uint64_t,jobs> completions{};
                 clock::duration recording{},submitting{},waiting{},first_retirement{};
@@ -262,12 +276,15 @@ void benchmark_sustained_gemm(Device& device,const std::filesystem::path& shader
                     host_read+=clock::now()-phase;
                     if (actual!=expected) throw std::runtime_error("sustained GEMM mismatch");
                 }
-                if (sample)
-                    std::cout << "sustained_gemm," << side << ',' << side << ',' << batch << ',' << capacity << ',' << sample-1
-                              << ',' << (2+jobs)*bytes << ',' << jobs*bytes << ',' << jobs*bytes << ',' << placement
+                if (sample) {
+                    std::cout << (transfer?"sustained_gemm_transfer,":"sustained_gemm,") << side << ',' << side << ',' << batch << ',' << capacity << ',' << sample-1
+                              << ',' << (2+jobs+unsigned(compare_preparation))*bytes << ',' << jobs*bytes << ',' << jobs*bytes << ',' << placement
                               << ',' << ms(recording) << ',' << ms(submitting) << ',' << ms(waiting)
                               << ',' << ms(completed-start) << ',' << ms(host_read)
-                              << ',' << ms(copied-completed) << ',' << ms(first_retirement) << ',' << drained << '\n';
+                              << ',' << ms(copied-completed) << ',' << ms(first_retirement) << ',' << drained;
+                    if (compare_preparation) std::cout << ',' << prepare_ms;
+                    std::cout << '\n';
+                }
             }
         }
     }

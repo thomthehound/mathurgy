@@ -1027,6 +1027,14 @@ SUSTAINED_CASES = {
 }
 
 
+GEMM_PREPARATION_FIELDS = SUSTAINED_FIELDS + ["prepare_ms"]
+GEMM_PREPARATION_CASES = {
+    (op, n, n, batch, capacity)
+    for op in ("sustained_gemm", "sustained_gemm_transfer")
+    for n in (128, 512) for batch, capacity in ((1, 4), (16, 4), (128, 1))
+}
+
+
 def read_inflight(stdout, cases, backend, fields=INFLIGHT_FIELDS):
     lines = stdout.read_text(encoding="utf-8").splitlines()
     header = ",".join(fields)
@@ -1051,13 +1059,15 @@ def read_inflight(stdout, cases, backend, fields=INFLIGHT_FIELDS):
         elif backend != "d3d12" or placement != ("d3d12:write_back" if direct else "d3d12:readback"):
             raise ValueError("invalid host result placement")
         times = tuple(float(row[f]) for f in fields[10:])
-        if key[0] == "sustained_gemm":
+        if key[0] in ("sustained_gemm", "sustained_gemm_transfer"):
             size = key[1]*key[2]*4
-            expected_sizes = (130*size, 128*size, 128*size)
+            preparation = fields == GEMM_PREPARATION_FIELDS
+            expected_sizes = ((130+int(preparation))*size, 128*size, 128*size)
             submissions = 128//key[3]
             if (not times[5] > 0 or not 0 < times[6] <= times[3]
                     or not times[7].is_integer() or not 0 <= times[7] < submissions
-                    or (key[4] == 1 and times[7] != submissions-1)):
+                    or (key[4] == 1 and times[7] != submissions-1)
+                    or (preparation and times[8] <= 0)):
                 raise ValueError("invalid sustained GEMM admission evidence")
         elif key[0] in ("overlap_stream", "overlap_stream_direct"):
             length, hop, frames, capacity = key[1:]
@@ -1096,7 +1106,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-gpu")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "provisioned-execution", "inflight-execution", "inflight-placement", "inflight-fusion", "overlap-stream", "sustained-gemm", "dot", "wide-matrix", "wide-matrix-cooperative",
+    parser.add_argument("--experiment", choices=("foundation", "sparse-lifecycle", "provisioned-execution", "inflight-execution", "inflight-placement", "inflight-fusion", "overlap-stream", "sustained-gemm", "gemm-preparation", "dot", "wide-matrix", "wide-matrix-cooperative",
                                                 "significand-matrix", "significand-matrix-cooperative",
                                                 "significand-matrix-native", "significand-matrix-native-cooperative",
                                                 "significand53-matrix", "significand53-matrix-cooperative",
@@ -1126,10 +1136,12 @@ def main():
                         "inflight-placement": INFLIGHT_PLACEMENT_CASES,
                         "inflight-fusion": INFLIGHT_FUSION_CASES,
                         "overlap-stream": OVERLAP_STREAM_CASES,
-                        "sustained-gemm": SUSTAINED_CASES}
+                        "sustained-gemm": SUSTAINED_CASES,
+                        "gemm-preparation": GEMM_PREPARATION_CASES}
     inflight = args.experiment in inflight_studies
     inflight_cases = inflight_studies.get(args.experiment)
-    inflight_fields = SUSTAINED_FIELDS if args.experiment == "sustained-gemm" else INFLIGHT_FIELDS
+    inflight_fields = {"sustained-gemm": SUSTAINED_FIELDS,
+                       "gemm-preparation": GEMM_PREPARATION_FIELDS}.get(args.experiment, INFLIGHT_FIELDS)
     matrix = not (foundation or lifecycle or provisioned or inflight or args.experiment == "dot")
     cooperative = args.experiment.endswith("-cooperative")
     full = args.experiment.startswith("significand-")

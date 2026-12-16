@@ -202,6 +202,21 @@ execution boundaries; command interval sums are not physical
 engine occupancy. More queued work or higher utilization
 alone does not establish a better schedule.
 
+The [resident GEMM delivery campaign](gpu-foundation.md#sustained-resident-gemm-delivery-results)
+measures 7.13x/37.94x Vulkan/D3D12 throughput gains for
+independent small GEMMs and 2.19x/2.62x gains for larger
+ones by changing submission size and admission depth.
+A depth of four largely eliminates observed queue
+drainage at single-job submission boundaries without
+eliminating submission cost. Model these costs separately.
+The small batched GEMM discrepancy persists even when
+host submission is amortized. A 16-job batch provides
+nearly maximal throughput and substantially earlier
+first retirement on the measured fixture. Batching
+decisions must respect downstream consumer readiness
+and latency as well as throughput; the calibrated
+batch and queue depth are workload- and target-dependent.
+
 Optimize delivery under normal platform policy. Do not fill
 genuine idle periods with artificial work, hold peak clocks
 as a prerequisite, or treat a platform-specific idle threshold
