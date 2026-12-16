@@ -359,7 +359,8 @@ PROBE_COMPOSITION_CASES = {
 }
 
 DEPENDENCY_FRONTIER_CASES = {
-    ("dependency_frontier", side, side, 64, width)
+    (op, side, side, 64, width)
+    for op in ("dependency_frontier", "dependency_frontier_batched")
     for side in (128, 512) for width in (1, 8, 64)
 }
 

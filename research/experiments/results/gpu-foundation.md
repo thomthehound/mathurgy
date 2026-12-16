@@ -3559,5 +3559,58 @@ correction. Each chain has a required RAW dependency.
 A native barrier's execution scope may nevertheless
 serialize unrelated work. Compare useful-work delivery
 at equal dispatch count and logical storage before
-changing in-recording synchronization. The physical
-comparison is outstanding.
+changing in-recording synchronization.
+
+#### Dependency frontier results
+
+The 2026-12-15 Release campaign passes all 27 stages
+and 216 measured and 216 matching warm-up process
+samples on the two APIs. All 12 Vulkan benchmark
+processes use family 1, flags 14 and 64-bit timestamps.
+Every measured chain produces its exact expected output.
+
+Median completion-stage GPU interval (ms) for 128
+GEMM dispatches in one recording:
+
+| GEMM side | Group width | Vulkan | D3D12 |
+| ---: | ---: | ---: | ---: |
+| 128 | 1 | 0.37946 | 0.35660 |
+| 128 | 8 | 0.37884 | 0.37190 |
+| 128 | 64 | 0.41814 | 0.41822 |
+| 512 | 1 | 7.39232 | 8.19652 |
+| 512 | 8 | 6.86774 | 8.05978 |
+| 512 | 64 | 7.85746 | 8.47888 |
+
+Complete wall intervals for the same schedules:
+
+| GEMM side | Group width | Vulkan | D3D12 |
+| ---: | ---: | ---: | ---: |
+| 128 | 1 | 0.45870 | 0.45400 |
+| 128 | 8 | 0.45090 | 0.46485 |
+| 128 | 64 | 0.49295 | 0.51025 |
+| 512 | 1 | 7.65915 | 8.47090 |
+| 512 | 8 | 7.08935 | 8.30255 |
+| 512 | 64 | 8.10980 | 8.75100 |
+
+At 512-cubed, width eight improves Vulkan GPU time
+by 7.1% against width one. Width 64 is slower than
+width eight on both APIs at both shapes; the observed
+Vulkan process-median ranges for widths eight and 64
+are disjoint. Grouping every producer first is not
+a sufficient scheduling objective. The changed order
+also changes temporal locality and when dependent
+consumers become eligible. These results cannot
+attribute the difference exclusively to synchronization.
+
+The paired `dependency_frontier_batched` cases preserve
+the exact dispatch ordering of each original case.
+At the end of each producer group, the runtime records
+all intermediate-buffer compute-read dependencies in
+one native barrier call (`prepare_reads`). Ordinary
+dispatch binding still handles all resource dependencies.
+This isolates explicit barrier placement and coalescing
+at constant numerical work, storage and ordering.
+Retain the ordinary cases as paired controls. Width
+one measures the cost of explicit preparation without
+coalescing; widths eight and 64 test larger frontiers.
+The batched cases await physical qualification.

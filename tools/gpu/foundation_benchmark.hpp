@@ -2754,8 +2754,11 @@ void benchmark_dependency_frontier(Device& device,const std::filesystem::path& s
             outputs.push_back(gpu::allocate<float>(device,n,memory::device));
             readbacks.push_back(gpu::allocate<float>(device,n,memory::readback));
         }
-        for (unsigned width:{1u,8u,64u})
-            foundation_samples(device,"dependency_frontier",side,side,jobs,width,[&] {
+        std::array<decltype(&db.native()),jobs> reads;
+        for (unsigned j=0;j<jobs;++j) reads[j]=&intermediate[j].native();
+        for (unsigned width:{1u,8u,64u}) for (bool batched:{false,true})
+            foundation_samples(device,batched?"dependency_frontier_batched":"dependency_frontier",
+                               side,side,jobs,width,[&] {
                 device.begin();
                 for (unsigned j=0;j<jobs;++j) {
                     gpu::fill32(device,fill,intermediate[j].view(),-12345.f);
@@ -2768,6 +2771,7 @@ void benchmark_dependency_frontier(Device& device,const std::filesystem::path& s
                     for (unsigned j=first;j<first+width;++j)
                         gpu::gemm(device,gemm,inputs[j].matrix(layout),db.matrix(layout),
                                   intermediate[j].matrix(layout));
+                    if (batched) device.prepare_reads(std::span(reads).subspan(first,width));
                     for (unsigned j=first;j<first+width;++j)
                         gpu::gemm(device,gemm,intermediate[j].matrix(layout),db.matrix(layout),
                                   outputs[j].matrix(layout));

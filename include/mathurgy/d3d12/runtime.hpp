@@ -96,6 +96,9 @@ public:
     void copy(buffer& source, buffer& destination);
     // Byte ranges need four-byte aligned offsets and lengths. Empty copies do no work.
     void copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> destination);
+    // Batch the dependencies for a population of upcoming compute reads.
+    // Allocations remain live through submission completion; dispatch still binds them normally.
+    void prepare_reads(std::span<buffer* const> reads);
     // Read-only buffers may repeat; writable buffers may not alias other bindings.
     void dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,
                   std::span<buffer* const> writes, gpu::constants constants);

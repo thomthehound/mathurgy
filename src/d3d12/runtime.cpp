@@ -201,6 +201,14 @@ struct device::implementation {
     ID3D12PipelineState* bound_pipeline = nullptr;
     ID3D12RootSignature* bound_root = nullptr;
     std::array<D3D12_GPU_VIRTUAL_ADDRESS,31> bound_addresses{};
+    std::vector<D3D12_RESOURCE_BARRIER> read_barriers;
+
+    void validate_compute_buffer(const buffer* b) const {
+        if (!b || b->impl->owner != device.Get() ||
+            (b->impl->kind != gpu::memory::device &&
+             (b->impl->kind != gpu::memory::host_visible || b->impl->host_mapped)))
+            throw std::invalid_argument("invalid compute buffer");
+    }
 
     implementation(IDXGIAdapter1* adapter, unsigned in_flight) : contexts(in_flight) {
         if (!in_flight) throw std::invalid_argument("zero recording contexts");
@@ -574,6 +582,19 @@ void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> de
     impl->active->commands->CopyBufferRegion(d.resource.Get(), destination.offset(), s.resource.Get(), source.offset(), source.size());
 }
 
+void device::prepare_reads(std::span<buffer* const> reads) {
+    impl->require_recording();
+    if (reads.size() > UINT32_MAX) throw std::length_error("compute read frontier limit");
+    impl->read_barriers.resize(reads.size());
+    unsigned count = 0;
+    for (auto* b : reads) {
+        impl->validate_compute_buffer(b);
+        b->impl->transition(impl->read_barriers.data(), count, impl->fence_value + 1,
+                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+    if (count) impl->active->commands->ResourceBarrier(count, impl->read_barriers.data());
+}
+
 template<class Binding>
 void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
                            std::span<const Binding> writes, gpu::constants constants, buffer* arguments) {
@@ -592,10 +613,7 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
     };
     const auto validate = [&](const Binding& binding) {
         const auto* b = allocation(binding);
-        if (!b || b->impl->owner != impl->device.Get() ||
-            (b->impl->kind != gpu::memory::device &&
-             (b->impl->kind != gpu::memory::host_visible || b->impl->host_mapped)))
-            throw std::invalid_argument("invalid dispatch buffer");
+        impl->validate_compute_buffer(b);
         if constexpr (!std::is_same_v<Binding, buffer*>) {
             if (!binding.size() || binding.size() % 4 || binding.offset() % storage_alignment())
                 throw std::invalid_argument("invalid dispatch range");

@@ -303,6 +303,13 @@ struct device::implementation {
     unsigned binding_limit{}, parameter_limit{};
     std::vector<VkBufferMemoryBarrier2> barriers;
 
+    void validate_compute_buffer(const buffer* b) const {
+        if (!b || b->impl->storage.device != device ||
+            (b->impl->kind != gpu::memory::device &&
+             (b->impl->kind != gpu::memory::host_visible || b->impl->host_mapped)))
+            throw std::invalid_argument("invalid compute buffer");
+    }
+
     void use(buffer::implementation& storage, VkPipelineStageFlags2 stage, VkAccessFlags2 access) {
         storage.use(barriers, submitted + 1, completed, recording_visibility, stage, access);
     }
@@ -996,6 +1003,16 @@ void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> de
     }
 }
 
+void device::prepare_reads(std::span<buffer* const> reads) {
+    impl->require_recording();
+    if (reads.size() > UINT32_MAX) throw std::length_error("compute read frontier limit");
+    for (auto* b : reads) {
+        impl->validate_compute_buffer(b);
+        impl->use(*b->impl, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    }
+    impl->flush_barriers();
+}
+
 template<class Binding>
 void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
                            std::span<const Binding> writes, gpu::constants constants, buffer* arguments) {
@@ -1014,10 +1031,7 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
     };
     const auto validate = [&](const Binding& binding) {
         const auto* b = allocation(binding);
-        if (!b || b->impl->storage.device != impl->device ||
-            (b->impl->kind != gpu::memory::device &&
-             (b->impl->kind != gpu::memory::host_visible || b->impl->host_mapped)))
-            throw std::invalid_argument("invalid dispatch buffer");
+        impl->validate_compute_buffer(b);
         if constexpr (!std::is_same_v<Binding, buffer*>) {
             if (!binding.size() || binding.size() % 4 || binding.offset() % storage_alignment())
                 throw std::invalid_argument("invalid dispatch range");

@@ -43,7 +43,8 @@ with TemporaryDirectory() as tmp:
     current.mkdir()
     manifest = {"complete": True, "passed": True, "experiment": "foundation",
                 "suite": "gemv", "runs": 1, "host": "test", "configuration": "Release",
-                "adapter": 0, "warmup_submissions_per_case": 1, "measured_submissions_per_case": 3}
+                "adapter": 0, "warmup_submissions_per_case": 1, "measured_submissions_per_case": 3,
+                "gpu_timestamp_boundaries": {"vk": "all_commands/all_commands", "d3d12": "end_query/end_query"}}
     (baseline / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     for directory in (baseline, current):
         (directory / "vk-capabilities.stdout.log").write_text("test device\n", encoding="utf-8")
@@ -78,6 +79,14 @@ with TemporaryDirectory() as tmp:
             raise
     else:
         raise AssertionError("mismatched process warm-up policy accepted")
+    try:
+        compare_foundation(current, baseline, "vk",
+                           dict(manifest, gpu_timestamp_boundaries={"vk": "top_of_pipe/bottom_of_pipe"}), [groups])
+    except ValueError as exc:
+        if "timestamp boundary convention" not in str(exc):
+            raise
+    else:
+        raise AssertionError("mismatched timestamp convention accepted")
     with (current / "vk.comparison.csv").open(newline="", encoding="utf-8") as source:
         rows = list(csv.DictReader(source))
     if len(rows) != len(cases) or any(float(row["gpu_speedup"]) != 2 or
@@ -136,7 +145,8 @@ with TemporaryDirectory() as tmp:
     baseline.mkdir()
     manifest = {"complete": True, "passed": True, "experiment": "foundation",
                 "suite": "all", "runs": 1, "host": "test", "configuration": "Release",
-                "adapter": 0, "warmup_submissions_per_case": 1, "measured_submissions_per_case": 3}
+                "adapter": 0, "warmup_submissions_per_case": 1, "measured_submissions_per_case": 3,
+                "gpu_timestamp_boundaries": {"vk": "all_commands/all_commands", "d3d12": "end_query/end_query"}}
     for directory in (root, baseline):
         (directory / "vk-capabilities.stdout.log").write_text("test device\n", encoding="utf-8")
     original = foundation_cases("all")

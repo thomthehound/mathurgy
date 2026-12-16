@@ -290,6 +290,10 @@ explicit host publication. Dispatch decomposition, fusion, barrier
 placement and submission boundaries are independent schedule choices.
 Compare complete useful-work delivery, latency and storage costs;
 neither fewer dispatches nor fewer barriers alone establish a better plan.
+The dependency frontier comparison demonstrates nonmonotonic costs at
+identical dispatch count and mathematical dependencies. Choose group
+width jointly with locality, readiness and synchronization scope;
+compare coalesced resource dependencies at fixed command ordering.
 
 ## Initial lowering scope
 
