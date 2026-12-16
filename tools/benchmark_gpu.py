@@ -251,6 +251,9 @@ ATTENTION_FRONTIER_CASES = {
     for mask in range(3)
 }
 
+GRAPH_HEAD_CASES = {("graph_heads", rows, width, 3, order)
+                    for rows in (17, 257, 4096) for width in (32, 96) for order in range(3)}
+
 PERIODIC_FULL_CASES = {
     ("periodic_full_parallel", n, 10, n*(n-1)//2, variant)
     for n in (64, 257, 1025) for variant in range(4)
@@ -484,6 +487,7 @@ FOUNDATION_SUITES = {
     "attention": {case[0] for case in ATTENTION_CASES},
     "attention-single": {case[0] for case in ATTENTION_SINGLE_CASES},
     "attention-frontier": {case[0] for case in ATTENTION_FRONTIER_CASES},
+    "graph-heads": {case[0] for case in GRAPH_HEAD_CASES},
     "nonlinear": {case[0] for case in NONLINEAR_CASES},
     "spatial-regime": {"spatial_regime"},
     "spatial-recovery": {"spatial_recovery_probe"},
@@ -530,6 +534,8 @@ def foundation_cases(suite):
         return ATTENTION_SINGLE_CASES
     if suite == "attention-frontier":
         return ATTENTION_FRONTIER_CASES
+    if suite == "graph-heads":
+        return GRAPH_HEAD_CASES
     if suite in SPATIAL_TRANSITION_CASES:
         return SPATIAL_TRANSITION_CASES[suite]
     if suite in COMPLETION_CASES:
