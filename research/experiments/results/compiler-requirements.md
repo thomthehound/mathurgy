@@ -323,6 +323,14 @@ copy count, dispatch order, payload and storage. Smaller
 populations show little benefit; selection depends on cost,
 source readiness and destination effects, not a fixed rule.
 
+The CSR transpose topology control coalesces dependencies of
+the sorted-key offset producer and permutation-derived column
+producer. At unchanged work and dispatch order, all 36 paired
+GPU process medians improve; throughput gains range from
+1.054x to 1.118x. Submission latency gains are smaller. Lower
+ready consumers together when dependencies permit, and retain
+distinct topology preparation and value-refresh lifetimes.
+
 ## Initial lowering scope
 
 Select a bounded, already qualified composition with multiple legitimate

@@ -4001,5 +4001,29 @@ empty rows and duplicate keys. Compare exact offsets, indices
 and stable permutation to independent host references. Alternate
 matched case order across samples. Timed intervals include
 topology generation; consumer readback/validation is separate.
-Physical qualification and performance measurement remain
-outstanding.
+The 2026-12-16 Release campaign passes all 27 stages,
+216 measured and 216 matching warm-up samples. All 12
+Vulkan processes use queue family 1, flags 14 and 64-bit
+timestamps. Recomputed process and campaign statistics agree
+with the recorded summaries.
+
+GPU interval / complete submission wall interval (us):
+
+| Rows x columns | Entries | Vulkan ordinary | Vulkan coalesced | D3D12 ordinary | D3D12 coalesced |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 17 x 33 | 255 | 9.26 / 46.95 | 8.28 / 46.25 | 10.16 / 66.40 | 9.24 / 66.60 |
+| 97 x 257 | 4097 | 23.86 / 78.90 | 22.64 / 71.60 | 23.46 / 87.95 | 21.96 / 86.65 |
+| 513 x 1025 | 65537 | 35.26 / 87.50 | 33.44 / 86.25 | 32.68 / 97.85 | 31.00 / 96.95 |
+
+GPU throughput improves 1.118x, 1.054x and 1.054x on Vulkan
+and 1.100x, 1.068x and 1.054x on D3D12. Every paired GPU
+process median improves (36/36); the ordinary and coalesced
+GPU process-median ranges are disjoint in every comparison.
+Wall throughput improves 1.015x, 1.102x and 1.014x on Vulkan
+and 0.997x, 1.015x and 1.009x on D3D12. Submission overhead
+limits the complete latency gain, especially for small
+topologies.
+
+Retain the coalesced topology frontier. The complete
+native topology/value qualification and installed consumer
+qualification remain separate gates.
