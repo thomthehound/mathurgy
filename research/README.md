@@ -61,6 +61,12 @@ Mixed-precision iterative refinement separates low-precision factorization, accu
 
 Structured sparse integer acceleration requires legal encoded groups, not just global density. Any four-element group can be decomposed into two groups containing at most two nonzeros, but two sparse contractions may lose to one dense contraction. Compare dense, structured sparse, irregular sparse and skipped blocks; never prune values without an explicit approximation contract. RNS preserves structural zeros. Evaluate coefficient precision using componentwise bounds sum(e_ij |x_j|). Investigate block Krylov and communication-avoiding algorithms with basis-conditioning safeguards.
 
+### Clustering and partitioning
+
+Planned numerical extension: Lloyd, exponential-moving-average mini-batch (e-means), spherical and population-balanced clustering. Provide reusable nearest-centroid and top-k assignment, per-cluster counts and vector reductions, weighted sufficient-statistic updates, and explicit empty-cluster revival and final-assignment semantics. Balanced assignment uses dual bias updates; approximate balance and hard capacity constraints are distinct contracts.
+
+Compare materialized, tiled and split-centroid assignment with independent reference distances and explicit tie, accumulation and representation semantics. Avoid compulsory point-by-centroid storage; qualify cancellation-sensitive distances, degenerate clusters and uneven populations. Measure time to matched distortion and balance, including initialization, assignment, updates, final relabeling and workspace. Retain clustering as a candidate composed workload for native execution and compiler planning, not a prerequisite for either.
+
 ## Device execution and contention
 
 AIE2 and AIE2P document different native matrix shapes and vector memory widths. Relevant byte shapes are 4×8×8 and 8×8×8 respectively; actual instruction count and throughput must be measured. GPU capabilities are driver/API-specific: enumerate cooperative matrix combinations, integer and floating-point features, float controls and subgroup properties. Hardware instruction availability is not proof of API exposure or correct numerical semantics.
