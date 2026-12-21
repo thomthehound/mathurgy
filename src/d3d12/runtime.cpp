@@ -180,7 +180,9 @@ struct device::implementation {
         ComPtr<ID3D12QueryHeap> timestamps;
         ComPtr<ID3D12Resource> timestamp_readback;
         UINT64 submission = 0;
-        bool timed = false;
+        unsigned timestamp_capacity = 0;
+        unsigned timestamp_count = 0;
+        unsigned next_timestamp = 2;
     };
     std::vector<context> contexts;
     context* active = nullptr;
@@ -199,6 +201,20 @@ struct device::implementation {
     ID3D12PipelineState* bound_pipeline = nullptr;
     ID3D12RootSignature* bound_root = nullptr;
     std::array<D3D12_GPU_VIRTUAL_ADDRESS,31> bound_addresses{};
+    std::vector<D3D12_RESOURCE_BARRIER> read_barriers;
+
+    void validate_compute_buffer(const buffer* b) const {
+        if (!b || b->impl->owner != device.Get() ||
+            (b->impl->kind != gpu::memory::device &&
+             (b->impl->kind != gpu::memory::host_visible || b->impl->host_mapped)))
+            throw std::invalid_argument("invalid compute buffer");
+    }
+
+    void validate_copy_source(const buffer* b) const {
+        if (!b || b->impl->owner != device.Get() ||
+            b->impl->kind == gpu::memory::readback || b->impl->host_mapped)
+            throw std::invalid_argument("invalid copy source");
+    }
 
     implementation(IDXGIAdapter1* adapter, unsigned in_flight) : contexts(in_flight) {
         if (!in_flight) throw std::invalid_argument("zero recording contexts");
@@ -437,35 +453,51 @@ pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& sh
         throw std::invalid_argument("kernel requires unsupported subgroup arithmetic or size");
     if (spec.family == gpu::kernel_family::matrix)
         throw std::invalid_argument("kernel unavailable on D3D12");
+    if (id == gpu::kernel::gemm_fp64 || id == gpu::kernel::complex_gemm_fp64 ||
+        id == gpu::kernel::gemm_significand_fp64 || id == gpu::kernel::spd_residual_fp64 ||
+        id == gpu::kernel::refinement_update_fp64) {
+        D3D12_FEATURE_DATA_D3D12_OPTIONS arithmetic{};
+        check(impl->device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS,&arithmetic,sizeof(arithmetic)),
+              "D3D12_OPTIONS");
+        if (!arithmetic.DoublePrecisionFloatShaderOps)
+            throw std::invalid_argument("kernel requires FP64 shader arithmetic");
+    }
     const auto code = gpu::detail::read_shader(shaders / (std::string(spec.name) + ".dxil"));
     return create_pipeline(code, spec.layout);
 }
 
 bool device::try_begin(bool timed) {
+    return try_begin_timestamps(timed ? 2u : 0u);
+}
+
+bool device::try_begin_timestamps(unsigned count) {
     if (impl->recording) throw std::logic_error("recording already active");
     // Submission order assigns contexts cyclically; the next context is the oldest.
     auto& ctx = impl->contexts[impl->fence_value % impl->contexts.size()];
     if (ctx.submission && !ready(ctx.submission)) return false;
     impl->active = &ctx;
-    if (timed && !impl->active->timestamps) {
+    if (count > ctx.timestamp_capacity) {
         if (!impl->timestamp_frequency) {
             check(impl->queue->GetTimestampFrequency(&impl->timestamp_frequency), "GetTimestampFrequency");
             if (!impl->timestamp_frequency) throw std::runtime_error("queue timestamps unavailable");
         }
         D3D12_QUERY_HEAP_DESC desc{};
         desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
-        desc.Count = 2;
-        check(impl->device->CreateQueryHeap(&desc, IID_PPV_ARGS(&impl->active->timestamps)), "CreateQueryHeap");
-        impl->active->timestamp_readback = make_resource(impl->device.Get(), 2 * sizeof(UINT64),
-                                                D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+        desc.Count = count;
+        ctx.timestamps.Reset();
+        check(impl->device->CreateQueryHeap(&desc, IID_PPV_ARGS(&ctx.timestamps)), "CreateQueryHeap");
+        ctx.timestamp_readback = make_resource(impl->device.Get(), UINT64(count) * sizeof(UINT64),
+                                              D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+        ctx.timestamp_capacity = count;
     }
     check(impl->active->allocator->Reset(), "Reset command allocator");
     check(impl->active->commands->Reset(impl->active->allocator.Get(), nullptr), "Reset command list");
     impl->bound_pipeline = nullptr;
     impl->bound_root = nullptr;
     impl->recording = true;
-    impl->active->timed = timed;
-    if (timed) impl->active->commands->EndQuery(impl->active->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+    ctx.timestamp_count = count;
+    ctx.next_timestamp = 2;
+    if (count) ctx.commands->EndQuery(ctx.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
     return true;
 }
 
@@ -474,7 +506,7 @@ void device::begin(bool timed) {
 }
 
 double device::elapsed_ms() const {
-    if (impl->recording || !impl->active || !impl->active->timed || !ready(impl->active->submission))
+    if (impl->recording || !impl->active || !impl->active->timestamp_count || !ready(impl->active->submission))
         throw std::logic_error("no completed timed batch");
     const D3D12_RANGE range{0, 2 * sizeof(UINT64)}, empty{0, 0};
     void* mapped{};
@@ -483,6 +515,45 @@ double device::elapsed_ms() const {
     std::memcpy(values, mapped, sizeof(values));
     impl->active->timestamp_readback->Unmap(0, &empty);
     return double(values[1] - values[0]) * 1000.0 / double(impl->timestamp_frequency);
+}
+
+void device::begin_trace(unsigned checkpoints) {
+    if (!checkpoints || checkpoints > UINT32_MAX - 2u)
+        throw std::invalid_argument("invalid timestamp checkpoint count");
+    if (!try_begin_timestamps(checkpoints + 2u))
+        throw std::logic_error("all recording contexts are in flight");
+}
+
+void device::mark_timestamp() {
+    impl->require_recording();
+    auto& ctx = *impl->active;
+    if (ctx.next_timestamp >= ctx.timestamp_count)
+        throw std::logic_error("timestamp checkpoint capacity exhausted");
+    ctx.commands->EndQuery(ctx.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ctx.next_timestamp++);
+}
+
+std::vector<double> device::trace_intervals_ms() const {
+    if (impl->recording || !impl->active || impl->active->timestamp_count <= 2 ||
+        !ready(impl->active->submission))
+        throw std::logic_error("no completed timestamp trace");
+    const auto& ctx = *impl->active;
+    std::vector<UINT64> values(ctx.timestamp_count);
+    const D3D12_RANGE range{0, values.size() * sizeof(UINT64)}, empty{0, 0};
+    void* mapped{};
+    check(ctx.timestamp_readback->Map(0, &range, &mapped), "Map timestamp trace");
+    std::memcpy(values.data(), mapped, range.End);
+    ctx.timestamp_readback->Unmap(0, &empty);
+    // Slots zero and one retain the ordinary batch endpoints.
+    std::vector<double> intervals;
+    intervals.reserve(values.size() - 1);
+    auto previous = values[0];
+    for (std::size_t i = 2; i <= values.size(); ++i) {
+        const auto next = values[i == values.size() ? 1u : i];
+        auto ticks = next - previous;
+        intervals.push_back(double(ticks) * 1000.0 / double(impl->timestamp_frequency));
+        previous = next;
+    }
+    return intervals;
 }
 
 bool device::supports_subgroup_arithmetic() const noexcept { return impl->subgroup_arithmetic; }
@@ -504,10 +575,10 @@ void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> de
     if (!source.size()) return;
     auto& s = *source.allocation().impl;
     auto& d = *destination.allocation().impl;
-    if (s.owner != impl->device.Get() || d.owner != s.owner || &s == &d ||
+    impl->validate_copy_source(&source.allocation());
+    if (d.owner != impl->device.Get() || &s == &d ||
         source.offset() % 4 || destination.offset() % 4 ||
-        source.size() % 4 || s.kind == gpu::memory::readback || d.kind == gpu::memory::upload ||
-        s.host_mapped || d.host_mapped)
+        source.size() % 4 || d.kind == gpu::memory::upload || d.host_mapped)
         throw std::invalid_argument("invalid copy");
     D3D12_RESOURCE_BARRIER barriers[2];
     unsigned count = 0;
@@ -515,6 +586,33 @@ void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> de
     if (d.kind != gpu::memory::readback) d.transition(barriers, count, impl->fence_value + 1, D3D12_RESOURCE_STATE_COPY_DEST);
     if (count) impl->active->commands->ResourceBarrier(count, barriers);
     impl->active->commands->CopyBufferRegion(d.resource.Get(), destination.offset(), s.resource.Get(), source.offset(), source.size());
+}
+
+void device::prepare_reads(std::span<buffer* const> reads) {
+    impl->require_recording();
+    if (reads.size() > UINT32_MAX) throw std::length_error("compute read frontier limit");
+    impl->read_barriers.resize(reads.size());
+    unsigned count = 0;
+    for (auto* b : reads) {
+        impl->validate_compute_buffer(b);
+        b->impl->transition(impl->read_barriers.data(), count, impl->fence_value + 1,
+                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+    if (count) impl->active->commands->ResourceBarrier(count, impl->read_barriers.data());
+}
+
+void device::prepare_copy_sources(std::span<buffer* const> sources) {
+    impl->require_recording();
+    if (sources.size() > UINT32_MAX) throw std::length_error("copy source frontier limit");
+    impl->read_barriers.resize(sources.size());
+    unsigned count = 0;
+    for (auto* b : sources) {
+        impl->validate_copy_source(b);
+        if (b->impl->kind != gpu::memory::upload)
+            b->impl->transition(impl->read_barriers.data(), count, impl->fence_value + 1,
+                                D3D12_RESOURCE_STATE_COPY_SOURCE);
+    }
+    if (count) impl->active->commands->ResourceBarrier(count, impl->read_barriers.data());
 }
 
 template<class Binding>
@@ -535,10 +633,7 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
     };
     const auto validate = [&](const Binding& binding) {
         const auto* b = allocation(binding);
-        if (!b || b->impl->owner != impl->device.Get() ||
-            (b->impl->kind != gpu::memory::device &&
-             (b->impl->kind != gpu::memory::host_visible || b->impl->host_mapped)))
-            throw std::invalid_argument("invalid dispatch buffer");
+        impl->validate_compute_buffer(b);
         if constexpr (!std::is_same_v<Binding, buffer*>) {
             if (!binding.size() || binding.size() % 4 || binding.offset() % storage_alignment())
                 throw std::invalid_argument("invalid dispatch range");
@@ -646,10 +741,12 @@ void device::publish_host(buffer& storage) {
 
 std::uint64_t device::submit_async() {
     impl->require_recording();
-    if (impl->active->timed) {
-        impl->active->commands->EndQuery(impl->active->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
-        impl->active->commands->ResolveQueryData(impl->active->timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
-                                         0, 2, impl->active->timestamp_readback.Get(), 0);
+    if (impl->active->timestamp_count) {
+        auto& ctx = *impl->active;
+        if (ctx.next_timestamp != ctx.timestamp_count) throw std::logic_error("missing timestamp marks");
+        ctx.commands->EndQuery(ctx.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+        ctx.commands->ResolveQueryData(ctx.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
+                                       0, ctx.timestamp_count, ctx.timestamp_readback.Get(), 0);
     }
     check(impl->active->commands->Close(), "Close command list");
     ID3D12CommandList* lists[]{impl->active->commands.Get()};

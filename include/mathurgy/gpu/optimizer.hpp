@@ -54,20 +54,45 @@ constexpr std::size_t mean_workspace_bytes(std::uint32_t rows, std::uint32_t col
     return matrix_bytes(mean_tiles(rows), cols);
 }
 
+// The partials and their consumer can be separated by independent work.
+template<class Buffer>
+class column_mean_job {
+    std::uint32_t rows, cols, tiles;
+    Buffer& input;
+    Buffer& workspace;
+    Buffer& output;
+public:
+    column_mean_job(std::uint32_t rows, std::uint32_t cols,
+                    Buffer& input, Buffer& workspace, Buffer& output)
+        : rows(rows), cols(cols), tiles(mean_tiles(rows)),
+          input(input), workspace(workspace), output(output) {
+        if (!cols || cols > 65535u * 16 || input.size() != matrix_bytes(rows, cols) ||
+            workspace.size() != matrix_bytes(tiles, cols) || output.size() != matrix_bytes(1, cols))
+            throw std::invalid_argument("invalid column mean buffers");
+    }
+
+    template<class Device, class Pipeline>
+    void record_partials(Device& device, Pipeline& partial) const {
+        Buffer* reads[]{&input};
+        Buffer* writes[]{&workspace};
+        device.dispatch(partial, {(cols + 15) / 16, tiles}, reads, writes, {rows, cols, 0, 0});
+    }
+
+    template<class Device, class Pipeline>
+    void record_final(Device& device, Pipeline& final) const {
+        Buffer* reads[]{&workspace};
+        Buffer* writes[]{&output};
+        device.dispatch(final, {(cols + 15) / 16}, reads, writes, {tiles, cols, rows, 0});
+    }
+};
+
 template<class Device, class Pipeline, class Buffer>
 void column_mean(Device& device, Pipeline& partial, Pipeline& final,
                  std::uint32_t rows, std::uint32_t cols,
                  Buffer& input, Buffer& workspace, Buffer& output) {
-    const auto tiles = mean_tiles(rows);
-    if (!cols || cols > 65535u * 16 || input.size() != matrix_bytes(rows, cols) ||
-        workspace.size() != mean_workspace_bytes(rows, cols) || output.size() != matrix_bytes(1, cols))
-        throw std::invalid_argument("invalid column mean buffers");
-    Buffer* reads[]{&input};
-    Buffer* writes[]{&workspace};
-    device.dispatch(partial, {(cols + 15) / 16, tiles}, reads, writes, {rows, cols, 0, 0});
-    Buffer* final_reads[]{&workspace};
-    Buffer* final_writes[]{&output};
-    device.dispatch(final, {(cols + 15) / 16}, final_reads, final_writes, {tiles, cols, rows, 0});
+    const column_mean_job job(rows, cols, input, workspace, output);
+    job.record_partials(device, partial);
+    job.record_final(device, final);
 }
 
 template<class Device, class Pipeline, class Buffer>

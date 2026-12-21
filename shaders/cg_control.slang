@@ -42,8 +42,8 @@ void main(uint3 lane : SV_GroupThreadID)
         return;
     }
     Partial sum = Partial(0);
-    // The solver has at most 256 tiles. The final reduction is the same
-    // tree as reduce_fp32, but its result is consumed in this workgroup.
+    // Each lane accumulates its strided partials before the final tree.
+    // The result is consumed directly in this workgroup.
     if (tiles == 1)
     {
         sum = load_partial(0);

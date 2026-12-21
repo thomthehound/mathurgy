@@ -48,6 +48,8 @@ void qualify_async(Device& device, const std::filesystem::path& shaders) {
         const auto expected_second = prepare(ha_next, pass + 2);
         if (!device.try_begin()) throw std::runtime_error("second recording context unavailable");
         gpu::reduce_blocks_32(device, reduce, d.rows * d.cols, 256, dc, total);
+        decltype(&dc) sources[]{&dc, &total};
+        device.prepare_copy_sources(sources);
         device.copy(dc, first);
         device.copy(total, read_total);
         // The product has been read as an SRV and a copy source after
@@ -57,9 +59,11 @@ void qualify_async(Device& device, const std::filesystem::path& shaders) {
         device.copy(dc, rewritten);
         const auto s2 = device.submit_async();
 
-        if (!device.try_begin(true)) throw std::runtime_error("third recording context unavailable");
+        device.begin_trace(2);
         device.copy(ha_next, da);
+        device.mark_timestamp();
         gpu::gemm(device, gemm, d, da, db, dc);
+        device.mark_timestamp();
         device.copy(dc, second);
         const auto s3 = device.submit_async();
         (void)device.ready(s1);
@@ -71,8 +75,17 @@ void qualify_async(Device& device, const std::filesystem::path& shaders) {
             throw std::runtime_error("submission completion mismatch");
         device.wait(s1);
         const auto elapsed = device.elapsed_ms();
-        if (!std::isfinite(elapsed) || elapsed < 0)
+        if (!std::isfinite(elapsed) || elapsed <= 0)
             throw std::runtime_error("invalid asynchronous timestamp interval");
+        const auto intervals=device.trace_intervals_ms();
+        double total=0.;
+        for (double interval:intervals) {
+            if (!std::isfinite(interval) || interval<0)
+                throw std::runtime_error("invalid asynchronous trace interval");
+            total+=interval;
+        }
+        if (intervals.size()!=3 || std::abs(total-elapsed)>1e-9*elapsed)
+            throw std::runtime_error("asynchronous trace endpoint mismatch");
         std::vector<float> observed_first(expected_first.size()), observed_second(expected_second.size()),
                            observed_rewritten(expected_second.size());
         std::array<float, 1> observed_total{};
@@ -87,6 +100,44 @@ void qualify_async(Device& device, const std::filesystem::path& shaders) {
             throw std::runtime_error("asynchronous numerical composition mismatch");
         previous = s3;
     }
-    std::cout << "Asynchronous submission: 12 batches, cross-submission dependencies, context reuse and exact results\n";
+    // A retired producer is shared by independently submitted readers.
+    // An overwrite must still respect the most recent reader.
+    const auto expected_first = prepare(ha, 17);
+    const auto expected_second = prepare(ha_next, 19);
+    auto dc_next = device.allocate(dc.size(), memory::device);
+    auto dc_final = device.allocate(dc.size(), memory::device);
+    device.begin();
+    device.copy(ha, da); device.copy(hb, db);
+    device.submit();
+
+    device.begin();
+    gpu::gemm(device, gemm, d, da, db, dc);
+    device.copy(dc, first);
+    const auto s1 = device.submit_async();
+
+    device.begin();
+    gpu::gemm(device, gemm, d, da, db, dc_next);
+    device.copy(dc_next, second);
+    const auto s2 = device.submit_async();
+
+    device.begin();
+    device.copy(ha_next, da);
+    gpu::gemm(device, gemm, d, da, db, dc_final);
+    device.copy(dc_final, rewritten);
+    const auto s3 = device.submit_async();
+    device.wait(s3);
+    if (!(previous < s1 && s1 < s2 && s2 < s3) ||
+        !device.ready(s1) || !device.ready(s2) || !device.ready(s3))
+        throw std::runtime_error("retired producer submission mismatch");
+    std::vector<float> observed_first(expected_first.size()),
+                       observed_second(expected_first.size()),
+                       observed_rewritten(expected_second.size());
+    first.read(std::as_writable_bytes(std::span(observed_first)));
+    second.read(std::as_writable_bytes(std::span(observed_second)));
+    rewritten.read(std::as_writable_bytes(std::span(observed_rewritten)));
+    if (observed_first != expected_first || observed_second != expected_first ||
+        observed_rewritten != expected_second)
+        throw std::runtime_error("retired producer dependency mismatch");
+    std::cout << "Asynchronous submission: 16 batches, cross-submission dependencies, context reuse and exact results\n";
 }
 }

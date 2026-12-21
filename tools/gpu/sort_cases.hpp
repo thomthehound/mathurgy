@@ -37,10 +37,10 @@ void qualify_sort(Device& device, Pipeline& network, Pipeline& rank, Pipeline& s
             std::stable_sort(expected.begin(), expected.end(),
                              [](const auto& a, const auto& b) { return a.first < b.first; });
             auto hk = stage(input_keys), hp = stage(input_payloads);
-            const auto run = [&](bool small) {
+            const auto run = [&](bool use_network) {
                 device.begin();
                 device.copy(hk, keys); device.copy(hp, payloads);
-                if (small)
+                if (use_network)
                     gpu::sort_network_uint(device, network, n, keys, payloads);
                 else
                     radix.record(rank, scan, add, scatter, keys, payloads,
@@ -51,7 +51,7 @@ void qualify_sort(Device& device, Pipeline& network, Pipeline& rank, Pipeline& s
                 read_payloads.read(std::as_writable_bytes(std::span(actual_payloads)));
                 for (unsigned i = 0; i < n; ++i)
                     if (actual_keys[i] != expected[i].first || actual_payloads[i] != expected[i].second)
-                        throw std::runtime_error(std::string(small ? "network" : "radix") +
+                        throw std::runtime_error(std::string(use_network ? "network" : "radix") +
                             " stable sort mismatch at count " + std::to_string(n) +
                             ", index " + std::to_string(i));
             };

@@ -1,6 +1,7 @@
 #pragma once
 #include <mathurgy/gpu/indirect.hpp>
 #include <mathurgy/core/binary.hpp>
+#include <mathurgy/core/complex.hpp>
 #include <mathurgy/gpu/fill.hpp>
 #include <mathurgy/gpu/kernels.hpp>
 #include <mathurgy/gpu/vector.hpp>
@@ -63,71 +64,94 @@ auto make_narrow_dot_pipelines(Device& device, const std::filesystem::path& shad
     return narrow_dot_pipelines<F, Pipeline>{device.create_pipeline(k, shaders), reduce, fill};
 }
 
-template<class Device>
-class sum32 {
+namespace detail {
+
+// Each level owns exactly the partials produced by its predecessor. The
+// first pass may consume a different representation from the accumulator.
+template<class Device, unsigned Words>
+class reduction_workspace {
     using buffer = decltype(std::declval<Device&>().allocate(4, memory::device));
+    using range = buffer_range<buffer>;
     Device& device;
     std::uint32_t count;
     std::vector<buffer> levels;
 
-    using range = buffer_range<buffer>;
-
-    template<class Pipeline>
-    void finish(Pipeline& reduce, range source, std::uint32_t n,
-                std::size_t first_level, range total, std::span<buffer* const> arguments = {}) {
-        for (std::size_t i = first_level; i < levels.size(); ++i) {
-            const range level(levels[i]);
-            reduce_blocks_32(device, reduce, n, 256, source, level,
-                             arguments.empty() ? nullptr : arguments[i - first_level]);
-            n = (n + 255) / 256;
-            source = level;
-        }
-        reduce_blocks_32(device, reduce, n, 256, source, total,
-                         arguments.empty() ? nullptr : arguments.back());
-    }
-
-    template<class Pipeline>
-    void sum_ranges(Pipeline& reduce, Pipeline& fill, range input, range total) {
-        if (input.size() != std::size_t(count) * 4 || total.size() != 4)
-            throw std::invalid_argument("invalid sum buffers");
-        if (!count) detail::fill_words(device, fill, total, 1, 0);
-        else finish(reduce, input, count, 0, total);
-    }
-
-    template<bool Packed = false, class Pipeline>
-    void dot_ranges(Pipeline& dot, Pipeline& reduce, Pipeline& fill, range a, range b, range total,
-                    std::span<buffer* const> arguments) {
-        const auto words = Packed ? (count + 1) / 2 : count;
-        if (a.size() != std::size_t(words) * 4 || b.size() != a.size() || total.size() != 4 ||
-            (!arguments.empty() && arguments.size() != levels.size() + 1))
-            throw std::invalid_argument("invalid dot product buffers");
-        if (!count) {
-            detail::fill_words(device, fill, total, 1, 0, 0, 0,
-                               arguments.empty() ? nullptr : arguments.front());
-            return;
-        }
-        const auto tiles = (count + 255) / 256;
-        const auto destination = levels.empty() ? total : range(levels.front());
-        const range reads[]{a, b}, writes[]{destination};
-        if (arguments.empty()) device.dispatch(dot, {tiles}, reads, writes, {count, 256, 0, 0});
-        else device.dispatch_indirect(dot, *arguments.front(), reads, writes, {count, 256, 0, 0});
-        if (!levels.empty()) finish(reduce, destination, tiles, 1, total,
-                                   arguments.empty() ? arguments : arguments.subspan(1));
-    }
-
 public:
-    sum32(Device& d, std::uint32_t elements) : device(d), count(elements) {
+    reduction_workspace(Device& d, std::uint32_t elements) : device(d), count(elements) {
         if (count > 65535u * 256)
             throw std::invalid_argument("invalid reduction extent");
         std::array<std::size_t,2> sizes{};
         std::size_t used = 0;
         for (auto n = (count + 255) / 256; n > 1; n = (n + 255) / 256)
-            sizes[used++] = std::size_t(n)*4;
+            sizes[used++] = std::size_t(n)*4*Words;
         if (used == 1)
             levels.push_back(device.allocate(sizes.front(), memory::device));
         else if (used == 2)
             levels = device.allocate_group(sizes);
     }
+
+    std::uint32_t size() const noexcept { return count; }
+
+    template<class Pipeline>
+    void record(Pipeline& first, Pipeline& reduce, Pipeline& fill,
+                std::span<const range> reads, range total,
+                std::span<buffer* const> arguments = {}) {
+        if (total.size() != 4*Words || (!arguments.empty() && arguments.size() != levels.size()+1))
+            throw std::invalid_argument("invalid reduction output or indirect extent");
+        if (!count) {
+            fill_words(device, fill, total, Words, 0, 0, 0,
+                       arguments.empty() ? nullptr : arguments.front());
+            return;
+        }
+        const auto pass = [&](Pipeline& pipeline, std::span<const range> inputs,
+                              range destination, std::uint32_t n, std::size_t i) {
+            const range writes[]{destination};
+            if (arguments.empty())
+                device.dispatch(pipeline, {(n+255)/256}, inputs, writes, {n, 256, 0, 0});
+            else
+                device.dispatch_indirect(pipeline, *arguments[i], inputs, writes, {n, 256, 0, 0});
+        };
+        auto destination = levels.empty() ? total : range(levels.front());
+        pass(first, reads, destination, count, 0);
+        auto n = (count+255)/256;
+        for (std::size_t i = 0; i < levels.size(); ++i) {
+            const range input[]{destination};
+            destination = i+1 == levels.size() ? total : range(levels[i+1]);
+            pass(reduce, input, destination, n, i+1);
+            n = (n+255)/256;
+        }
+    }
+};
+}
+
+template<class Device>
+class sum32 {
+    using buffer = decltype(std::declval<Device&>().allocate(4, memory::device));
+    using range = buffer_range<buffer>;
+    Device& device;
+    detail::reduction_workspace<Device,1> workspace;
+
+    template<class Pipeline>
+    void sum_ranges(Pipeline& reduce, Pipeline& fill, range input, range total) {
+        if (input.size() != std::size_t(workspace.size())*4)
+            throw std::invalid_argument("invalid sum buffers");
+        const range reads[]{input};
+        workspace.record(reduce, reduce, fill, reads, total);
+    }
+
+    template<bool Packed = false, class Pipeline>
+    void dot_ranges(Pipeline& dot, Pipeline& reduce, Pipeline& fill, range a, range b, range total,
+                    std::span<buffer* const> arguments) {
+        const auto count = workspace.size();
+        const auto words = Packed ? (count+1)/2 : count;
+        if (a.size() != std::size_t(words)*4 || b.size() != a.size())
+            throw std::invalid_argument("invalid dot product buffers");
+        const range reads[]{a,b};
+        workspace.record(dot, reduce, fill, reads, total, arguments);
+    }
+
+public:
+    sum32(Device& d, std::uint32_t elements) : device(d), workspace(d,elements) {}
 
     template<class Pipeline>
     void record(Pipeline& reduce, Pipeline& fill, buffer& input, buffer& total) {
@@ -159,6 +183,18 @@ public:
         dot_ranges(dot, reduce, fill, a.bytes(), b.bytes(), total.bytes(), arguments);
     }
 
+    // Sum of squared complex magnitudes, with real FP32 accumulation.
+    // The workspace count is the number of complex elements. No expanded
+    // component array; finite normal or zero products and intermediates.
+    template<class Pipeline>
+    void record_norm_squared(Pipeline& norm, Pipeline& reduce, Pipeline& fill,
+                             buffer_view<complex32, buffer> input, buffer_view<float, buffer> total) {
+        if (input.size() != workspace.size())
+            throw std::invalid_argument("invalid complex norm extent");
+        const range reads[]{input.bytes()};
+        workspace.record(norm, reduce, fill, reads, total.bytes());
+    }
+
     // Ordinary Euclidean norm. Squared products and their sum must be
     // representable under the ordinary FP32 dot contract; this is not a
     // scaled overflow/underflow-resistant norm.
@@ -178,6 +214,63 @@ public:
                     buffer_view<packed_pair<F>, buffer> b, buffer_view<float, buffer> total,
                     std::span<buffer* const> arguments = {}) {
         dot_ranges<true>(pipelines.dot, pipelines.reduce, pipelines.fill, a.bytes(), b.bytes(), total.bytes(), arguments);
+    }
+};
+
+// Ordinary complex FP32 sum and inner products. The first pass consumes
+// interleaved operands and reduces products directly; subsequent passes
+// reduce complex partials. Finite normal or zero inputs/intermediates,
+// contraction permitted. Empty reductions write the additive identity.
+template<class Pipeline>
+struct complex_sum_pipelines {
+    Pipeline sum, dot, dotc;
+    Pipeline& fill;
+};
+
+template<class Device, class Pipeline>
+auto make_complex_sum_pipelines(Device& device, const std::filesystem::path& shaders, Pipeline& fill) {
+    return complex_sum_pipelines<Pipeline>{device.create_pipeline(kernel::complex_sum, shaders),
+        device.create_pipeline(kernel::complex_dot, shaders),
+        device.create_pipeline(kernel::complex_dotc, shaders), fill};
+}
+
+template<class Device>
+class complex_sum {
+    using buffer = decltype(std::declval<Device&>().allocate(4, memory::device));
+    using range = buffer_range<buffer>;
+    using view_type = buffer_view<complex32,buffer>;
+    detail::reduction_workspace<Device,2> workspace;
+
+    template<class Pipeline>
+    void dot_ranges(Pipeline& first, complex_sum_pipelines<Pipeline>& pipelines,
+                    view_type a, view_type b, view_type total) {
+        if (a.size() != workspace.size() || b.size() != workspace.size())
+            throw std::invalid_argument("invalid complex dot extent");
+        const range reads[]{a.bytes(),b.bytes()};
+        workspace.record(first, pipelines.sum, pipelines.fill, reads, total.bytes());
+    }
+
+public:
+    complex_sum(Device& device, std::uint32_t elements) : workspace(device,elements) {}
+
+    template<class Pipeline>
+    void record(complex_sum_pipelines<Pipeline>& pipelines, view_type input, view_type total) {
+        if (input.size() != workspace.size())
+            throw std::invalid_argument("invalid complex sum extent");
+        const range reads[]{input.bytes()};
+        workspace.record(pipelines.sum, pipelines.sum, pipelines.fill, reads, total.bytes());
+    }
+
+    // Bilinear product: sum(a_i * b_i).
+    template<class Pipeline>
+    void record_dot(complex_sum_pipelines<Pipeline>& pipelines, view_type a, view_type b, view_type total) {
+        dot_ranges(pipelines.dot, pipelines, a, b, total);
+    }
+
+    // Hermitian inner product: sum(conj(a_i) * b_i).
+    template<class Pipeline>
+    void record_dotc(complex_sum_pipelines<Pipeline>& pipelines, view_type a, view_type b, view_type total) {
+        dot_ranges(pipelines.dotc, pipelines, a, b, total);
     }
 };
 

@@ -1,0 +1,8 @@
+float2 hermitian_bin(uint source,uint k,uint n)
+{
+    bool positive=k<=n/2u;
+    uint j=positive?k:n-k;
+    float2 z=input_values[source+j];
+    if (j==0u || (n%2u==0u && j==n/2u)) z.y=0.0f;
+    return positive?z:float2(z.x,-z.y);
+}

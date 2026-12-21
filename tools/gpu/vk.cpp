@@ -4,8 +4,14 @@
 #include "layout_cases.hpp"
 #include "linear_algebra_cases.hpp"
 #include "direct_solve_cases.hpp"
+#include "qr_cases.hpp"
+#include "eigen_cases.hpp"
+#include "precision_cases.hpp"
 #include "allocation_cases.hpp"
 #include "vector_cases.hpp"
+#include "complex_cases.hpp"
+#include "fourier_cases.hpp"
+#include "field_cases.hpp"
 #include "cg_cases.hpp"
 #include "host_visible_cases.hpp"
 #include "async_cases.hpp"
@@ -24,7 +30,9 @@
 #include "foundation_benchmark.hpp"
 #include "sparse_lifecycle.hpp"
 #include "provisioned_execution.hpp"
+#include "execution_plan.hpp"
 #include "inflight_execution.hpp"
+#include "overlap_stream_benchmark.hpp"
 #include "sort_cases.hpp"
 #include "sparse_cases.hpp"
 #include "csr_transpose_cases.hpp"
@@ -33,13 +41,22 @@
 #include "completion_cases.hpp"
 #include "reduce_by_key_cases.hpp"
 #include "indexed_cases.hpp"
+#include "attention_cases.hpp"
+#include "nonlinear_cases.hpp"
 #include "energy_cases.hpp"
 #include "matrix_cases.hpp"
 #include "integer_matrix_cases.hpp"
 #include "wide_matrix_cases.hpp"
 #include "packed_matrix_cases.hpp"
+#ifdef _WIN32
+#include <process.h>
+#include <fstream>
+#include <optional>
+#include "spatial_hold.hpp"
+#endif
 
 int main(int argc, char** argv) {
+    const auto host_placement=[](const mathurgy::vk::buffer& b,bool) { return std::string("vk:")+std::to_string(b.memory_type_index()); };
     using namespace mathurgy;
     using namespace mathurgy::qualification;
     try {
@@ -84,6 +101,53 @@ int main(int argc, char** argv) {
             if (std::string_view(argv[1]) == "--bench-completion")
                 benchmark_completion(device, probe, argv[2]);
             else qualify_completion(device, probe);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--nonlinear") {
+            vk::device device(adapter_index(argv[3]));
+            qualify_nonlinear(device,argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--attention") {
+            vk::device device(adapter_index(argv[3]));
+            qualify_attention(device,argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--indexed") {
+            vk::device device(adapter_index(argv[3]));
+            const std::filesystem::path shaders(argv[2]);
+            auto fill=device.create_pipeline(gpu::kernel::fill32,shaders);
+            qualify_indexed(device,shaders,fill);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--precision") {
+            vk::device device(adapter_index(argv[3]),1,vk::matrix_arithmetic::none,{false,true});
+            qualify_precision(device,argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--eigen") {
+            vk::device device(adapter_index(argv[3]));
+            qualify_eigensystems(device, argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--qr") {
+            vk::device device(adapter_index(argv[3]));
+            qualify_qr(device, argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--field") {
+            vk::device device(adapter_index(argv[3]));
+            qualify_field(device, argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--fourier") {
+            vk::device device(adapter_index(argv[3]));
+            qualify_fourier(device, argv[2]);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--complex") {
+            vk::device device(adapter_index(argv[3]));
+            qualify_complex(device, argv[2]);
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--list") {
@@ -175,13 +239,29 @@ int main(int argc, char** argv) {
             qualify_workspace(device, argv[2]);
             return 0;
         }
+        if (argc == 4 && (std::string_view(argv[1]) == "--bench-sustained-gemm" ||
+                          std::string_view(argv[1]) == "--bench-gemm-preparation")) {
+            vk::device device(adapter_index(argv[3]),8);
+            benchmark_sustained_gemm(device,argv[2],host_placement,std::string_view(argv[1]) == "--bench-gemm-preparation");
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--bench-overlap-stream") {
+            vk::device device(adapter_index(argv[3]),8);
+            benchmark_overlap_stream(device,argv[2],host_placement);
+            return 0;
+        }
         if (argc == 4 && (std::string_view(argv[1]) == "--bench-inflight-execution" ||
                           std::string_view(argv[1]) == "--bench-inflight-placement" ||
                           std::string_view(argv[1]) == "--bench-inflight-fusion")) {
             vk::device device(adapter_index(argv[3]),8);
             const auto mode=std::string_view(argv[1]);
             benchmark_inflight(device,argv[2],mode=="--bench-inflight-fusion"?inflight_study::fusion:
-                mode=="--bench-inflight-placement"?inflight_study::placement:inflight_study::execution);
+                mode=="--bench-inflight-placement"?inflight_study::placement:inflight_study::execution,host_placement);
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--bench-execution-plan") {
+            vk::device device(adapter_index(argv[3]));
+            benchmark_execution_plan(device,argv[2]);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-provisioned-execution") {
@@ -194,9 +274,98 @@ int main(int argc, char** argv) {
             benchmark_sparse_lifecycle(device);
             return 0;
         }
-        if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--bench-foundation") {
+#ifdef _WIN32
+        if ((argc == 5 || argc == 6) && std::string_view(argv[1]) == "--bench-spatial-timeline") {
+            std::ofstream timeline;
+            timeline.exceptions(std::ios::failbit|std::ios::badbit);
+            timeline.open(argv[4]);
+            const auto family = argc == 6 ? std::optional<unsigned>{adapter_index(argv[5])} : std::nullopt;
+            vk::device device(adapter_index(argv[3]), 1, vk::matrix_arithmetic::none, {},
+                              vk::shader_memory::ordinary, family);
+            benchmark_spatial(device,argv[2],"spatial-timeline",{},{},{},&timeline);
+            timeline.close();
+            return 0;
+        }
+        if (argc == 5 && (std::string_view(argv[1]) == "--bench-spatial-recovery" ||
+                          std::string_view(argv[1]) == "--bench-spatial-recovery-minimal" ||
+                          std::string_view(argv[1]) == "--bench-spatial-recovery-context" ||
+                          std::string_view(argv[1]) == "--bench-spatial-recovery-queues" ||
+                          std::string_view(argv[1]) == "--bench-spatial-recovery-lifetime" ||
+                          std::string_view(argv[1]) == "--bench-spatial-recovery-release")) {
+            const std::string_view study=std::string_view(argv[1]).substr(8);
+            const bool minimal=study=="spatial-recovery-minimal";
+            const bool context=study=="spatial-recovery-context";
+            const bool queues=study=="spatial-recovery-queues";
+            const bool split=study=="spatial-recovery-release";
+            const bool lifetime=study=="spatial-recovery-lifetime" || split;
+            const std::filesystem::path shaders(argv[2]), evidence(argv[4]);
+            const auto executable=std::filesystem::absolute(argv[0]).parent_path()/"mathurgy-qualify-d3d12.exe";
+            // The CRT passes a quoted command line to the child.
+            const auto quote=[](const std::filesystem::path& path) { return L"\""+path.wstring()+L"\""; };
+            const auto exe=quote(executable), shader_arg=quote(std::filesystem::absolute(shaders));
+            const auto adapter=std::to_wstring(adapter_index(argv[3]));
+            std::ofstream events(evidence/"interventions.csv");
+            events.exceptions(std::ios::failbit|std::ios::badbit);
+            events << "cycle,wall_ms\n";
+            std::optional<spatial_hold> hold;
+            const auto prime=[&](unsigned cycle) {
+                const auto start=std::chrono::steady_clock::now();
+                constexpr std::array modes{L"context",L"empty",L"setup",L"dispatch"};
+                constexpr std::array context_modes{L"process",L"factory",L"adapter",L"device",L"queue",L"context"};
+                const auto mode=split?spatial_release_modes[cycle]:lifetime?spatial_lifetime_modes[cycle]:
+                    queues?spatial_queue_modes[cycle]:context?context_modes[cycle]:
+                    minimal && cycle<modes.size()?modes[cycle]:nullptr;
+                const unsigned first=minimal || context || queues || lifetime?cycle+1:cycle*2+1;
+                for (unsigned i=0;i<(mode?1u:2u);++i) {
+                    const auto log=quote(evidence/("d3d12-prime-"+std::to_string(first+i)+".stdout.log"));
+                    if (lifetime) {
+                        hold.emplace();
+                        const wchar_t* args[]{exe.c_str(),L"--bench-spatial-prime",shader_arg.c_str(),
+                                              adapter.c_str(),log.c_str(),mode,hold->token.c_str(),nullptr};
+                        hold->start(executable,args);
+                    } else {
+                        const wchar_t* args[]{exe.c_str(),L"--bench-spatial-prime",shader_arg.c_str(),
+                                              adapter.c_str(),log.c_str(),mode,nullptr};
+                        if (_wspawnv(_P_WAIT,executable.c_str(),args)!=0)
+                            throw std::runtime_error("D3D12 spatial intervention failed");
+                    }
+                }
+                const auto duration=std::chrono::steady_clock::now()-start;
+                events << cycle << ',' << std::chrono::duration<double,std::milli>(duration).count() << std::endl;
+                return duration;
+            };
             vk::device device(adapter_index(argv[3]));
-            benchmark_foundation(device, argv[2], argc == 5 ? argv[4] : "all");
+            std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
+                      << "operation,rows,cols,inner,variant,sample,gpu_ms,record_ms,submit_wait_ms,wall_ms,iterations\n";
+            benchmark_spatial(device,shaders,study,prime,[&] {
+                hold->finish();
+                hold.reset();
+            },[&] { hold->advance(); });
+            return 0;
+        }
+#endif
+        if (argc == 3 && (std::string_view(argv[1]) == "--hold-profiling-clocks" ||
+                          std::string_view(argv[1]) == "--hold-peak-clocks")) {
+            vk::device device(adapter_index(argv[2]),1,vk::matrix_arithmetic::none,{},
+                              vk::shader_memory::ordinary,std::nullopt,true);
+            const bool peak=std::string_view(argv[1])=="--hold-peak-clocks";
+            device.set_clock_policy(peak ? vk::clock_policy::peak : vk::clock_policy::profiling);
+            std::cout << (peak ? "Peak" : "Profiling") << " clocks active; press Enter to restore defaults." << std::endl;
+            std::string release;
+            std::getline(std::cin,release);
+            device.set_clock_policy(vk::clock_policy::default_mode);
+            return 0;
+        }
+        if ((argc == 4 || argc == 5) && std::string_view(argv[1]) == "--bench-foundation") {
+            const std::string_view suite=argc==5?argv[4]:"all";
+            const bool clocks=suite=="probe-clock" || suite=="probe-clock-profiling" || suite=="probe-clock-peak";
+            const auto policy=suite=="probe-clock-peak" ? vk::clock_policy::peak :
+                suite=="probe-clock-profiling" ? vk::clock_policy::profiling : vk::clock_policy::default_mode;
+            vk::device device(adapter_index(argv[3]),1,vk::matrix_arithmetic::none,{false,suite=="precision"},
+                              vk::shader_memory::ordinary,std::nullopt,clocks);
+            if (clocks) device.set_clock_policy(policy);
+            benchmark_foundation(device, argv[2], suite);
+            if (policy!=vk::clock_policy::default_mode) device.set_clock_policy(vk::clock_policy::default_mode);
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--bench-dot") {
@@ -213,7 +382,7 @@ int main(int argc, char** argv) {
             vk::report_capabilities(adapter_index(argv[2]));
             return 0;
         }
-        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vk <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --memory <shader-directory> <adapter-index> <memory-type-index> | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --bench-foundation <shader-directory> <adapter-index> [suite] | --bench-dot <shader-directory> <adapter-index> | --list | --capabilities <adapter-index> | --matrix/--matrix-bounded/--matrix-int8/--matrix-packed/--bench-wide-matrix/--bench-wide-matrix-cooperative/--bench-significand-matrix/--bench-significand-matrix-cooperative/--bench-significand-matrix-native/--bench-significand-matrix-native-cooperative/--bench-significand53-matrix/--bench-significand53-matrix-cooperative/--bench-significand53-matrix-native/--bench-significand53-matrix-native-cooperative <shader-directory> <adapter-index>");
+        if (argc != 3 && argc != 4 && !(argc == 5 && std::string_view(argv[4]) == "--benchmark")) throw std::invalid_argument("usage: mathurgy-qualify-vk <shader-directory> <adapter-index> [optimizer-fixture [--benchmark]] | --memory <shader-directory> <adapter-index> <memory-type-index> | --async <shader-directory> <adapter-index> | --host-visible <shader-directory> <adapter-index> | --bench-foundation <shader-directory> <adapter-index> [suite] | --bench-dot <shader-directory> <adapter-index> | --bench-overlap-stream <shader-directory> <adapter-index> | --bench-sustained-gemm <shader-directory> <adapter-index> | --bench-gemm-preparation <shader-directory> <adapter-index> | --bench-execution-plan <shader-directory> <adapter-index> | --nonlinear <shader-directory> <adapter-index> | --attention <shader-directory> <adapter-index> | --indexed <shader-directory> <adapter-index> | --precision <shader-directory> <adapter-index> | --eigen <shader-directory> <adapter-index> | --qr <shader-directory> <adapter-index> | --field <shader-directory> <adapter-index> | --fourier <shader-directory> <adapter-index> | --complex <shader-directory> <adapter-index> | --list | --capabilities <adapter-index> | --matrix/--matrix-bounded/--matrix-int8/--matrix-packed/--bench-wide-matrix/--bench-wide-matrix-cooperative/--bench-significand-matrix/--bench-significand-matrix-cooperative/--bench-significand-matrix-native/--bench-significand-matrix-native-cooperative/--bench-significand53-matrix/--bench-significand53-matrix-cooperative/--bench-significand53-matrix-native/--bench-significand53-matrix-native-cooperative <shader-directory> <adapter-index>");
         const std::filesystem::path shaders(argv[1]);
         vk::device device(adapter_index(argv[2]));
         auto pack_fp16 = device.create_pipeline(gpu::kernel::pack_fp16, shaders);
@@ -322,13 +491,20 @@ int main(int argc, char** argv) {
         auto fused_vector = device.create_pipeline(gpu::kernel::vector_combine_add_fp32, shaders);
         qualify_vector(device, combine, update, fused_vector, resident_combine, resident_update, fp32_dot, fp32_reduce, fill);
         qualify_binding_reuse(device, shaders, combine, update);
+        qualify_complex(device, shaders);
+        qualify_fourier(device, shaders);
+        qualify_field(device, shaders);
         auto scalar_cg = device.create_pipeline(gpu::kernel::csr_cg_scalar, shaders);
         qualify_cg(device, cg, spmv, gemv, scalar_cg);
         qualify_pcg(device, shaders, cg, spmv, gemv, scalar_cg);
         qualify_csr_cg_schedules(device, shaders, cg, scalar_cg);
         qualify_csr_cg_batch(device,shaders);
         qualify_direct_solve(device, shaders, fill);
+        qualify_qr(device, shaders);
+        qualify_eigensystems(device, shaders);
         qualify_indexed(device,shaders,fill);
+        qualify_attention(device,shaders);
+        qualify_nonlinear(device,shaders);
         qualify_graph(device, contraction, affine, activation, residual, mean);
         auto rms = device.create_pipeline(gpu::kernel::masked_rms, shaders);
         auto rms_final = device.create_pipeline(gpu::kernel::masked_rms_final, shaders);

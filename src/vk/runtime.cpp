@@ -174,12 +174,17 @@ struct buffer::implementation {
     gpu::buffer_usage usage;
     VkPipelineStageFlags2 writer_stage = 0, reader_stages = 0;
     VkAccessFlags2 writer_access = 0, reader_access = 0;
+    std::uint64_t last_use = 0;
     bool host_mapped = false;
 
     implementation(VkDevice device, std::size_t size, gpu::memory type, gpu::buffer_usage purpose)
         : storage(device), bytes(size), kind(type), usage(purpose) {}
 
-    void use(std::vector<VkBufferMemoryBarrier2>& barriers, VkPipelineStageFlags2 next_stage, VkAccessFlags2 next_access) {
+    void use(std::vector<VkBufferMemoryBarrier2>& barriers, std::uint64_t submission,
+             std::uint64_t completed, std::uint64_t& visibility,
+             VkPipelineStageFlags2 next_stage, VkAccessFlags2 next_access) {
+        const auto previous_use = last_use;
+        last_use = submission;
         constexpr VkAccessFlags2 writes = VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
         const bool writing = (next_access & writes) != 0;
         // A read/write binding does not itself make its writes visible to later readers.
@@ -188,7 +193,11 @@ struct buffer::implementation {
             return;
         const auto source_access = writing ? writer_access | reader_access : writer_access;
         const auto source_stage = writing ? writer_stage | reader_stages : writer_stage;
-        if (source_access) {
+        if (source_access && next_stage != VK_PIPELINE_STAGE_2_HOST_BIT && previous_use <= completed) {
+            // Import completed device accesses through an already satisfied timeline wait.
+            // The wait covers the batch and later submissions without serializing its dispatches.
+            if (previous_use > visibility) visibility = completed;
+        } else if (source_access) {
             VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
             barrier.srcStageMask = source_stage;
             barrier.srcAccessMask = source_access;
@@ -262,21 +271,24 @@ struct device::implementation {
     instance api;
     VkDevice device{};
     VkQueue queue{};
+    VkSemaphore timeline{};
     PFN_vkCmdPushDescriptorSetKHR push_descriptors{};
+    PFN_vkSetGpaDeviceClockModeAMD set_clock_mode{};
+    bool clock_override = false;
     VkPhysicalDeviceMemoryProperties memory_properties{};
     struct context {
         VkDevice device;
         VkCommandPool command_pool{};
         VkCommandBuffer commands{};
-        VkFence fence{};
         VkQueryPool timestamps{};
         std::uint64_t submission = 0;
-        bool timed = false;
+        unsigned timestamp_capacity = 0;
+        unsigned timestamp_count = 0;
+        unsigned next_timestamp = 2;
 
         explicit context(VkDevice d) : device(d) {}
         ~context() {
             if (timestamps) vkDestroyQueryPool(device, timestamps, nullptr);
-            if (fence) vkDestroyFence(device, fence, nullptr);
             if (command_pool) vkDestroyCommandPool(device, command_pool, nullptr);
         }
     };
@@ -284,11 +296,30 @@ struct device::implementation {
     context* active = nullptr;
     std::uint64_t submitted = 0;
     mutable std::uint64_t completed = 0;
+    std::uint64_t visible = 0, recording_visibility = 0;
     uint32_t timestamp_bits{};
     float timestamp_period{};
     VkDeviceSize storage_limit{}, storage_offset_alignment{};
     unsigned binding_limit{}, parameter_limit{};
     std::vector<VkBufferMemoryBarrier2> barriers;
+    std::vector<buffer::implementation*> readbacks;
+
+    void validate_compute_buffer(const buffer* b) const {
+        if (!b || b->impl->storage.device != device ||
+            (b->impl->kind != gpu::memory::device &&
+             (b->impl->kind != gpu::memory::host_visible || b->impl->host_mapped)))
+            throw std::invalid_argument("invalid compute buffer");
+    }
+
+    void validate_copy_source(const buffer* b) const {
+        if (!b || b->impl->storage.device != device ||
+            b->impl->kind == gpu::memory::readback || b->impl->host_mapped)
+            throw std::invalid_argument("invalid copy source");
+    }
+
+    void use(buffer::implementation& storage, VkPipelineStageFlags2 stage, VkAccessFlags2 access) {
+        storage.use(barriers, submitted + 1, completed, recording_visibility, stage, access);
+    }
 
     void flush_barriers() {
         if (barriers.empty()) return;
@@ -324,13 +355,20 @@ struct device::implementation {
     ~implementation() {
         if (!device) return;
         if (submitted > completed) vkDeviceWaitIdle(device);
+        if (clock_override) {
+            VkGpaDeviceClockModeInfoAMD mode{VK_STRUCTURE_TYPE_GPA_DEVICE_CLOCK_MODE_INFO_AMD};
+            mode.clockMode = VK_GPA_DEVICE_CLOCK_MODE_DEFAULT_AMD;
+            if (set_clock_mode(device, &mode) != VK_SUCCESS)
+                std::cerr << "Failed to restore default Vulkan clocks\n";
+        }
         contexts.clear();
         layouts.clear();
+        if (timeline) vkDestroySemaphore(device, timeline, nullptr);
         vkDestroyDevice(device, nullptr);
     }
 
     void initialize(unsigned index, unsigned in_flight, matrix_arithmetic matrix, wide_arithmetic requested,
-                    shader_memory memory_model) {
+                    shader_memory memory_model, std::optional<unsigned> queue_family, bool clock_control) {
         wide = requested;
         cooperative = matrix != matrix_arithmetic::none;
         if (!in_flight) throw std::invalid_argument("invalid recording context count");
@@ -371,9 +409,27 @@ struct device::implementation {
         std::vector<VkQueueFamilyProperties> families(count);
         vkGetPhysicalDeviceQueueFamilyProperties(adapter, &count, families.data());
         uint32_t family = 0;
-        while (family < count && (!(families[family].queueFlags & VK_QUEUE_COMPUTE_BIT) ||
-                                  families[family].queueCount == 0)) ++family;
-        if (family == count) throw std::runtime_error("compute queue unavailable");
+        if (queue_family) {
+            family = *queue_family;
+            if (family >= count || !(families[family].queueFlags & VK_QUEUE_COMPUTE_BIT) ||
+                families[family].queueCount == 0)
+                throw std::invalid_argument("requested queue family does not support compute");
+        } else {
+            const auto rank = [](const VkQueueFamilyProperties& candidate) {
+                return std::pair{candidate.timestampValidBits != 0,
+                                 !(candidate.queueFlags & VK_QUEUE_GRAPHICS_BIT)};
+            };
+            family = count;
+            for (uint32_t i = 0; i < count; ++i) {
+                if (!(families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) || !families[i].queueCount)
+                    continue;
+                if (family == count || rank(families[i]) > rank(families[family]))
+                    family = i;
+            }
+            if (family == count) throw std::runtime_error("compute queue unavailable");
+        }
+        std::cout << "Vulkan queue family: " << family << ", flags " << families[family].queueFlags
+                  << ", timestamp bits " << families[family].timestampValidBits << '\n';
         timestamp_bits = families[family].timestampValidBits;
         timestamp_period = props.limits.timestampPeriod;
         const float priority = 1.f;
@@ -401,6 +457,7 @@ struct device::implementation {
         VkPhysicalDeviceVulkan11Features enabled11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
         VkPhysicalDeviceVulkan12Features enabled12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
         VkPhysicalDeviceVulkan13Features enabled13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        enabled12.timelineSemaphore = VK_TRUE;
         enabled13.synchronization2 = VK_TRUE;
         VkPhysicalDeviceVulkan13Features subgroup_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
         VkPhysicalDeviceFeatures2 available_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
@@ -424,10 +481,8 @@ struct device::implementation {
             enabled12.vulkanMemoryModelDeviceScope = VK_TRUE;
         }
         enabled12.pNext = &enabled13;
-        void* shader_features = memory_model == shader_memory::device_scope ?
-            static_cast<void*>(&enabled12) : &enabled13;
-        info.pNext = core_push ? static_cast<const void*>(&enabled14) : shader_features;
-        if (core_push) enabled14.pNext = shader_features;
+        info.pNext = core_push ? static_cast<const void*>(&enabled14) : &enabled12;
+        if (core_push) enabled14.pNext = &enabled12;
         VkPhysicalDeviceCooperativeMatrixFeaturesKHR enabled_matrix{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
         if (cooperative) {
             const bool fp16 = matrix == matrix_arithmetic::fp16;
@@ -478,13 +533,37 @@ struct device::implementation {
             else info.pNext = &enabled11;
             extensions.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
         }
+        VkPhysicalDeviceGpaFeaturesAMD gpa{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GPA_FEATURES_AMD};
+        if (clock_control) {
+            if (!advertises_extension(adapter, VK_AMD_GPA_INTERFACE_EXTENSION_NAME))
+                throw std::runtime_error("GPA clock control unavailable");
+            VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            query.pNext = &gpa;
+            vkGetPhysicalDeviceFeatures2(adapter, &query);
+            if (!gpa.clockModes) throw std::runtime_error("GPA clock modes unavailable");
+            gpa = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GPA_FEATURES_AMD};
+            gpa.clockModes = VK_TRUE;
+            gpa.pNext = const_cast<void*>(info.pNext);
+            info.pNext = &gpa;
+            extensions.push_back(VK_AMD_GPA_INTERFACE_EXTENSION_NAME);
+        }
         info.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
         info.ppEnabledExtensionNames = extensions.data();
         check(vkCreateDevice(adapter, &info, nullptr, &device), "vkCreateDevice");
+        if (clock_control) {
+            set_clock_mode = reinterpret_cast<PFN_vkSetGpaDeviceClockModeAMD>(
+                vkGetDeviceProcAddr(device, "vkSetGpaDeviceClockModeAMD"));
+            if (!set_clock_mode) throw std::runtime_error("GPA clock command unavailable");
+        }
         push_descriptors = reinterpret_cast<PFN_vkCmdPushDescriptorSetKHR>(vkGetDeviceProcAddr(device,
             core_push ? "vkCmdPushDescriptorSet" : "vkCmdPushDescriptorSetKHR"));
         if (!push_descriptors) throw std::runtime_error("push descriptor command unavailable");
         vkGetDeviceQueue(device, family, 0, &queue);
+        VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+        type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+        VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        semaphore.pNext = &type;
+        check(vkCreateSemaphore(device, &semaphore, nullptr, &timeline), "vkCreateSemaphore");
 
         contexts.reserve(in_flight);
         for (unsigned i = 0; i < in_flight; ++i) {
@@ -497,13 +576,8 @@ struct device::implementation {
             alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
             alloc_info.commandBufferCount = 1;
             check(vkAllocateCommandBuffers(device, &alloc_info, &ctx->commands), "vkAllocateCommandBuffers");
-            VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-            check(vkCreateFence(device, &fence_info, nullptr, &ctx->fence), "vkCreateFence");
             contexts.push_back(std::move(ctx));
         }
-    }
-    context& pending(std::uint64_t submission) const {
-        return *contexts[(submission - 1) % contexts.size()];
     }
     void require_recording() const {
         if (!recording) throw std::logic_error("no active recording");
@@ -555,6 +629,18 @@ void report_capabilities(unsigned index) {
               << ", size control: " << features13.subgroupSizeControl
               << ", range: " << properties13.minSubgroupSize << "-" << properties13.maxSubgroupSize << '\n';
 
+    uint32_t family_count{};
+    vkGetPhysicalDeviceQueueFamilyProperties(adapter, &family_count, nullptr);
+    std::vector<VkQueueFamilyProperties> families(family_count);
+    vkGetPhysicalDeviceQueueFamilyProperties(adapter, &family_count, families.data());
+    for (uint32_t i = 0; i < family_count; ++i) {
+        const auto& family = families[i];
+        std::cout << "Queue family " << i << ", count " << family.queueCount
+                  << ", graphics " << bool(family.queueFlags & VK_QUEUE_GRAPHICS_BIT)
+                  << ", compute " << bool(family.queueFlags & VK_QUEUE_COMPUTE_BIT)
+                  << ", transfer " << bool(family.queueFlags & VK_QUEUE_TRANSFER_BIT)
+                  << ", timestamp bits " << family.timestampValidBits << '\n';
+    }
     VkPhysicalDeviceMemoryProperties memory{};
     vkGetPhysicalDeviceMemoryProperties(adapter, &memory);
     for (uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
@@ -566,6 +652,16 @@ void report_capabilities(unsigned index) {
                   << ", host-visible " << bool(flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
                   << ", host-coherent " << bool(flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
                   << ", host-cached " << bool(flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) << '\n';
+    }
+
+    const bool gpa = advertises_extension(adapter, VK_AMD_GPA_INTERFACE_EXTENSION_NAME);
+    std::cout << "VK_AMD_gpa_interface advertised: " << gpa << '\n';
+    if (gpa) {
+        VkPhysicalDeviceGpaFeaturesAMD gpa_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GPA_FEATURES_AMD};
+        VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        query.pNext = &gpa_features;
+        vkGetPhysicalDeviceFeatures2(adapter, &query);
+        std::cout << "GPA clock modes: " << gpa_features.clockModes << '\n';
     }
 
     const bool bfloat16 = advertises_extension(adapter, VK_KHR_SHADER_BFLOAT16_EXTENSION_NAME);
@@ -617,11 +713,31 @@ void report_capabilities(unsigned index) {
 }
 
 device::device(unsigned adapter, unsigned in_flight, matrix_arithmetic matrix, wide_arithmetic wide,
-               shader_memory memory_model)
+               shader_memory memory_model, std::optional<unsigned> queue_family, bool clock_control)
     : impl(std::make_unique<implementation>()) {
-    impl->initialize(adapter, in_flight, matrix, wide, memory_model);
+    impl->initialize(adapter, in_flight, matrix, wide, memory_model, queue_family, clock_control);
 }
 device::~device() = default;
+
+void device::set_clock_policy(clock_policy policy) {
+    if (!impl->set_clock_mode || impl->recording || impl->submitted != impl->completed)
+        throw std::logic_error("clock control requires enabled feature and completed work");
+    VkGpaDeviceClockModeInfoAMD mode{VK_STRUCTURE_TYPE_GPA_DEVICE_CLOCK_MODE_INFO_AMD};
+    const char* name;
+    switch (policy) {
+    case clock_policy::default_mode: mode.clockMode = VK_GPA_DEVICE_CLOCK_MODE_DEFAULT_AMD; name = "default"; break;
+    case clock_policy::profiling: mode.clockMode = VK_GPA_DEVICE_CLOCK_MODE_PROFILING_AMD; name = "profiling"; break;
+    case clock_policy::peak: mode.clockMode = VK_GPA_DEVICE_CLOCK_MODE_PEAK_AMD; name = "peak"; break;
+    default: throw std::invalid_argument("invalid clock policy");
+    }
+    check(impl->set_clock_mode(impl->device, &mode), "vkSetGpaDeviceClockModeAMD");
+    impl->clock_override = policy != clock_policy::default_mode;
+    mode.clockMode = VK_GPA_DEVICE_CLOCK_MODE_QUERY_AMD;
+    check(impl->set_clock_mode(impl->device, &mode), "GPA clock query");
+    std::cerr << "GPA clock policy: " << name
+              << ", engine/peak: " << mode.engineClockRatioToPeak
+              << ", memory/peak: " << mode.memoryClockRatioToPeak << '\n';
+}
 
 buffer device::allocate(std::size_t bytes, gpu::memory kind, gpu::buffer_usage purpose,
                         std::optional<unsigned> memory_type) {
@@ -758,25 +874,34 @@ pipeline device::create_pipeline(gpu::kernel id, const std::filesystem::path& sh
         throw std::invalid_argument("kernel unavailable on Vulkan");
     if (((id == gpu::kernel::gemm_significand_int64 || id == gpu::kernel::gemm_significand_int64_blocked ||
           id == gpu::kernel::gemm_significand53_int64) && !impl->wide.int64) ||
-        (id == gpu::kernel::gemm_significand_fp64 && (!impl->wide.int64 || !impl->wide.fp64)))
+        (id == gpu::kernel::gemm_significand_fp64 && (!impl->wide.int64 || !impl->wide.fp64)) ||
+        ((id == gpu::kernel::gemm_fp64 || id == gpu::kernel::complex_gemm_fp64 ||
+          id == gpu::kernel::spd_residual_fp64 || id == gpu::kernel::refinement_update_fp64) && !impl->wide.fp64))
         throw std::invalid_argument("kernel requires enabled wide shader arithmetic");
     const auto code = gpu::detail::read_shader(shaders / (std::string(spec.name) + ".spv"));
     return create_pipeline(code, spec.layout, spec.subgroup_size);
 }
 
 bool device::try_begin(bool timed) {
+    return try_begin_timestamps(timed ? 2u : 0u);
+}
+
+bool device::try_begin_timestamps(unsigned count) {
     if (impl->recording) throw std::logic_error("recording already active");
     // Submission order assigns contexts cyclically; the next context is the oldest.
     auto& ctx = *impl->contexts[impl->submitted % impl->contexts.size()];
     if (ctx.submission && !ready(ctx.submission)) return false;
     impl->active = &ctx;
-    if (timed && !impl->active->timestamps) {
+    if (count > ctx.timestamp_capacity) {
         if (!impl->timestamp_bits || !(impl->timestamp_period > 0))
             throw std::runtime_error("queue timestamps unavailable");
         VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         info.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        info.queryCount = 2;
-        check(vkCreateQueryPool(impl->device, &info, nullptr, &impl->active->timestamps), "vkCreateQueryPool");
+        info.queryCount = count;
+        if (ctx.timestamps) vkDestroyQueryPool(impl->device, ctx.timestamps, nullptr);
+        ctx.timestamps = VK_NULL_HANDLE;
+        check(vkCreateQueryPool(impl->device, &info, nullptr, &ctx.timestamps), "vkCreateQueryPool");
+        ctx.timestamp_capacity = count;
     }
     check(vkResetCommandPool(impl->device, impl->active->command_pool, 0), "vkResetCommandPool");
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -784,11 +909,13 @@ bool device::try_begin(bool timed) {
     check(vkBeginCommandBuffer(impl->active->commands, &begin), "vkBeginCommandBuffer");
     impl->bound_pipeline = VK_NULL_HANDLE;
     impl->bound_layout = VK_NULL_HANDLE;
+    impl->recording_visibility = impl->visible;
     impl->recording = true;
-    impl->active->timed = timed;
-    if (timed) {
-        vkCmdResetQueryPool(impl->active->commands, impl->active->timestamps, 0, 2);
-        vkCmdWriteTimestamp(impl->active->commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, impl->active->timestamps, 0);
+    ctx.timestamp_count = count;
+    ctx.next_timestamp = 2;
+    if (count) {
+        vkCmdResetQueryPool(ctx.commands, ctx.timestamps, 0, count);
+        vkCmdWriteTimestamp2(ctx.commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, ctx.timestamps, 0);
     }
     return true;
 }
@@ -798,7 +925,7 @@ void device::begin(bool timed) {
 }
 
 double device::elapsed_ms() const {
-    if (impl->recording || !impl->active || !impl->active->timed || !ready(impl->active->submission))
+    if (impl->recording || !impl->active || !impl->active->timestamp_count || !ready(impl->active->submission))
         throw std::logic_error("no completed timed batch");
     uint64_t values[2]{};
     check(vkGetQueryPoolResults(impl->device, impl->active->timestamps, 0, 2, sizeof(values), values,
@@ -807,6 +934,45 @@ double device::elapsed_ms() const {
     if (impl->timestamp_bits < 64)
         ticks &= (uint64_t{1} << impl->timestamp_bits) - 1;
     return double(ticks) * impl->timestamp_period / 1e6;
+}
+
+void device::begin_trace(unsigned checkpoints) {
+    if (!checkpoints || checkpoints > UINT32_MAX - 2u)
+        throw std::invalid_argument("invalid timestamp checkpoint count");
+    if (!try_begin_timestamps(checkpoints + 2u))
+        throw std::logic_error("all recording contexts are in flight");
+}
+
+void device::mark_timestamp() {
+    impl->require_recording();
+    auto& ctx = *impl->active;
+    if (ctx.next_timestamp >= ctx.timestamp_count)
+        throw std::logic_error("timestamp checkpoint capacity exhausted");
+    vkCmdWriteTimestamp2(ctx.commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, ctx.timestamps, ctx.next_timestamp++);
+}
+
+std::vector<double> device::trace_intervals_ms() const {
+    if (impl->recording || !impl->active || impl->active->timestamp_count <= 2 ||
+        !ready(impl->active->submission))
+        throw std::logic_error("no completed timestamp trace");
+    const auto& ctx = *impl->active;
+    std::vector<uint64_t> values(ctx.timestamp_count);
+    check(vkGetQueryPoolResults(impl->device, ctx.timestamps, 0, ctx.timestamp_count,
+                                values.size() * sizeof(uint64_t), values.data(), sizeof(uint64_t),
+                                VK_QUERY_RESULT_64_BIT), "vkGetQueryPoolResults trace");
+    // Slots zero and one retain the ordinary batch endpoints.
+    std::vector<double> intervals;
+    intervals.reserve(values.size() - 1);
+    auto previous = values[0];
+    for (std::size_t i = 2; i <= values.size(); ++i) {
+        const auto next = values[i == values.size() ? 1u : i];
+        auto ticks = next - previous;
+        if (impl->timestamp_bits < 64)
+            ticks &= (uint64_t{1} << impl->timestamp_bits) - 1;
+        intervals.push_back(double(ticks) * impl->timestamp_period / 1e6);
+        previous = next;
+    }
+    return intervals;
 }
 
 bool device::supports_subgroup_arithmetic() const noexcept { return impl->subgroup_arithmetic; }
@@ -828,20 +994,39 @@ void device::copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> de
     if (!source.size()) return;
     auto& s = *source.allocation().impl;
     auto& d = *destination.allocation().impl;
-    if (s.storage.device != impl->device || d.storage.device != s.storage.device || &s == &d ||
+    impl->validate_copy_source(&source.allocation());
+    if (d.storage.device != impl->device || &s == &d ||
         source.offset() % 4 || destination.offset() % 4 ||
-        source.size() % 4 || s.kind == gpu::memory::readback || d.kind == gpu::memory::upload ||
-        s.host_mapped || d.host_mapped)
+        source.size() % 4 || d.kind == gpu::memory::upload || d.host_mapped)
         throw std::invalid_argument("invalid copy");
-    s.use(impl->barriers, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-    d.use(impl->barriers, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    // Readback allocations are only GPU copy destinations; publish each once after its final write.
+    if (d.kind == gpu::memory::readback && d.last_use != impl->submitted + 1)
+        impl->readbacks.push_back(&d);
+    impl->use(s, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    impl->use(d, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     impl->flush_barriers();
     const VkBufferCopy region{source.offset(), destination.offset(), source.size()};
     vkCmdCopyBuffer(impl->active->commands, s.storage.handle, d.storage.handle, 1, &region);
-    if (d.kind == gpu::memory::readback) {
-        d.use(impl->barriers, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
-        impl->flush_barriers();
+}
+
+void device::prepare_reads(std::span<buffer* const> reads) {
+    impl->require_recording();
+    if (reads.size() > UINT32_MAX) throw std::length_error("compute read frontier limit");
+    for (auto* b : reads) {
+        impl->validate_compute_buffer(b);
+        impl->use(*b->impl, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
     }
+    impl->flush_barriers();
+}
+
+void device::prepare_copy_sources(std::span<buffer* const> sources) {
+    impl->require_recording();
+    if (sources.size() > UINT32_MAX) throw std::length_error("copy source frontier limit");
+    for (auto* b : sources) {
+        impl->validate_copy_source(b);
+        impl->use(*b->impl, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    }
+    impl->flush_barriers();
 }
 
 template<class Binding>
@@ -862,10 +1047,7 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
     };
     const auto validate = [&](const Binding& binding) {
         const auto* b = allocation(binding);
-        if (!b || b->impl->storage.device != impl->device ||
-            (b->impl->kind != gpu::memory::device &&
-             (b->impl->kind != gpu::memory::host_visible || b->impl->host_mapped)))
-            throw std::invalid_argument("invalid dispatch buffer");
+        impl->validate_compute_buffer(b);
         if constexpr (!std::is_same_v<Binding, buffer*>) {
             if (!binding.size() || binding.size() % 4 || binding.offset() % storage_alignment())
                 throw std::invalid_argument("invalid dispatch range");
@@ -891,7 +1073,7 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
             if constexpr (std::is_same_v<Binding, buffer*>) return x.bytes;
             else return b.size();
         }();
-        x.use(impl->barriers, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, access);
+        impl->use(x, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, access);
         auto& previous = impl->bound_buffers[slot];
         const auto offset = range_offset(b);
         if (new_layout || previous.buffer != x.storage.handle ||
@@ -908,7 +1090,7 @@ void device::bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
     };
     for (const auto& b : reads) bind(b, VK_ACCESS_2_SHADER_READ_BIT);
     for (const auto& b : writes) bind(b, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
-    if (arguments) arguments->impl->use(impl->barriers, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+    if (arguments) impl->use(*arguments->impl, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
     impl->flush_barriers();
     if (impl->bound_pipeline != p.state) {
         vkCmdBindPipeline(impl->active->commands, VK_PIPELINE_BIND_POINT_COMPUTE, p.state);
@@ -973,20 +1155,46 @@ void device::publish_host(buffer& storage) {
     auto& x = *storage.impl;
     if (x.storage.device != impl->device || x.kind != gpu::memory::host_visible || x.host_mapped)
         throw std::invalid_argument("invalid host publication");
-    x.use(impl->barriers, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_HOST_WRITE_BIT);
+    impl->use(x, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_HOST_WRITE_BIT);
     impl->flush_barriers();
 }
 
 std::uint64_t device::submit_async() {
     impl->require_recording();
-    if (impl->active->timed)
-        vkCmdWriteTimestamp(impl->active->commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, impl->active->timestamps, 1);
+    if (!impl->readbacks.empty()) {
+        for (auto* readback : impl->readbacks)
+            impl->use(*readback, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+        impl->flush_barriers();
+        impl->readbacks.clear();
+    }
+    if (impl->active->timestamp_count) {
+        auto& ctx = *impl->active;
+        if (ctx.next_timestamp != ctx.timestamp_count) throw std::logic_error("missing timestamp marks");
+        vkCmdWriteTimestamp2(ctx.commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, ctx.timestamps, 1);
+    }
     check(vkEndCommandBuffer(impl->active->commands), "vkEndCommandBuffer");
-    check(vkResetFences(impl->device, 1, &impl->active->fence), "vkResetFences");
-    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &impl->active->commands;
-    check(vkQueueSubmit(impl->queue, 1, &submit, impl->active->fence), "vkQueueSubmit");
+    VkCommandBufferSubmitInfo commands{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+    commands.commandBuffer = impl->active->commands;
+    commands.deviceMask = 1;
+    VkSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+    signal.semaphore = impl->timeline;
+    signal.value = impl->submitted + 1;
+    signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    submit.commandBufferInfoCount = 1;
+    submit.pCommandBufferInfos = &commands;
+    submit.signalSemaphoreInfoCount = 1;
+    submit.pSignalSemaphoreInfos = &signal;
+    VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+    if (impl->recording_visibility > impl->visible) {
+        wait.semaphore = impl->timeline;
+        wait.value = impl->recording_visibility;
+        wait.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        submit.waitSemaphoreInfoCount = 1;
+        submit.pWaitSemaphoreInfos = &wait;
+    }
+    check(vkQueueSubmit2(impl->queue, 1, &submit, VK_NULL_HANDLE), "vkQueueSubmit2");
+    impl->visible = impl->recording_visibility;
     impl->active->submission = ++impl->submitted;
     impl->recording = false;
     return impl->submitted;
@@ -996,17 +1204,18 @@ bool device::ready(std::uint64_t submission) const {
     if (!submission || submission > impl->submitted)
         throw std::invalid_argument("invalid submission number");
     if (submission <= impl->completed) return true;
-    const auto status = vkGetFenceStatus(impl->device, impl->pending(submission).fence);
-    if (status == VK_NOT_READY) return false;
-    check(status, "vkGetFenceStatus");
-    impl->completed = submission;
-    return true;
+    check(vkGetSemaphoreCounterValue(impl->device, impl->timeline, &impl->completed),
+          "vkGetSemaphoreCounterValue");
+    return submission <= impl->completed;
 }
 
 void device::wait(std::uint64_t submission) {
     if (ready(submission)) return;
-    const auto fence = impl->pending(submission).fence;
-    check(vkWaitForFences(impl->device, 1, &fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+    VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+    wait.semaphoreCount = 1;
+    wait.pSemaphores = &impl->timeline;
+    wait.pValues = &submission;
+    check(vkWaitSemaphores(impl->device, &wait, UINT64_MAX), "vkWaitSemaphores");
     impl->completed = submission;
 }
 

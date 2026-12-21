@@ -62,4 +62,33 @@ void transform_matrix_32(Device& device, Pipeline& pipeline, layout_operation op
                         static_cast<std::uint32_t>(b.row_stride)});
 }
 
+// Transpose a population of 64-bit-element matrices stacked by rows.
+// Each batch is independent; row pitches are in elements. The selected
+// pipeline is matrix_transpose_64. No allocation or implicit permutation.
+template<class Device, class Pipeline, class T, class Buffer>
+void transpose_matrices_64(Device& device, Pipeline& pipeline,
+                           matrix_view<T,Buffer> source, matrix_view<T,Buffer> destination,
+                           std::uint32_t batches) {
+    static_assert(sizeof(T)==8);
+    const auto a=source.layout(), b=destination.layout();
+    if (!batches) {
+        if (a.rows || b.rows) throw std::invalid_argument("empty transpose population has rows");
+        return;
+    }
+    if (a.rows%batches || b.rows%batches ||
+        a.rows/batches!=b.cols || b.rows/batches!=a.cols)
+        throw std::invalid_argument("batched transpose shape mismatch");
+    if (!a.rows || !a.cols) return;
+    const auto rows=a.rows/batches, cols=a.cols;
+    if (batches>65535 || rows>65535u*16 || cols>65535u*16)
+        throw std::length_error("batched transpose dispatch extent");
+    validate_matrix_indexing(source);
+    validate_matrix_indexing(destination);
+    const buffer_range<Buffer> reads[]{source.bytes()}, writes[]{destination.bytes()};
+    device.dispatch(pipeline,{static_cast<std::uint32_t>((cols-1)/16+1),
+                              static_cast<std::uint32_t>((rows-1)/16+1),batches},
+                    reads,writes,{static_cast<std::uint32_t>(rows),static_cast<std::uint32_t>(cols),
+                                  static_cast<std::uint32_t>(a.row_stride),static_cast<std::uint32_t>(b.row_stride)});
+}
+
 }

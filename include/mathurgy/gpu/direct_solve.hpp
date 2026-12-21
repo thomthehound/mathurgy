@@ -68,7 +68,7 @@ void record_triangular(Device& device, triangular_pipelines<Pipeline>& pipelines
     const auto a = factor.layout(), b = rhs.layout();
     if (!b.rows || !b.cols) return;
     const auto n = static_cast<std::uint32_t>(a.rows), columns = static_cast<std::uint32_t>(b.cols);
-    const bool transposed = op == matrix_op::transpose;
+    const bool transposed = op != matrix_op::none;
     const bool forward = (part == triangle::lower) != transposed;
     const buffer_range<Buffer> reads[]{factor.bytes(), status.bytes()}, writes[]{rhs.bytes()};
     const bool narrow = columns <= 8;

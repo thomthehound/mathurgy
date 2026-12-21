@@ -56,6 +56,7 @@ public:
 class device {
     struct implementation;
     std::unique_ptr<implementation> impl;
+    bool try_begin_timestamps(unsigned count);
     template<class Binding>
     void bind_dispatch(pipeline& kernel, std::span<const Binding> reads,
                        std::span<const Binding> writes, gpu::constants constants, buffer* arguments = nullptr);
@@ -78,17 +79,29 @@ public:
     pipeline create_pipeline(std::span<const char> shader, gpu::bindings layout);
     // Load a library kernel from the selected backend's shader artifact directory.
     pipeline create_pipeline(gpu::kernel id, const std::filesystem::path& shaders);
-    // Timed batches measure the native queue interval; results are valid after completion and before the next recording.
+    // Timed batches use native EndQuery completion-stage timestamps at both endpoints.
+    // Results are valid after completion and before the next recording.
     // Never waits for an occupied context. try_begin returns false if all are busy.
     bool try_begin(bool timed = false);
     void begin(bool timed = false);
     double elapsed_ms() const;
+    // Opt-in intermediate queue timestamps. Record exactly checkpoints marks.
+    void begin_trace(unsigned checkpoints);
+    void mark_timestamp();
+    // Consecutive intervals from batch start through the marks to batch end.
+    std::vector<double> trace_intervals_ms() const;
     std::size_t storage_alignment() const noexcept;
     bool supports_subgroup_arithmetic() const noexcept;
     bool supports_subgroup_size(unsigned size) const noexcept;
     void copy(buffer& source, buffer& destination);
     // Byte ranges need four-byte aligned offsets and lengths. Empty copies do no work.
     void copy(gpu::buffer_range<buffer> source, gpu::buffer_range<buffer> destination);
+    // Batch the dependencies for a population of upcoming compute reads.
+    // Allocations remain live through submission completion; dispatch still binds them normally.
+    void prepare_reads(std::span<buffer* const> reads);
+    // Batch source visibility before independent upcoming copies.
+    // Allocations remain live through submission completion; copies retain their destination dependencies.
+    void prepare_copy_sources(std::span<buffer* const> sources);
     // Read-only buffers may repeat; writable buffers may not alias other bindings.
     void dispatch(pipeline& kernel, gpu::groups groups, std::span<buffer* const> reads,
                   std::span<buffer* const> writes, gpu::constants constants);
